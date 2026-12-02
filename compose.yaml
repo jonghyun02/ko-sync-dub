@@ -1,0 +1,19 @@
+# docker compose run --rm dub videos/talk.mp4
+# 이 폴더 전체를 /app 에 붙인다: 영상은 videos/, 결과는 work/, 분리 모델은 models/ 에 남는다.
+services:
+  dub:
+    build: .
+    image: dubpipe
+    gpus: all
+    volumes:
+      - .:/app
+      - cache:/root/.cache               # whisperX·정렬 모델(Hugging Face, torch hub)
+      - insightface:/root/.insightface   # InsightFace buffalo_l
+    environment:
+      # claude CLI 인증. 호스트에서 `claude setup-token` 으로 받은 값을 .env 에 적는다(둘 중 하나).
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
+      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+
+volumes:
+  cache:
+  insightface:
