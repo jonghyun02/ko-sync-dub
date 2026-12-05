@@ -1,0 +1,22 @@
+# Windows 로컬 실행용 영->한 AI 더빙 파이프라인 필수 패키지 목록
+#
+# [설치 안내]
+# 1. Pipeline.py를 실행하면 .venv 가상환경을 자동 생성한 뒤,
+#    GPU(NVIDIA CUDA) / CPU 환경에 맞는 PyTorch와 이 파일의 패키지를 자동 설치합니다.
+# 2. 수동 설치 시 (NVIDIA GPU 기준, CUDA PyTorch 휠을 먼저 설치 권장):
+#      pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+#      pip install nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-runtime-cu12
+#      pip install -r requirements.txt
+
+torch
+torchaudio
+numpy
+faster-whisper
+demucs
+anthropic>=1.0.0,<2.0.0
+voxcpm
+safetensors
+pyloudnorm
+soundfile
+librosa
+pyrubberband

@@ -9,3 +9,6 @@ __pycache__/
 .omc/
 musetalk-colab/MuseTalk/
 *.mp4
+dubpipe/.env
+dubpipe/dubbing_interactive_workspace/*
+dubpipe/models/*
