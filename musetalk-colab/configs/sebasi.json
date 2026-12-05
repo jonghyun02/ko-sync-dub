@@ -1,0 +1,39 @@
+{
+ "name": "sebasi",
+ "title": "세바시_임정열",
+ "src": "D:/project/ko-sync-dub/musetalk-colab/work/sebasi/Ucg9Ankxy0o_full.mp4",
+ "source_url": "https://www.youtube.com/watch?v=Ucg9Ankxy0o",
+ "start": 118.2,
+ "end": 134.4,
+ "voice_ref": [
+  1085.3,
+  1095.3
+ ],
+ "orig_lang": "ko",
+ "cues": [
+  {
+   "start": 118.44,
+   "end": 121.02,
+   "ko": "보는 사람이 아무도 없다는 게",
+   "en": "Knowing that no one was watching"
+  },
+  {
+   "start": 121.02,
+   "end": 123.96,
+   "ko": "오히려 마음이 편하더라고요.",
+   "en": "actually put my mind at ease."
+  },
+  {
+   "start": 125.34,
+   "end": 129.32,
+   "ko": "얼굴에 흐르는 게 빗물인지 눈물인지",
+   "en": "Whether it was rain or tears running down my face,"
+  },
+  {
+   "start": 129.32,
+   "end": 134.06,
+   "ko": "그저 손으로 제 얼굴 훔쳤습니다.",
+   "en": "I just wiped my face with my hands."
+  }
+ ]
+}
