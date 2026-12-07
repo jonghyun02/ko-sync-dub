@@ -1,0 +1,52 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>더빙 에이전트</title>
+  <link rel="stylesheet" href="sidepanel.css">
+</head>
+<body>
+  <header>
+    <div class="head-row">
+      <div class="brand">더빙 에이전트</div>
+      <div class="head-btns">
+        <button id="newBtn" class="btn tiny" title="이 영상의 다른 구간을 새로 더빙합니다" hidden>＋ 새 구간</button>
+        <button id="settingsBtn" class="btn tiny" title="더빙 서버 주소(이 PC / Tailscale 데스크톱), 끝나면 새 탭으로 열기">⚙</button>
+      </div>
+    </div>
+    <div id="jobTitle" class="job-title"></div>
+    <div id="jobMeta" class="job-meta"></div>
+  </header>
+
+  <div id="empty" class="empty" hidden></div>
+
+  <main id="main" hidden>
+    <section id="guide" class="guide" hidden></section>
+    <section id="scriptWrap" class="script-wrap">
+      <div class="section-head">대본 <span class="hint">줄을 누르면 영상이 그 위치로 갑니다</span></div>
+      <ol id="script" class="script"></ol>
+    </section>
+    <section class="chat-wrap">
+      <div id="chat" class="chat"></div>
+    </section>
+    <footer>
+      <div id="renderBar" class="render-bar">
+        <div id="renderText" class="render-text"></div>
+        <label id="lsWrap" class="ls" hidden><input id="ls" type="checkbox"> 입모양까지</label>
+        <button id="cancelBtn" class="btn ghost" hidden>취소</button>
+        <button id="overlayBtn" class="btn ghost" title="원래 영상 탭의 플레이어 위에서 재생합니다" hidden>영상 위에서</button>
+        <button id="renderBtn" class="btn primary" hidden></button>
+      </div>
+      <div class="input-row">
+        <textarea id="input" rows="2" maxlength="1000"></textarea>
+        <div class="input-btns">
+          <button id="send" class="btn send">보내기</button>
+          <button id="undo" class="btn ghost" title="대화로 바꾼 것을 한 단계 되돌립니다">되돌리기</button>
+        </div>
+      </div>
+    </footer>
+  </main>
+  <script src="settings.js"></script>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

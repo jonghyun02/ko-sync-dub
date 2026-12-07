@@ -1,9 +1,10 @@
-// 유튜브 플레이어(인스타그램은 영상 자리) 위에 덮는 더빙 결과 재생 화면(확장 페이지라 127.0.0.1 영상을 불러올 수 있다).
+// 유튜브 플레이어(인스타그램은 영상 자리) 위에 덮는 더빙 결과 재생 화면(확장 페이지라 더빙 서버 영상을 불러올 수 있다).
+// 더빙 서버는 이 PC(127.0.0.1) 또는 Tailscale 로 이어진 데스크톱(settings.js).
 // 결과 주소(비밀 값 ?t= 포함)는 이 화면의 주소가 아니라, 뜬 뒤 부모 페이지의 확장 스크립트가 메시지로 보내 준다
 // (iframe 주소는 페이지 스크립트가 DOM 에서 읽을 수 있으므로).
 const params = new URLSearchParams(location.search);
 const PARENTS = new Set(['https://www.youtube.com', 'https://www.instagram.com']);
-const SRC_RE = /^http:\/\/127\.0\.0\.1:8765\/media\/[A-Za-z0-9_.-]+\/result(_ls)?\.mp4\?t=[A-Za-z0-9_-]+$/;
+const PATH_RE = /^\/media\/[A-Za-z0-9_.-]+\/result(_ls)?\.mp4\?t=[A-Za-z0-9_-]+$/;
 const video = document.getElementById('v');
 const err = document.getElementById('err');
 let gotSrc = false;
@@ -15,8 +16,9 @@ function showErr(text) {
   err.textContent = text;
 }
 
-function setSrc(src) {
-  if (!SRC_RE.test(src)) {
+async function setSrc(src) {
+  const { server } = await ksdSettings();
+  if (!src.startsWith(server) || !PATH_RE.test(src.slice(server.length))) {
     showErr('결과 영상 주소가 올바르지 않습니다.');
     return;
   }

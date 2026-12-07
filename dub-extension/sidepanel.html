@@ -9,7 +9,10 @@
   <header>
     <div class="head-row">
       <div class="brand">더빙 에이전트</div>
-      <button id="newBtn" class="btn tiny" title="이 영상의 다른 구간을 새로 더빙합니다" hidden>＋ 새 구간</button>
+      <div class="head-btns">
+        <button id="newBtn" class="btn tiny" title="이 영상의 다른 구간을 새로 더빙합니다" hidden>＋ 새 구간</button>
+        <button id="settingsBtn" class="btn tiny" title="더빙 서버 주소(이 PC / Tailscale 데스크톱), 끝나면 새 탭으로 열기">⚙</button>
+      </div>
     </div>
     <div id="jobTitle" class="job-title"></div>
     <div id="jobMeta" class="job-meta"></div>
@@ -31,6 +34,7 @@
         <div id="renderText" class="render-text"></div>
         <label id="lsWrap" class="ls" hidden><input id="ls" type="checkbox"> 입모양까지</label>
         <button id="cancelBtn" class="btn ghost" hidden>취소</button>
+        <button id="overlayBtn" class="btn ghost" title="원래 영상 탭의 플레이어 위에서 재생합니다" hidden>영상 위에서</button>
         <button id="renderBtn" class="btn primary" hidden></button>
       </div>
       <div class="input-row">
@@ -42,6 +46,7 @@
       </div>
     </footer>
   </main>
+  <script src="settings.js"></script>
   <script src="sidepanel.js"></script>
 </body>
 </html>

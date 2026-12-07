@@ -266,6 +266,15 @@
 
   function update(st) {
     setBtn(st);
+    // 진행 중이던 작업이 끝나면 서비스 워커가 결과 재생 화면을 새 탭으로 연다(대화창도 같은 걸 알리므로 한 번만 열림)
+    const prev = S.seen?.key === `${st.job_id}:${st.lipsync}` ? S.seen.state : null;
+    S.seen = { key: `${st.job_id}:${st.lipsync}`, state: st.state };
+    if ((prev === 'running' || prev === 'queued') && st.state === 'done' && st.play_url) {
+      try {
+        chrome.runtime.sendMessage({ type: 'ksd-done', job_id: st.job_id, lipsync: !!st.lipsync,
+          finished: st.finished || 0, play_url: st.play_url });
+      } catch (e) { /* 확장이 다시 로드된 뒤의 옛 페이지 */ }
+    }
     if (st.state === 'done') {
       const head = `${st.title ? st.title + ' · ' : ''}${rangeText(st)} · 입모양 ${st.lipsync ? 'O' : 'X'}`;
       S.result = { url: st.result_url, title: head };
@@ -307,6 +316,10 @@
       mount();  // 스크롤한 지 1초가 안 됐어도 지금 영상 기준으로(옛 영상 id 에 새 영상 길이가 실리지 않게)
       // 대화창이 보던 영상에서 넘어갔으면 moved: 대화창이 '다시 보내 달라'고 안내한다
       sendResponse(!S.vid ? null : msg.vid === S.vid ? videoInfo() : { moved: true });
+      return false;
+    }
+    if (msg.type === 'ksd-reattach') {  // 확장 설정에서 서버를 바꿈: 새 서버 기준으로 이 영상의 작업을 다시 찾는다
+      if (S.vid) onVideoChange(S.vid, S.kind);
       return false;
     }
     if (typeof msg.job_id !== 'string') return false;
