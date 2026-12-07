@@ -1,17 +1,26 @@
 {
   "manifest_version": 3,
   "name": "한국어 더빙 버튼 (ko-sync-dub)",
-  "version": "0.4.0",
-  "description": "유튜브 영상·쇼츠, 인스타그램 릴스 오른쪽 아래 버튼으로 이 PC의 더빙 파이프라인을 돌리고 결과 영상을 그 자리에서 재생합니다. 사이드 패널에서 대본을 보며 에이전트와 대화해 고칠 수 있습니다.",
+  "version": "0.5.0",
+  "description": "유튜브 영상·쇼츠, 인스타그램 릴스 오른쪽 아래 버튼으로 이 PC(또는 Tailscale 로 이어진 데스크톱)의 더빙 파이프라인을 돌리고, 끝나면 결과 영상을 새 탭으로 엽니다. 사이드 패널에서 대본을 보며 에이전트와 대화해 고칠 수 있습니다.",
   "permissions": [
     "sidePanel",
-    "storage"
+    "storage",
+    "alarms"
   ],
   "host_permissions": [
     "http://127.0.0.1:8765/*"
   ],
+  "optional_host_permissions": [
+    "http://*/*",
+    "https://*/*"
+  ],
   "background": {
     "service_worker": "background.js"
+  },
+  "options_ui": {
+    "page": "options.html",
+    "open_in_tab": true
   },
   "action": {
     "default_title": "더빙 에이전트 열기"
@@ -39,7 +48,8 @@
       "resources": [
         "player.html",
         "player.js",
-        "player.css"
+        "player.css",
+        "settings.js"
       ],
       "matches": [
         "https://www.youtube.com/*",

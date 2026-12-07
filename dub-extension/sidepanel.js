@@ -2,7 +2,7 @@
 // 1) 시작 전: 유튜브 영상·쇼츠나 인스타그램 릴스를 보며 요구사항(구간·말투·용어·입모양)을 말하면 에이전트가 더빙을 시작한다.
 // 2) 대본: 받기·분리·받아쓰기·번역까지 하고 멈추면, 대본을 보며 대화로 다듬는다.
 // 3) 만들기: '이대로 만들어'(또는 버튼)로 목소리·입모양을 만들고, 결과를 본 뒤에도 계속 고칠 수 있다.
-const SERVER = 'http://127.0.0.1:8765';
+// 서버는 이 PC(127.0.0.1) 또는 Tailscale 로 이어진 데스크톱(settings.js). 끝나면 결과 재생 화면을 새 탭으로 연다.
 const START_HINT = 'D:\\project\\ko-sync-dub\\dubapp\\start_server.cmd';
 const $ = (id) => document.getElementById(id);
 // 작업 id(<영상 id>_<시작>-<끝>)에서 영상 id. 인스타 영상 id('ig.<코드>')는 길이가 다르고 '_' 도 들어간다
@@ -25,6 +25,8 @@ const P = {
   skipStarted: null,   // '＋새 구간'으로 돌아온 영상: 남아 있는 시작 기록을 따라가지 않는다
   lipsync: {},         // 작업별 '입모양까지' 선택(패널에서 바꾼 것)
   followed: '',        // 진행 중인 작업을 유튜브 버튼에도 붙였는지
+  server: KSD_LOCAL_SERVER,
+  lastState: {},       // 작업·입모양별 마지막으로 본 상태: 진행 중 → 완료로 바뀌는 순간 새 탭을 연다
 };
 
 const h = (tag, props = {}, ...kids) => {
@@ -48,8 +50,9 @@ const fmt = (sec) => {
 const rangeText = (start, end) => `${fmt(start)}~${end != null ? fmt(end) : '끝'}`;
 
 async function api(method, path, body) {
+  P.server = (await ksdSettings()).server;
   try {
-    const r = await fetch(SERVER + path, {
+    const r = await fetch(P.server + path, {
       method,
       headers: { 'Content-Type': 'application/json', 'X-Dubapp': '1' },
       body: body ? JSON.stringify(body) : undefined,
@@ -60,7 +63,30 @@ async function api(method, path, body) {
     return { ok: false, status: 0, data: {} };
   }
 }
-const errText = (r) => (r.status === 0 ? `더빙 서버가 꺼져 있어요. ${START_HINT} 를 켜 주세요.` : r.data?.error || `서버 오류 (${r.status})`);
+const errText = (r) => {
+  if (r.status !== 0) return r.data?.error || `서버 오류 (${r.status})`;
+  if (ksdIsLocal(P.server)) return `더빙 서버가 꺼져 있어요. ${START_HINT} 를 켜 주세요.`;
+  return `데스크톱 더빙 서버(${P.server})에 닿지 않아요. 데스크톱에서 start_server.cmd 가 켜져 있는지, `
+    + '두 기기 모두 Tailscale 이 연결돼 있는지 확인해 주세요. 주소는 오른쪽 위 ⚙ 에서 바꿀 수 있어요.';
+};
+
+// 진행 중이던 작업이 완료로 바뀌면 서비스 워커에 알린다(결과 재생 화면을 새 탭으로 연다. 영상 탭도 같은 걸 알리므로 한 번만 열림).
+// 진행 중인 작업은 서비스 워커에도 알려 둔다: 이 대화창이 다른 영상으로 넘어가도 서비스 워커가 끝날 때까지 지켜본다.
+function noteState(st) {
+  if (!st?.job_id) return;
+  const key = `${st.job_id}:${st.lipsync ? 1 : 0}`;
+  const last = P.lastState[key];
+  // 한참 전에 본 '진행 중'은 쓰지 않는다(그사이 끝났으면 서비스 워커가 이미 열었다)
+  const prev = last && Date.now() - last.at < 60000 ? last.state : null;
+  P.lastState[key] = { state: st.state, at: Date.now() };
+  if (st.state === 'running' || st.state === 'queued') {
+    chrome.runtime.sendMessage({ type: 'ksd-watch', job_id: st.job_id, lipsync: !!st.lipsync }).catch(() => {});
+  }
+  if ((prev === 'running' || prev === 'queued') && st.state === 'done' && st.play_url) {
+    chrome.runtime.sendMessage({ type: 'ksd-done', job_id: st.job_id, lipsync: !!st.lipsync,
+      finished: st.finished || 0, play_url: st.play_url }).catch(() => {});
+  }
+}
 
 function sendTo(tabId, msg) {
   if (tabId == null) return Promise.resolve(null);
@@ -120,6 +146,7 @@ async function load() {
   if (seq !== P.seq || (r.ok && r.data.job_id !== P.job.id)) return;
   if (!r.ok) { showEmpty(errText(r)); P.timer = setTimeout(load, 5000); return; }
   P.view = r.data;
+  noteState(P.view.job);
   // 대화로 '만들어'라고 해서 서버가 작업을 돌리기 시작하면 유튜브 버튼에도 진행률이 나오게 붙인다
   const runKey = `${job.id}:${job.lipsync}`;
   if (P.view.in_use && P.followed !== runKey) { P.followed = runKey; toTab({ type: 'ksd-attach' }); }
@@ -327,8 +354,10 @@ function renderBar(v) {
   text.textContent = '';
   btn.hidden = true;
   btn.onclick = null;
+  btn.title = '';
   $('cancelBtn').hidden = true;
   $('lsWrap').hidden = true;
+  $('overlayBtn').hidden = true;
   if (v.in_use || st.state === 'running' || st.state === 'queued') {
     const making = (st.stages || []).some((s) => s.key === 'tts' && s.status !== 'pending');
     text.textContent = st.state === 'queued' ? '차례를 기다리는 중' : making ? '더빙 만드는 중' : '대본 만드는 중';
@@ -382,9 +411,21 @@ function renderBar(v) {
     text.textContent = '더빙이 지금 대본과 같아요.';
     btn.hidden = false;
     btn.textContent = '▶ 결과 보기';
+    btn.title = '더빙 서버의 결과 화면을 새 탭으로 엽니다';
     btn.disabled = false;
-    btn.onclick = () => toTab({ type: 'ksd-open-result' });
+    btn.onclick = openResultTab;
+    // 원래 영상 탭이 열려 있으면 그 플레이어 위에서도 볼 수 있다
+    $('overlayBtn').hidden = P.job?.tabId == null;
   }
+}
+
+async function openResultTab() {
+  // 주소의 ?t= 값은 서버를 켤 때마다 바뀌므로 열기 직전에 새로 받는다
+  const r = await api('GET', `/api/jobs/${P.job.id}?lipsync=${P.job.lipsync ? 1 : 0}`);
+  const url = r.ok && r.data.state === 'done' ? r.data.play_url : P.view?.job?.play_url;
+  if (!url) { P.err = r.ok ? '결과 영상이 아직 없어요.' : errText(r); P.chatKey = ''; load(); return; }
+  const resp = await chrome.runtime.sendMessage({ type: 'ksd-open-tab', url }).catch(() => null);
+  if (!resp?.ok) { P.err = '새 탭을 열지 못했어요.'; P.chatKey = ''; load(); }
 }
 
 // ------------------------------------------------------------ 보내기·만들기
@@ -465,6 +506,8 @@ function newRange() {
 
 $('send').addEventListener('click', send);
 $('undo').addEventListener('click', undo);
+$('overlayBtn').addEventListener('click', () => { if (P.job) toTab({ type: 'ksd-open-result' }); });
+$('settingsBtn').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('cancelBtn').addEventListener('click', cancelJob);
 $('newBtn').addEventListener('click', newRange);
 $('ls').addEventListener('change', () => {
@@ -479,7 +522,7 @@ $('input').addEventListener('keydown', (e) => {
     send();
   }
 });
-chrome.storage.onChanged.addListener((_changes, area) => { if (area === 'session') load(); });
+chrome.storage.onChanged.addListener((_changes, area) => { if (area === 'session' || area === 'local') load(); });
 chrome.tabs.onActivated.addListener(() => load());
 window.addEventListener('focus', () => load());
 load();

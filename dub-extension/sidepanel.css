@@ -13,6 +13,7 @@ body {
 header { padding: 10px 12px 8px; border-bottom: 1px solid #2c2c2c; }
 .head-row { display: flex; align-items: center; justify-content: space-between; }
 .brand { font-size: 12px; color: #3ea6ff; font-weight: 600; }
+.head-btns { display: flex; gap: 4px; }
 .btn.tiny { height: 22px; padding: 0 8px; font-size: 11px; font-weight: 500; background: #2a2a2a; color: #ddd; }
 .job-title { font-size: 13px; font-weight: 600; margin-top: 2px; word-break: break-all; }
 .job-meta { font-size: 11px; color: #999; }

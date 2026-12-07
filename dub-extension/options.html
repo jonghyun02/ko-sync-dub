@@ -1,0 +1,50 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="utf-8">
+  <title>더빙 서버 설정</title>
+  <style>
+    :root { color-scheme: dark; }
+    body { margin: 0; background: #0f0f10; color: #e8e8ea; font: 14px/1.6 system-ui, "Malgun Gothic", sans-serif; }
+    .wrap { max-width: 640px; margin: 40px auto; padding: 0 20px; }
+    h1 { font-size: 20px; margin: 0 0 6px; }
+    p.lead { color: #9a9aa2; margin: 0 0 22px; }
+    label.f { display: block; font-weight: 600; margin: 18px 0 6px; }
+    input[type=text] { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 8px; border: 1px solid #3a3a40;
+      background: #1a1a1d; color: inherit; font-size: 14px; }
+    .hint { color: #9a9aa2; font-size: 13px; margin-top: 6px; }
+    .row { display: flex; gap: 8px; margin-top: 14px; flex-wrap: wrap; }
+    button { height: 34px; padding: 0 14px; border-radius: 8px; border: 0; font-size: 13px; cursor: pointer; background: #2a2a2e; color: #e8e8ea; }
+    button.primary { background: #3ea6ff; color: #0b1a2a; font-weight: 600; }
+    .check { display: flex; align-items: center; gap: 8px; margin-top: 18px; }
+    #status { margin-top: 16px; padding: 10px 12px; border-radius: 8px; background: #1a1a1d; white-space: pre-wrap; }
+    #status.ok { border-left: 3px solid #4caf50; }
+    #status.bad { border-left: 3px solid #ff6b6b; }
+    code { background: #1a1a1d; padding: 1px 5px; border-radius: 4px; }
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <h1>더빙 서버 설정</h1>
+    <p class="lead">더빙을 실제로 돌리는 PC 를 고릅니다. 노트북에서 쓸 때는 두 기기 모두 같은 계정으로 Tailscale 에 로그인하고,
+      여기에 데스크톱의 Tailscale 이름이나 주소를 넣습니다.</p>
+
+    <label class="f" for="server">서버 주소</label>
+    <input id="server" type="text" spellcheck="false" placeholder="예: desktop, 100.101.102.103, http://desktop.tail1234.ts.net:8765">
+    <div class="hint">포트를 빼면 8765 로 씁니다. 비우면 <span id="fallback"></span> 를 씁니다.</div>
+
+    <label class="check"><input id="autoOpen" type="checkbox"> 더빙이 끝나면 결과 화면을 새 탭으로 열기</label>
+
+    <div class="row">
+      <button id="save" class="primary">저장하고 연결 시험</button>
+      <button id="test">연결 시험만</button>
+      <button id="local">이 PC(127.0.0.1)로 되돌리기</button>
+    </div>
+    <div id="status" hidden></div>
+    <p class="hint">서버 주소를 바꾼 뒤에는 열려 있는 유튜브·인스타그램 탭을 새로고침하세요.
+      데스크톱 서버 창(<code>start_server.cmd</code>)에 노트북에서 쓸 주소가 나옵니다.</p>
+  </div>
+  <script src="settings.js"></script>
+  <script src="options.js"></script>
+</body>
+</html>
