@@ -13,6 +13,7 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
+import fewshot
 from claude_translate import cached_claude, make_cli_translator
 from config import CLAUDE_MODEL
 from jsonio import read_json, write_json_atomic
@@ -23,7 +24,8 @@ PLAN_SYSTEM = """당신은 영어 영상을 한국어로 더빙하는 작업의 
 규칙
 1. speech_level 에 말투를 하나로 정하세요(예: 반말, 해요체, 하십시오체). 요청에 말투 언급이 없으면 current_translation 의 말투를 유지하세요.
 2. rules 는 3~6개, 작가가 줄마다 바로 적용할 수 있게 구체적으로 쓰세요(어미, 호칭, 감탄사, 문장 길이, 전문 용어를 풀지 여부 등). 요청에 없는 취향은 더하지 마세요.
-3. glossary 에는 영상에서 되풀이되거나 번역이 흔들리기 쉬운 용어와 이름을 넣으세요. current_glossary 나 current_translation 에서 쓰던 한국어가 있으면, 요청이 그 용어를 바꾸라고 하지 않는 한 그대로 쓰세요.
+3. glossary 에는 영상에서 되풀이되거나 번역이 흔들리기 쉬운 용어와 이름을 넣으세요. current_glossary 나 current_translation 에서 쓰던 한국어가 있으면, 요청이 그 용어를 바꾸라고 하지 않는 한 그대로 쓰세요(note 도 그대로).
+   이름이 흔한 영어 낱말과 같거나(예: 캐릭터 이름 Knife, Rose) 같은 낱말이 뜻에 따라 다르게 옮겨지면 note 에 언제 이 한국어를 쓰는지 쓰세요(예: "캐릭터 이름일 때만. 물건 칼은 칼"). 늘 같은 한국어면 note 는 비워 두세요.
 4. 원문에 없는 내용을 지어내라는 규칙은 만들지 마세요. 의역을 원하는 요청이면 뜻을 지키는 선에서 표현을 자유롭게 하라고 쓰세요.
 5. summary 는 사용자에게 보여 줄 한 문장입니다. 요청을 어떻게 이해했는지 쓰세요."""
 
@@ -37,7 +39,7 @@ PLAN_SCHEMA = {
             "type": "array",
             "items": {
                 "type": "object",
-                "properties": {"en": {"type": "string"}, "ko": {"type": "string"}},
+                "properties": {"en": {"type": "string"}, "ko": {"type": "string"}, "note": {"type": "string"}},
                 "required": ["en", "ko"],
             },
             "maxItems": 40,
@@ -49,7 +51,7 @@ PLAN_SCHEMA = {
 CHECK_SYSTEM = """당신은 한국어 더빙 대사를 점검하는 감독입니다. 번역 지침과 용어표에 비추어 대사를 봅니다.
 고쳐야 할 줄만 issues 에 넣으세요. 문제로 보는 것은 다음 넷뿐입니다.
 1. speech_level 과 다른 말투(어미)
-2. glossary 와 다른 용어
+2. glossary 와 다른 용어(glossary_notes 의 용어는 note 의 조건에 맞는 줄에서만 그 한국어여야 합니다)
 3. rules 를 어긴 표현
 4. 원문 뜻을 틀리게 옮기거나 중요한 내용을 빠뜨림(원문 줄이 문장 중간에서 끊겨 한국어도 끊긴 것은 문제가 아님)
 취향 차이나 사소한 표현은 넣지 마세요. 길이(음절 수)는 따로 맞추므로 문제로 보지 마세요.
@@ -83,12 +85,46 @@ def style_text(plan: dict, request: str) -> str:
 
 
 def glossary_map(plan: dict) -> dict[str, str]:
+    """보여 주기용 전체 용어표(영어 → 한국어)."""
     out: dict[str, str] = {}
     for g in plan.get("glossary", []):
         en, ko = str(g.get("en", "")).strip(), str(g.get("ko", "")).strip()
         if en and ko:
             out[en] = ko
     return out
+
+
+def glossary_entries(plan: dict | None) -> list[dict]:
+    """용어 목록(note 포함)."""
+    out = []
+    for g in (plan or {}).get("glossary", []):
+        en, ko, note = str(g.get("en", "")).strip(), str(g.get("ko", "")).strip(), str(g.get("note") or "").strip()
+        if en and ko:
+            out.append({"en": en, "ko": ko, **({"note": note} if note else {})})
+    return out
+
+
+def strict_terms(plan: dict | None) -> dict[str, str]:
+    """늘 같은 한국어로 옮기는 용어(조건 없음). dubpipe 재순위·줄 검사가 글자로 확인해도 되는 것만."""
+    return {g["en"]: g["ko"] for g in glossary_entries(plan) if not g.get("note")}
+
+
+def noted_terms(plan: dict | None) -> list[dict]:
+    """조건(note)이 붙은 문맥 용어. 글자로 강요하지 않고 번역 모델이 문맥으로 판단한다."""
+    return [g for g in glossary_entries(plan) if g.get("note")]
+
+
+def merge_entries(old: list[dict], new: list[dict]) -> list[dict]:
+    """같은 영어 용어(대소문자 무시)는 새것으로. 새 항목에 note 가 비어 있으면 옛 note 를 지킨다."""
+    out = {g["en"].lower(): dict(g) for g in old}
+    for g in new:
+        en, ko, note = str(g.get("en", "")).strip(), str(g.get("ko", "")).strip(), str(g.get("note") or "").strip()
+        if not (en and ko):
+            continue
+        prev = out.get(en.lower(), {})
+        note = note or prev.get("note", "")
+        out[en.lower()] = {"en": en, "ko": ko, **({"note": note} if note else {})}
+    return list(out.values())
 
 
 def normalize_plan(data: dict) -> dict:
@@ -104,11 +140,12 @@ def normalize_plan(data: dict) -> dict:
     elif isinstance(raw, list):
         for g in raw:
             if isinstance(g, dict):
-                pairs.append({"en": g.get("en", ""), "ko": g.get("ko", "")})
+                pairs.append({"en": g.get("en", ""), "ko": g.get("ko", ""), "note": g.get("note") or ""})
             elif isinstance(g, str) and "=" in g:
                 en, ko = g.split("=", 1)
                 pairs.append({"en": en, "ko": ko})
-    pairs = [{"en": str(p["en"]).strip(), "ko": str(p["ko"]).strip()} for p in pairs]
+    pairs = [{"en": str(p["en"]).strip(), "ko": str(p["ko"]).strip(),
+              **({"note": str(p["note"]).strip()} if str(p.get("note") or "").strip() else {})} for p in pairs]
     return {"summary": str(data.get("summary") or "").strip(), "speech_level": str(data.get("speech_level") or "").strip(),
             "rules": rules, "glossary": [p for p in pairs if p["en"] and p["ko"]]}
 
@@ -122,15 +159,17 @@ def _previous_plan(agent_dir: Path, gen: int) -> dict | None:
 
 
 def make_plan(request: str, manifest: list[dict], prev_manifest: list[dict] | None, title: str,
-              user_glossary: dict[str, str], agent_dir: Path, gen: int) -> dict:
+              user_glossary: dict[str, str], agent_dir: Path, gen: int,
+              known_terms: list[dict] | None = None) -> dict:
     """1) 스타일 요청을 지침으로. 같은 세대의 지침이 있으면(이어 하기) 그대로 쓴다."""
     path = agent_dir / f"plan_{gen}.json"
     saved = read_json(path)
     if saved and saved.get("request") == request:
         return saved
     prev = _previous_plan(agent_dir, gen)
-    current_glossary = dict(glossary_map(prev) if prev else {})
-    current_glossary.update(user_glossary)
+    # 같은 채널에서 확정한 용어 → 지난 지침 → 사용자 용어 순으로 덮는다(note 는 지킴)
+    current_glossary = merge_entries(merge_entries(known_terms or [], glossary_entries(prev)),
+                                     [{"en": k, "ko": v} for k, v in user_glossary.items()])
     payload: dict[str, Any] = {"style_request": request}
     if title:
         payload["video_title"] = title
@@ -143,13 +182,12 @@ def make_plan(request: str, manifest: list[dict], prev_manifest: list[dict] | No
             {"en": s["source_en"], "ko": s.get("translated_ko", "")} for s in prev_manifest[:MAX_PREV_KO]]
     payload["lines"] = [s["source_en"] for s in manifest[:MAX_PLAN_LINES]]
     data, meta = cached_claude(agent_dir, PLAN_SYSTEM, json.dumps(payload, ensure_ascii=False, indent=1),
-                               PLAN_SCHEMA, model=CLAUDE_MODEL, salt=str(gen))
+                               PLAN_SCHEMA, model=CLAUDE_MODEL, salt=str(gen), purpose="style_plan")
     plan = {"request": request, "gen": gen, **normalize_plan(data)}
-    # 사용자가 직접 준 용어는 에이전트보다 앞선다
-    if user_glossary:
-        merged = glossary_map(plan)
-        merged.update(user_glossary)
-        plan["glossary"] = [{"en": k, "ko": v} for k, v in merged.items()]
+    # 지침이 빠뜨린 확정 용어는 되살리고(채널 기억), 사용자가 직접 준 용어는 에이전트보다 앞선다
+    have = {g["en"].lower() for g in plan["glossary"]}
+    plan["glossary"] = merge_entries([g for g in known_terms or [] if g["en"].lower() not in have] + plan["glossary"],
+                                     [{"en": k, "ko": v} for k, v in user_glossary.items()])
     write_json_atomic(path, plan)
     print(f"[에이전트] 지침: {plan.get('summary')} | 말투 {plan.get('speech_level')} | "
           f"규칙 {len(plan.get('rules', []))}개 | 용어 {len(plan.get('glossary', []))}개 "
@@ -166,11 +204,13 @@ def check(plan: dict, manifest: list[dict], agent_dir: Path, gen: int, round_no:
         payload = {
             "speech_level": plan.get("speech_level"),
             "rules": plan.get("rules"),
-            "glossary": glossary_map(plan),
+            "glossary": strict_terms(plan),
+            **({"glossary_notes": noted_terms(plan)} if noted_terms(plan) else {}),
             "lines": [{"id": s["segment_id"], "en": s["source_en"], "ko": s.get("translated_ko", "")} for s in chunk],
         }
         data, meta = cached_claude(agent_dir, CHECK_SYSTEM, json.dumps(payload, ensure_ascii=False, indent=1),
-                                   CHECK_SCHEMA, model=CLAUDE_MODEL, salt=f"{gen}-check{round_no}")
+                                   CHECK_SCHEMA, model=CLAUDE_MODEL, salt=f"{gen}-check{round_no}",
+                                   purpose="style_check")
         hit = set()
         for it in data.get("issues", []):
             if not (isinstance(it, dict) and it.get("id") in ids):
@@ -190,13 +230,13 @@ def check(plan: dict, manifest: list[dict], agent_dir: Path, gen: int, round_no:
 def run(request: str, manifest: list[dict], prev_manifest: list[dict] | None, title: str,
         user_glossary: dict[str, str], work: Path, gen: int,
         rerank: Callable[[list[dict], Callable, dict[str, str]], None],
-        update: Callable[[float, str], None]) -> dict:
+        update: Callable[[float, str], None], known_terms: list[dict] | None = None) -> dict:
     """에이전트 전체. rerank(줄 목록, 번역 함수, 용어표) 는 dubpipe 번역·재순위를 부른다."""
     agent_dir = work / "s3_agent"
     agent_dir.mkdir(parents=True, exist_ok=True)
 
     update(0.02, "스타일 지침 만드는 중")
-    plan = make_plan(request, manifest, prev_manifest, title, user_glossary, agent_dir, gen)
+    plan = make_plan(request, manifest, prev_manifest, title, user_glossary, agent_dir, gen, known_terms)
     return apply_plan(plan, request, manifest, title, work, gen, rerank, update)
 
 
@@ -214,14 +254,16 @@ def apply_plan(plan: dict, request: str, manifest: list[dict], title: str, work:
     agent_dir = work / "s3_agent"
     agent_dir.mkdir(parents=True, exist_ok=True)
     style = style_text(plan, request)
-    terms = glossary_map(plan)
+    terms = strict_terms(plan)          # 재순위가 글자로 확인하는 용어(조건 없는 것만)
+    notes = noted_terms(plan)           # 문맥 용어: 번역 모델에만
+    examples = fewshot.load(work)       # 퓨샷 예시 모음(묶음마다 가까운 것만 고름)
 
     def on_progress(done: int, total: int) -> None:
         update(0.15 + 0.5 * done / total, f"지침대로 번역 중 · 묶음 {done}/{total}")
 
     update(0.15, f"지침대로 번역 중 · {len(manifest)}문장")
     tr = make_cli_translator(title=title, style=style, log_dir=work / "s3_claude", on_progress=on_progress,
-                             model=CLAUDE_MODEL, salt=str(gen))
+                             model=CLAUDE_MODEL, salt=str(gen), term_notes=notes, examples=examples)
     rerank(manifest, tr, terms)
 
     # 점검·고치기가 실패해도(사용량 한도 등) 지침대로 한 1차 번역은 지킨다
@@ -240,7 +282,8 @@ def apply_plan(plan: dict, request: str, manifest: list[dict], title: str, work:
         before = {s["segment_id"]: s.get("translated_ko", "") for s in targets}
         update(0.8, f"걸린 {len(targets)}줄 다시 쓰는 중")
         tr_fix = make_cli_translator(title=title, style=style, log_dir=work / "s3_claude", model=CLAUDE_MODEL,
-                                     salt=f"{gen}-fix1", fixes=fixes, context_all=manifest)
+                                     salt=f"{gen}-fix1", fixes=fixes, context_all=manifest, term_notes=notes,
+                                     examples=examples)
         try:
             rerank(targets, tr_fix, terms)
         except Exception as e:  # noqa: BLE001  재순위 전에 실패하므로 translated_ko 는 1차 번역 그대로
@@ -255,7 +298,8 @@ def apply_plan(plan: dict, request: str, manifest: list[dict], title: str, work:
                   flush=True)
     summary = {
         "request": request, "summary": plan.get("summary", ""), "speech_level": plan.get("speech_level", ""),
-        "rules": plan.get("rules", []), "glossary": terms, "checked": len(manifest), "fixed": fixed, "gen": gen,
+        "rules": plan.get("rules", []), "glossary": glossary_map(plan), "checked": len(manifest), "fixed": fixed,
+        "gen": gen,
         "check_error": check_error,
     }
     write_json_atomic(agent_dir / f"result_{gen}.json", summary)

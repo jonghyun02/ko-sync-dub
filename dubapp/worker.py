@@ -5,6 +5,7 @@
 단계마다 결과를 state.json 에 적어 두고, 다시 돌리면 끝난 단계는 건너뛴다.
 `--from <단계>` 를 주면 그 단계부터 다시 한다(예: 번역 스타일만 바꿔 translate 부터).
 진행 상황은 progress.json 에 쓰고, 서버와 확장이 이 파일을 읽는다.
+단계의 순서·병렬 가지·대본 확인 멈춤은 LangGraph 그래프(job_graph.py)가 정한다.
 """
 
 from __future__ import annotations
@@ -32,6 +33,7 @@ from config import (  # noqa: E402
     LATENTSYNC_CONFIG,
     LATENTSYNC_PY,
     LATENTSYNC_RUNNER,
+    LATENTSYNC_RUNNER_CACHED,
     STAGE_KEYS,
     STAGES,
     IG_COOKIES,
@@ -50,7 +52,7 @@ sys.path.insert(0, str(DUBPIPE_DIR))
 # dubpipe 2단계가 PATH 앞에 자기 CUDA DLL 폴더를 끼워 넣는다. LatentSync(다른 torch·CUDA)에는
 # 그 PATH 를 물려주지 않으려고 시작할 때의 환경을 따로 둔다.
 BASE_ENV = dict(os.environ)
-GPU_STAGES = {"separate", "asr", "tts", "lipsync"}
+GPU_STAGES = {"separate", "asr", "tts", "tts_qa", "lipsync"}
 EXIT_LOCKED = 3
 
 
@@ -335,6 +337,12 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
     # 대본을 새로 번역하므로 사이드 패널 대화의 되돌리기 기록은 더 이상 이 대본의 이전 단계가 아니다
     shutil.rmtree(work / "chat_snap", ignore_errors=True)
     user_glossary = job.get("glossary") or {}
+    import fewshot
+
+    # 같은 채널에서 사용자가 대화로 확정한 예시·용어를 이어받는다(애니메이션 다음 화의 캐릭터 이름 등)
+    known = fewshot.seed_from_channel(work, st.get("channel", ""))
+    if known:
+        print(f"[예시] 채널 기억: 용어 {len(known)}개, 예시 {len(fewshot.load(work))}개", flush=True)
 
     def rerank(segs: list, translator, terms: dict) -> None:
         # dubpipe 가 부르는 번역 함수를 claude CLI 판으로 바꿔 끼우고, 후보 생성·재순위는 dubpipe 그대로
@@ -347,7 +355,7 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
 
         prev = load_manifest(work, "translate") if (work / "manifest_translate.json").is_file() else None
         st["style_agent"] = style_agent.run(style, manifest, prev, st.get("title", ""), user_glossary, work, gen,
-                                            rerank, prog.update)
+                                            rerank, prog.update, known_terms=known)
     else:
         st.pop("style_agent", None)
 
@@ -355,9 +363,13 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
             prog.update(done / total, f"묶음 {done}/{total}")
 
         prog.update(0.02, f"{len(manifest)}문장 번역 중")
+        strict = {g["en"]: g["ko"] for g in known if not g.get("note")}
+        strict.update(user_glossary)
         rerank(manifest, make_cli_translator(title=st.get("title", ""), log_dir=work / "s3_claude",
-                                             on_progress=on_progress, model=CLAUDE_MODEL, salt=str(gen)),
-               user_glossary)
+                                             on_progress=on_progress, model=CLAUDE_MODEL, salt=str(gen),
+                                             term_notes=[g for g in known if g.get("note")],
+                                             examples=fewshot.load(work)),
+               strict)
     save_manifest(work, "translate", manifest)
 
 
@@ -382,6 +394,77 @@ def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
     finally:
         s4.select_segment_reference = orig_select
     save_manifest(work, "tts", manifest)
+
+
+def stage_tts_qa(job_dir: Path, work: Path, st: dict, device: str, prog: Progress) -> None:
+    """목소리 점검 고리(tts_qa.py): 다시 받아써서 재고, 길거나 흐린 줄만 줄이기·다시 합성.
+
+    점검은 덤이라 여기서 실패해도 작업을 멈추지 않는다(그때까지 고친 것은 기록하고 다음 단계로)."""
+    import libs.stage4_tts as s4
+    from libs.config import DEFAULT_WHISPER_MODEL
+
+    import tts_qa
+
+    manifest = load_manifest(work, "tts")
+    asr: dict = {"fn": None, "close": None}
+
+    def drop_asr() -> None:  # 다시 합성할 때는 받아쓰기 모델을 내려 그래픽카드 자리를 비운다
+        if asr["fn"] is not None:
+            asr["close"]()
+            asr["fn"] = asr["close"] = None
+
+    def transcribe(segs: list) -> dict:
+        if asr["fn"] is None:
+            prog.update(None, "받아쓰기 모델 불러오는 중")
+            asr["fn"], asr["close"] = tts_qa.make_whisper_transcriber(device, DEFAULT_WHISPER_MODEL)
+        return asr["fn"](segs)
+
+    def synthesize(segs: list) -> None:
+        drop_asr()
+        try:
+            s4.stage4_synthesize_tts(segs, Path(st["vocals_wav"]), Path(st["ref_wav"]),
+                                     models_dir=DUBPIPE_DIR / "models", work_dir=work, device_str=device)
+        finally:
+            save_manifest(work, "tts", manifest)  # 다시 합성한 줄(seg 값이 바로 바뀜)은 곧바로 기록
+
+    use_asr = os.environ.get("DUBAPP_TTS_QA_ASR", "1") != "0"
+    try:
+        rep = tts_qa.run(manifest, transcribe=transcribe if use_asr else None, synthesize=synthesize,
+                         shorten=tts_qa.make_llm_shortener(st.get("title", "")),
+                         on_progress=lambda f, d: prog.update(f, d))
+    except Exception as e:  # noqa: BLE001
+        traceback.print_exc()
+        rep = {"checked": len(manifest), "error": f"{type(e).__name__}: {e}"[:300], "shortened": []}
+    finally:
+        drop_asr()
+    save_manifest(work, "tts", manifest)
+    if rep.get("shortened"):
+        tts_qa.save_shortened_to_script(work, st, rep["shortened"])
+    st["tts_qa"] = rep
+    print(f"[점검] {tts_qa.summary_text(rep) or rep.get('error', '')}", flush=True)
+
+
+def face_prep_launch(work: Path, st: dict) -> dict:
+    """얼굴 전처리를 따로 띄운다(face_prep.py, 이미 됐거나 돌고 있으면 그대로). 그래프의 face_prep_start·face_prep 가 부른다."""
+    import face_prep
+
+    env = dict(BASE_ENV, HF_HUB_DISABLE_SYMLINKS_WARNING="1")
+    return face_prep.launch(work, st, env)
+
+
+def face_prep_wait(work: Path, st: dict, prog: Progress | None = None) -> dict:
+    """립싱크 직전: 전처리가 돌고 있으면 끝나기를 기다린다(안 돌았으면 기다리지 않고 립싱크가 직접 계산)."""
+    import face_prep
+
+    if not st.get("input_video"):
+        return {"status": "off"}
+    timeout = max(900.0, 4.0 * float(st.get("duration") or 0))
+
+    def tick(s: dict) -> None:
+        if prog is not None and s.get("frames_total"):
+            prog.update(0.0, f"얼굴 전처리 마무리 기다리는 중 {s.get('frames_done') or 0}/{s['frames_total']}")
+
+    return face_prep.wait(work, st["input_video"], timeout, on_tick=tick)
 
 
 def stage_mix(work: Path, st: dict, prog: Progress) -> None:
@@ -422,6 +505,9 @@ def build_dub_vocals(work: Path, st: dict) -> Path:
 def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
     if not LATENTSYNC_PY.is_file() or not LATENTSYNC_RUNNER.is_file():
         raise StageError(f"LatentSync 실행 파일이 없습니다: {LATENTSYNC_PY} / {LATENTSYNC_RUNNER}")
+    # 대본 확인 동안(또는 목소리 합성과 나란히) 따로 돌던 얼굴 전처리가 아직이면 끝나기를 기다린다
+    st["face_prep"] = face_prep_wait(work, st, prog)
+    print(f"[얼굴 전처리] {st['face_prep']}", flush=True)
     prog.update(0.0, "더빙 목소리 트랙 만드는 중")
     vocals = build_dub_vocals(work, st)
     ls_work = work / "s6_lipsync" / "latentsync"
@@ -429,13 +515,20 @@ def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
         shutil.rmtree(ls_work)
     ls_work.mkdir(parents=True)
     ls_out = work / "s6_lipsync" / "lipsync_raw.mp4"
-    cmd = [str(LATENTSYNC_PY), "-u", str(LATENTSYNC_RUNNER),
-           "--video", st["input_video"], "--audio", str(vocals), "--out", str(ls_out), "--work", str(ls_work),
+    import face_prep
+
+    # 얼굴 전처리 캐시가 있으면 그것을 받아 쓰는 실행기로(맞지 않으면 실행기가 그 자리에서 계산한다)
+    cache = face_prep.cache_dir(work)
+    use_cache = LATENTSYNC_RUNNER_CACHED.is_file() and (cache / "done.json").is_file()
+    runner = LATENTSYNC_RUNNER_CACHED if use_cache else LATENTSYNC_RUNNER
+    cmd = [str(LATENTSYNC_PY), "-u", str(runner),
+           "--video", str(Path(st["input_video"]).resolve()), "--audio", str(vocals.resolve()),
+           "--out", str(ls_out.resolve()), "--work", str(ls_work.resolve()),
            "--config", LATENTSYNC_CONFIG, "--ckpt", LATENTSYNC_CKPT]
+    if use_cache:
+        cmd += ["--face-cache", str(cache.resolve())]
     # 작은 화면은 얼굴도 작아서 기준을 낮춘다(360p 강연에서 38%→78%). 세로 영상(쇼츠·릴스)은 가로 폭이 짧은 변
-    side = min(st.get("height", 0), st.get("width") or st.get("height", 0))
-    if 0 < side < 720:
-        cmd += ["--min-face-w", "24", "--min-face-h", "36"]
+    cmd += face_prep.min_face_args(st)
     env = dict(BASE_ENV, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
     env.pop("VIRTUAL_ENV", None)
 
@@ -466,7 +559,8 @@ def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
         raise StageError(f"LatentSync 가 실패했습니다(exit {rc}). 로그를 확인하세요.")
     try:
         d = json.loads((ls_work / "progress.json").read_text(encoding="utf-8"))
-        st["lipsync_stats"] = {k: d.get(k) for k in ("frames_total", "frames_synced", "frames_passthrough")}
+        st["lipsync_stats"] = {k: d.get(k) for k in ("frames_total", "frames_synced", "frames_passthrough",
+                                                      "face_cache")}
     except Exception:
         pass
     st["lipsync_video"] = str(ls_out)
@@ -555,10 +649,11 @@ def run_job(args, job_dir: Path) -> int:
     print(f"작업 {job_dir.name} 시작 | {job['url']} | 구간 {job.get('start')}~{job.get('end')} | "
           f"립싱크 {args.lipsync} | 이미 끝난 단계 {done}", flush=True)
 
-    def save() -> None:
-        write_json_atomic(state_path, st)
+    import job_graph
+    import tracing
 
-    key = None
+    tracing.set_sink(work / "trace.jsonl")
+    ctx = job_graph.JobCtx(ns=sys.modules[__name__], job=job, job_dir=job_dir, st=st, prog=prog, gen=gen)
     try:
         keys = [s["key"] for s in prog.stages]
         if args.until_stage in keys:  # 멈출 단계까지만 할 일로 본다(대본까지는 GPU 를 짧게만 씀)
@@ -568,52 +663,20 @@ def run_job(args, job_dir: Path) -> int:
         if used is not None and used > GPU_BUSY_MIB:
             raise StageError(f"다른 작업이 GPU 를 쓰고 있습니다(사용 중 {used / 1024:.1f}GB). 끝난 뒤 다시 눌러 주세요.")
 
-        device = None
-        for key in [s["key"] for s in prog.stages]:
-            if key in done and key != "finish":
-                prog.end(key, skipped=True)
-                if key == args.until_stage:  # 대본이 이미 있음: 바로 대본 확인 대기로
-                    prog.pause()
-                    return 0
-                continue
-            prog.begin(key)
-            if key in ("separate", "asr", "tts") and device is None:
-                from libs.utils import resolve_device
-                device = resolve_device("auto")
-                print(f"연산 장치: {device}", flush=True)
-            if key == "download":
-                stage_download(job, work, st, prog)
-            elif key == "separate":
-                stage_separate(work, st, device, prog)
-            elif key == "asr":
-                stage_asr(work, st, device, prog)
-            elif key == "translate":
-                stage_translate(job, work, st, prog, gen)
-            elif key == "tts":
-                stage_tts(work, st, device, prog)
-            elif key == "mix":
-                stage_mix(work, st, prog)
-            elif key == "lipsync":
-                stage_lipsync(work, st, prog)
-            elif key == "finish":
-                st["result"] = stage_finish(job_dir, st, args.lipsync)
-            if key not in done:
-                done.append(key)
-            save()
-            prog.end(key)
-            if key == args.until_stage:
-                prog.pause()
-                print(f"[멈춤] {key} 까지 하고 멈춤: 대본 확인 대기 ({time.time() - prog.started:.0f}초)", flush=True)
-                return 0
+        out = job_graph.run(ctx, lipsync=args.lipsync, until=args.until_stage, from_stage=args.from_stage)
+        print(f"[그래프] 지나간 노드: {' → '.join(out['log'])}", flush=True)
+        if out["paused"]:
+            return 0
         prog.finish(st["result"])
         print(f"\n끝: {job_dir / st['result']} ({time.time() - prog.started:.0f}초)", flush=True)
         return 0
     except Exception as e:  # 사용자에게는 한 줄, 로그에는 전체
         traceback.print_exc()
         msg = str(e) if isinstance(e, StageError) else f"{type(e).__name__}: {e}"
+        key = ctx.current
         label = prog.label(key) if key else "준비"
         prog.fail(f"{label} 단계 실패: {msg.strip()[:400]}")
-        save()
+        ctx.save()
         return 1
 
 
