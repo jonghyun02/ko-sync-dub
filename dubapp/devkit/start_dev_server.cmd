@@ -22,11 +22,11 @@ python -m venv "%DEV%.venv"
 if errorlevel 1 goto nopy
 
 :check
-"%PY%" -c "import numpy" >nul 2>nul
+"%PY%" -c "import numpy, langchain, langgraph.checkpoint.sqlite, rank_bm25, mcp" >nul 2>nul
 if not errorlevel 1 goto ready
-echo [setup] Installing numpy into "%PY%" (one time, may take a minute)
+echo [setup] Installing numpy and the agent packages into "%PY%" (one time, may take a few minutes)
 "%PY%" -m ensurepip >nul 2>nul
-"%PY%" -m pip install --disable-pip-version-check numpy
+"%PY%" -m pip install --disable-pip-version-check numpy -r "%DEV%..\requirements-agent.txt"
 if errorlevel 1 goto nopip
 
 :ready

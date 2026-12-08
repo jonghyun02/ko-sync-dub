@@ -8,20 +8,46 @@
 크롬 확장(버튼·대화창·결과 새 탭)          ← 이 PC 또는 노트북
    └─ http://127.0.0.1:8765 또는 http://<데스크톱 Tailscale 이름>:8765
         서버(server.py, 작업은 한 번에 하나씩, 결과 화면 /play/…)
-        └─ worker.py  작업 하나
-             받기(yt-dlp) → 분리(Demucs) → 받아쓰기(Whisper) → 번역(claude -p)
-             → 합성(VoxCPM2) → 길이·소리 섞기 → 입모양(LatentSync 1.5, 선택) → 마무리
+        └─ worker.py  작업 하나(LangGraph 상태 그래프, job_graph.py)
+             받기(yt-dlp) → 분리(Demucs) → 받아쓰기(Whisper) ─┬─ 번역(claude -p) ─┬─ [대본 확인: 멈춤]
+                                                              └─ 얼굴 전처리 띄우기 ┘
+             [대본 확인] ─┬─ 합성(VoxCPM2) → 목소리 점검 고리 → 길이·소리 섞기 ─┬─ 입모양(LatentSync 1.5) → 마무리
+                          └─ 얼굴 전처리(없거나 실패했으면 다시 띄움) ────────────┘   (전처리 끝나기를 기다린 뒤)
 ```
 
 분리부터 소리 섞기까지는 `dubpipe/libs` 의 단계 함수를 고치지 않고 그대로 부른다. 3단계 번역만 API 키 대신 claude CLI(구독 로그인)로 후보를 만들고, 후보를 고르는 기준(음절 길이·모음 DTW)은 dubpipe 그대로 쓴다.
+
+## 에이전트 구조
+
+LLM 이 판단하는 곳(분기, 바깥 증거, 여러 번 주고받기, 글 해석 중 둘 이상)만 에이전트로 두고, 나머지는 코드가 정한 순서대로 돈다.
+
+| 부분 | 기법 | 파일 |
+|---|---|---|
+| 시작 전 대화 | ReAct 도구 고리(LangChain `create_agent`): 영상 정보·챕터, 자막 하이브리드 검색(BM25 + multilingual-e5, RRF), 장기 기억(지난 번역 요구), 시작 | `intake_agent.py`, `media_tools.py`, `memory.py` |
+| 대본 대화 | ReAct 도구 고리: 줄 찾기, 음절·용어 검사, 몇 줄 고치기(고친 줄 검사 결과를 보고 한 번 더 고침), 전체 다시 쓰기, 되돌리기, 만들기 | `chat_agent.py` |
+| 번역 스타일 | 계획 → 번역 → 점검·고치기(한 번) | `style_agent.py` |
+| 번역 예시 | 퓨샷 예시 선택기(대화로 확정한 번역 중 번역할 줄과 가까운 것을 BM25 + e5, RRF 로 골라 넣음)와 문맥 용어(조건 note 가 붙은 용어), 채널별 장기 기억 | `fewshot.py`, `claude_translate.py`, `memory.py` |
+| 작업 실행 | LangGraph 상태 그래프, SQLite 체크포인터, 대본 확인 관문 `interrupt()`/`Command(resume=…)`, 얼굴 전처리 병렬 가지와 합류 | `job_graph.py`, `worker.py`, `face_prep.py` |
+| 목소리 점검 | 평가자–최적화자 고리: 다시 받아쓰기(CER)·길이 재기 → 다시 합성 또는 LLM 줄이기 → 다시 재기(최대 2회) | `tts_qa.py` |
+| 공통 | 미들웨어(모델 호출·도구 호출 상한, 오래된 도구 결과 지우기, 매번 다시 만드는 시스템 프롬프트, 대체 모델), JSONL 추적 | `agent_kit.py`, `tracing.py`, `llm.py` |
+| 바깥 연결 | MCP 서버(stdio): 시작·상태·대본 보기·대본 대화·자막 검색·음절 세기 | `mcp_server.py` |
+
+- **LLM**: 기본은 `claude -p`(구독 로그인, API 키 없음). 도구 고리에서는 Claude 답을 JSON 스키마로 받아 도구 호출로 바꾼다(`llm.ClaudeCLIChat`). `dubapp\llm.json` 을 두면 OpenAI 호환 서버(예: Colab 의 Gemma 4 vLLM, `colab\gemma4_server.ipynb`)를 먼저 쓰고 안 되면 claude 로 넘어간다. 점검은 `check_llm.py`.
+- **대본 확인 관문**: 대본까지만 하는 실행은 그래프를 `script_gate` 에서 멈추고 실행기가 끝난다. "이대로 만들어"로 실행기가 다시 뜨면 `graph.sqlite` 의 체크포인트에서 관문 뒤부터 이어 간다. 번역부터 다시 하는 실행은 처음부터 돌되 끝난 단계는 `state.json` 의 `done` 으로 건너뛴다.
+- **얼굴 전처리**: 받아쓰기가 끝나면 LatentSync 가상환경의 `D:\latensync\tools\prep_faces.py` 를 실행기와 따로 띄워, 번역·대본 확인 동안 얼굴 검출·정렬 캐시(`work\s6_lipsync\face_cache\`)를 만든다(VRAM 약 0.45GB). 만들기 때 전처리가 없거나 실패했으면 목소리 합성과 나란히 다시 띄우고, 립싱크 단계가 시작할 때 끝나기를 기다린 뒤 `run_long_facecache.py --face-cache` 로 그 부분을 건너뛴다. 캐시가 원본과 맞지 않으면 그 자리에서 계산하고, 결과는 캐시가 없을 때와 바이트 단위로 같다. 취소하면 전처리도 끈다.
+- **목소리 점검**: 합성한 줄을 Whisper(large-v3-turbo)로 다시 받아써서 글자 오류율이 0.35 를 넘으면 다시 합성하고, 1.25배 빠르게 해도 자리를 0.2초 넘게 넘치면 LLM 이 목표 음절로 줄여 다시 합성한다. 줄인 대사는 대본에도 들어가며 대화창 되돌리기로 돌릴 수 있다. 대화로 직접 고친 줄은 줄이지 않고, 영어·숫자가 든 줄은 발음을 보지 않으며, 다시 합성한 테이크가 더 나쁘면 앞 테이크를 되살린다. 점검이 실패해도 작업은 멈추지 않는다. 결과는 `state.json` 의 `tts_qa` 와 완료 알림. `DUBAPP_TTS_QA_ASR=0` 이면 길이만 본다.
+- **이름과 낱말이 같은 용어**(예: 캐릭터 이름 Knife 와 물건 knife): 용어표(`Knife → 나이프`)는 낱말이 나오기만 하면 그 한국어를 강요해서 물건도 '나이프'가 된다. 그래서 용어에 조건(`note`, 예: "캐릭터 이름일 때만. 물건 칼은 칼")을 붙일 수 있게 했다. 조건이 붙은 용어는 dubpipe 재순위·줄 검사의 글자 확인에서 빼고 번역 모델에만 준다. 대화로 고친 줄은 `work\examples.json` 에 예시로 쌓이고, 번역 묶음마다 그 줄에 가까운 예시 4개까지(그 묶음에 나오는 조건 용어가 든 예시 먼저)가 요청에 들어간다. 고친 줄과 용어는 채널별로 `memory.sqlite` 에도 남아 같은 채널의 다음 영상(다음 화) 번역에 이어진다. 실측(한 줄씩 따로 번역, 받아쓰기가 소문자로 적은 경우, 이름 5줄과 물건 2줄): 용어표 없음 5/7(이름이 '칼'), 용어표만 5/7(물건이 '나이프'), 조건과 예시 7/7(두 번 돌려 두 번 다).
+- **MCP**: `claude mcp add dubapp -- <dubpipe 파이썬> <dubapp\mcp_server.py>`. 서버(`start_server.cmd`)가 켜져 있어야 한다.
+- **시험**: `<dubpipe 파이썬> -X utf8 dubapp\tests\test_offline.py`(LLM·GPU 없이 23개, 가짜 모델로 도구 고리·상한·관문 멈춤과 이어 가기·점검 고리·LLM 계층을 봄).
 
 ## 처음 한 번
 
 1. **파이프라인 가상환경**: `py -3.11 dubpipe\Pipeline.py --setup-only`
    (torch cu128·VoxCPM2·Demucs·faster-whisper 설치, 수 GB)
-2. **필요한 프로그램**: `ffmpeg`, `yt-dlp`, `claude`(Claude Code 로그인)가 PATH 에 있어야 한다.
+2. **에이전트 패키지**: `dubpipe\.venv\Scripts\python.exe -m pip install -r dubapp\requirements-agent.txt sentence-transformers`
+3. **필요한 프로그램**: `ffmpeg`, `yt-dlp`, `claude`(Claude Code 로그인)가 PATH 에 있어야 한다.
    립싱크는 `D:\latensync\LatentSync\.venv` 와 1.5 가중치 `checkpoints_v15\latentsync_unet.pt` 를 쓴다(경로는 `config.py` 또는 환경변수로 바꿈).
-3. **크롬 확장 올리기**(0.5.0): 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** → `dubapp\extension` 폴더 선택.
+4. **크롬 확장 올리기**(0.5.0): 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** → `dubapp\extension` 폴더 선택.
    확장 파일이 바뀌면 같은 화면에서 이 확장의 **새로고침(↻)** 을 누르고 유튜브·인스타그램 탭도 새로고침한다(누르지 않으면 옛 서비스 워커가 그대로 돌아 사이드 패널이 비어 보일 수 있다).
 
 ## 쓰는 법
@@ -88,6 +114,10 @@
 | `.lock`, `owner.json` | 지금 이 폴더를 쓰는 실행기(프로세스 번호·생성 시각·립싱크 여부). 서버를 다시 켜도 돌던 작업을 알아보고, 취소할 때 엉뚱한 프로세스를 끄지 않게 한다 |
 | `work\manifest_<단계>.json` | 문장별 원문·번역 후보·채택 대사·합성 길이 |
 | `work\s3_claude\` | claude 에 보낸 요청과 받은 후보 |
+| `work\examples.json` | 번역 퓨샷 예시(대화로 고친 줄, 같은 채널 기억에서 온 것) |
+| `graph.sqlite` | 작업 그래프 체크포인트(대본 확인에서 멈춘 자리, 실행 기록) |
+| `work\trace.jsonl` | 단계·에이전트·LLM·도구 호출 기록(한 줄에 하나, 시간·토큰·고른 도구) |
+| `work\face_prep.json`, `work\s6_lipsync\face_cache\` | 따로 띄운 얼굴 전처리(pid·생성 시각)와 그 캐시 |
 | `result.mp4`, `result_ls.mp4` | 결과(립싱크 끔/켬) |
 
 받은 원본 영상은 `jobs\_src\<영상id>\` 에 한 번만 받아 두고 구간은 이 PC에서 자른다. 화질은 짧은 변 1080 까지 h264 를 고른다(가로 영상 1920x1080, 쇼츠 1080x1920, 릴스는 인스타가 주는 대로 720x1280 이나 1080x1920). yt-dlp 의 구간 받기(`--download-sections`)는 영상 쪽이 HTTP 400 으로 끊겨 소리만 남는 일이 있어서 쓰지 않는다.
@@ -103,7 +133,7 @@
 
 요구사항에 번역 요구(style)가 있으면 번역 단계를 이 에이전트가 맡는다. 대본 대화의 "전체 다시 쓰기"도 같은 에이전트를 쓴다.
 
-1. **지침 만들기**: 요청을 말투, 규칙 3~6개, 용어표로 바꾼다. 요청이 바꾸라고 하지 않은 용어는 지금 번역에서 쓰던 한국어를 그대로 둔다.
+1. **지침 만들기**: 요청을 말투, 규칙 3~6개, 용어표로 바꾼다. 요청이 바꾸라고 하지 않은 용어는 지금 번역에서 쓰던 한국어를 그대로 둔다. 이름이 흔한 낱말과 같은 용어에는 조건(note)을 붙인다. 같은 채널에서 대화로 확정한 용어도 이어받는다.
 2. **번역**: 그 지침으로 전체를 번역하고 dubpipe 재순위(길이·입모양 모음·용어)로 고른다.
 3. **점검**: 말투·용어표·규칙·원문 뜻에 어긋난 줄만 골라 고칠 점을 붙여 다시 쓰게 하고 다시 고른다(한 번).
 

@@ -1,0 +1,13 @@
+{
+  "backend": "openai",
+  "base_url": "http://gemma-colab:8000/v1",
+  "api_key": "<colab이 출력한 키>",
+  "model": "<exact HF id, 예: google/gemma-4-12B-it>",
+  "fallback": "claude",
+  "timeout_s": 120,
+  "thinking": {
+    "on": {"chat_template_kwargs": {"enable_thinking": true}},
+    "off": {"chat_template_kwargs": {"enable_thinking": false}}
+  },
+  "_comment": "llm.json 으로 복사해 Colab 노트북(colab/gemma4_server.ipynb)이 출력한 값으로 바꾼다. llm.json 은 키가 들어가므로 커밋하지 않는다. thinking.on/off 는 요청마다 그대로 extra_body 로 보내는 값(vLLM gemma4 기본은 생각 끔). 생각 내용은 응답 message.reasoning 에 따로 오고 content 에는 답만 온다. cloudflared 주소(https://...trycloudflare.com/v1)는 스트리밍(SSE)이 안 되고 오래 걸리는 요청이 끊길 수 있다."
+}

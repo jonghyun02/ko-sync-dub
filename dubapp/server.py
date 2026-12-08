@@ -59,7 +59,10 @@ from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import live_owner  # noqa: E402
 from remote import Tailnet, in_tailnet_or_local  # noqa: E402
 import chat_agent  # noqa: E402
+import face_prep  # noqa: E402
 import intake_agent  # noqa: E402
+import llm  # noqa: E402
+import tts_qa  # noqa: E402
 
 # 영상 id: 유튜브(일반·쇼츠)는 11자 그대로, 인스타그램은 'ig.' + 게시물 코드(유튜브 id 에 없는 '.' 로 구분).
 # 작업 id = <영상 id>_<시작초>-<끝초|end>. 인스타 코드에도 '_' 가 들어가므로 영상 id 는 뒤의 구간을 떼어 얻는다.
@@ -326,6 +329,11 @@ class JobRunner:
                 if owner:
                     kill_tree(int(owner["pid"]))
                     mark = True
+        if mark or lipsync:
+            # 대본 확인 동안 따로 띄워 둔 얼굴 전처리(실행기가 끝나도 살아 있음)도 같이 끈다
+            if face_prep.kill(job_dir / "work"):
+                print(f"[취소] {job_id} 얼굴 전처리도 껐습니다.", flush=True)
+                mark = True
         if mark:
             p = job_dir / progress_name(lipsync)
             d = read_json(p) or {"stages": []}
@@ -566,6 +574,9 @@ class JobRunner:
                     "괜찮으면 '이대로 만들어'라고 하거나 아래 버튼을 누르세요.")
         elif state == "done":
             text = f"더빙을 다 만들었어요(입모양 {'O' if lipsync else 'X'}). 아래 '▶ 결과 보기'로 볼 수 있어요."
+            qa = tts_qa.summary_text((read_json(job_dir / "state.json") or {}).get("tts_qa"))
+            if qa:  # 목소리 점검 고리가 고친 줄·못 고친 줄(줄인 대사는 대본에도 들어가 있고 되돌릴 수 있음)
+                text += " " + qa
         elif state == "canceled":
             text = "취소했어요."
         elif state == "error":
@@ -895,7 +906,7 @@ class Handler(BaseHTTPRequestHandler):
         assert RUNNER is not None
         if parts == ["api", "health"]:
             return self._send_json(200, {"ok": True, "name": socket.gethostname(), "tailscale": TAILNET.summary(),
-                                         **RUNNER.snapshot()})
+                                         "llm": llm.describe(), **RUNNER.snapshot()})
         if not parts:
             return self._send_html(index_page(), head)
         if parts == ["extension.zip"]:

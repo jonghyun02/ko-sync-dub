@@ -33,6 +33,10 @@ LATENTSYNC_PY = Path(os.environ.get(
     "DUBAPP_LATENTSYNC_PY", r"D:\latensync\LatentSync\.venv\Scripts\python.exe"))
 LATENTSYNC_RUNNER = Path(os.environ.get(
     "DUBAPP_LATENTSYNC_RUNNER", r"D:\latensync\tools\run_long.py"))
+# 얼굴 전처리만 따로(대본 확인 동안 미리) 하는 도구와, 그 캐시를 받아 쓰는 립싱크 실행기
+LATENTSYNC_PREP = Path(os.environ.get("DUBAPP_LATENTSYNC_PREP", r"D:\latensync\tools\prep_faces.py"))
+LATENTSYNC_RUNNER_CACHED = Path(os.environ.get(
+    "DUBAPP_LATENTSYNC_RUNNER_CACHED", r"D:\latensync\tools\run_long_facecache.py"))
 LATENTSYNC_CONFIG = "configs/unet/stage2.yaml"
 LATENTSYNC_CKPT = "checkpoints_v15/latentsync_unet.pt"
 
@@ -45,7 +49,8 @@ STAGES = [
     ("separate", "목소리·배경음 분리", 8),
     ("asr", "영어 받아쓰기", 10),
     ("translate", "한국어 대사 만들기", 10),
-    ("tts", "한국어 목소리 합성", 30),
+    ("tts", "한국어 목소리 합성", 26),
+    ("tts_qa", "목소리 점검", 6),
     ("mix", "길이 맞추기·소리 섞기", 4),
     ("lipsync", "입모양 맞추기", 30),
     ("finish", "마무리", 2),

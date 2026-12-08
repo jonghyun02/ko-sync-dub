@@ -4,7 +4,7 @@
   영상 받기·분리·받아쓰기  견본(sample/)의 받아쓰기 결과를 쓴다. 영상은 받지 않는다.
   번역                    진짜(claude -p + dubpipe 재순위 + 스타일 에이전트).
                           DUBAPP_DEV_TRANSLATE=sample 이면 견본 번역을 복사한다(LLM 안 부름).
-  목소리·섞기·입모양       대본만 다음 단계로 넘기고 건너뛴다.
+  목소리·점검·섞기·입모양  대본만 다음 단계로 넘기고 건너뛴다(얼굴 전처리도 띄우지 않음).
   마무리                  시험 화면 영상을 결과 자리에 둔다(ffmpeg 가 있으면 구간 길이, 없으면 placeholder.mp4).
 
 서버는 start_dev_server.cmd 가 DUBAPP_WORKER 로 이 파일을 가리키게 해서 켠다. 사용법은 README.md.
@@ -80,6 +80,19 @@ def stage_tts(work: Path, st: dict, device: str, prog: worker.Progress) -> None:
     worker.save_manifest(work, "tts", worker.load_manifest(work, "translate"))
 
 
+def stage_tts_qa(job_dir: Path, work: Path, st: dict, device: str, prog: worker.Progress) -> None:
+    _wait(prog, "개발 모드: 목소리 점검 건너뜀")
+    st["tts_qa"] = {"skipped": "dev"}
+
+
+def face_prep_launch(work: Path, st: dict) -> dict:
+    return {"status": "off", "why": "개발 모드"}
+
+
+def face_prep_wait(work: Path, st: dict, prog=None) -> dict:
+    return {"status": "off", "why": "개발 모드"}
+
+
 def stage_mix(work: Path, st: dict, prog: worker.Progress) -> None:
     _wait(prog, "개발 모드: 소리 섞기 건너뜀")
     worker.save_manifest(work, "mix", worker.load_manifest(work, "tts"))
@@ -132,6 +145,9 @@ def main() -> int:
     worker.stage_separate = stage_separate
     worker.stage_asr = stage_asr
     worker.stage_tts = stage_tts
+    worker.stage_tts_qa = stage_tts_qa
+    worker.face_prep_launch = face_prep_launch
+    worker.face_prep_wait = face_prep_wait
     worker.stage_mix = stage_mix
     worker.stage_lipsync = stage_lipsync
     worker.stage_finish = stage_finish
