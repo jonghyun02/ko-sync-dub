@@ -1,0 +1,260 @@
+{
+ "segments": [
+  {
+   "segment_id": 1,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 0.0,
+   "end_sec": 4.16,
+   "orig_duration_sec": 4.16,
+   "allowed_duration_sec": 4.16,
+   "source_en": "Well, the most basic version I know of is Feynman's version,",
+   "target_ko_syllables": 20,
+   "generated_candidates": [
+    "제가 아는 기본 버전은 파인만의 설명이에요",
+    "제가 아는 가장 기본적인 건 파인만의 설명이에요",
+    "제가 아는 가장 기본적인 버전은 파인만의 방식이에요"
+   ],
+   "candidates": [
+    "제가 아는 기본 버전은 파인만의 설명이에요",
+    "제가 아는 가장 기본적인 건 파인만의 설명이에요",
+    "제가 아는 가장 기본적인 버전은 파인만의 방식이에요"
+   ],
+   "translated_ko": "제가 아는 가장 기본적인 건 파인만의 설명이에요",
+   "actual_ko_syllables": 20,
+   "ps_scores": {
+    "id": 2,
+    "text": "제가 아는 가장 기본적인 건 파인만의 설명이에요",
+    "syl": 20,
+    "s_iso": 1.0,
+    "s_ps": 0.8257,
+    "s_sem": 1.0,
+    "total": 0.939,
+    "vowels": "ㅔㅏㅏㅡㅏㅏㅣㅗㅓㅣㅓㅏㅣㅏㅢㅓㅕㅣㅔㅛ"
+   }
+  },
+  {
+   "segment_id": 2,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 4.16,
+   "end_sec": 7.2,
+   "orig_duration_sec": 3.04,
+   "allowed_duration_sec": 3.04,
+   "source_en": "which essentially says particles are particles",
+   "target_ko_syllables": 15,
+   "generated_candidates": [
+    "쉽게 말해 입자는 그냥 입자예요",
+    "기본적으로 입자는 그냥 입자라고 해요",
+    "기본적으로 입자는 그냥 입자라는 얘기예요"
+   ],
+   "candidates": [
+    "쉽게 말해 입자는 그냥 입자예요",
+    "기본적으로 입자는 그냥 입자라고 해요",
+    "기본적으로 입자는 그냥 입자라는 얘기예요"
+   ],
+   "translated_ko": "기본적으로 입자는 그냥 입자라고 해요",
+   "actual_ko_syllables": 16,
+   "ps_scores": {
+    "id": 2,
+    "text": "기본적으로 입자는 그냥 입자라고 해요",
+    "syl": 16,
+    "s_iso": 0.9333,
+    "s_ps": 0.7918,
+    "s_sem": 1.0,
+    "total": 0.9004,
+    "vowels": "ㅣㅗㅓㅡㅗㅣㅏㅡㅡㅑㅣㅏㅏㅗㅐㅛ"
+   }
+  },
+  {
+   "segment_id": 3,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 7.2,
+   "end_sec": 11.74,
+   "orig_duration_sec": 4.54,
+   "allowed_duration_sec": 4.85,
+   "source_en": "and they hop from place to place with a particular probability.",
+   "target_ko_syllables": 24,
+   "generated_candidates": [
+    "또 그 입자가 특정한 확률로 이곳저곳 뛰어다닌다는 거죠",
+    "그리고 입자가 특정한 확률로 이곳저곳 뛰어다닌다는 거죠",
+    "그리고 입자가 특정한 확률에 따라 이곳저곳 뛰어다닌다는 거죠"
+   ],
+   "candidates": [
+    "또 그 입자가 특정한 확률로 이곳저곳 뛰어다닌다는 거죠",
+    "그리고 입자가 특정한 확률로 이곳저곳 뛰어다닌다는 거죠",
+    "그리고 입자가 특정한 확률에 따라 이곳저곳 뛰어다닌다는 거죠"
+   ],
+   "translated_ko": "그리고 입자가 특정한 확률로 이곳저곳 뛰어다닌다는 거죠",
+   "actual_ko_syllables": 24,
+   "ps_scores": {
+    "id": 2,
+    "text": "그리고 입자가 특정한 확률로 이곳저곳 뛰어다닌다는 거죠",
+    "syl": 24,
+    "s_iso": 1.0,
+    "s_ps": 0.7365,
+    "s_sem": 1.0,
+    "total": 0.9078,
+    "vowels": "ㅡㅣㅗㅣㅏㅏㅡㅓㅏㅘㅠㅗㅣㅗㅓㅗㅟㅓㅏㅣㅏㅡㅓㅛ"
+   }
+  },
+  {
+   "segment_id": 4,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 12.36,
+   "end_sec": 16.3,
+   "orig_duration_sec": 3.94,
+   "allowed_duration_sec": 3.94,
+   "source_en": "And the probability that a particle that's at some place",
+   "target_ko_syllables": 19,
+   "generated_candidates": [
+    "그런데 어떤 한 장소에 있는 입자가 나중에",
+    "그런데 어떤 한 장소에 있는 입자가 잠시 뒤에",
+    "그런데 지금 어떤 한 장소에 있는 입자가 잠시 뒤에"
+   ],
+   "candidates": [
+    "그런데 어떤 한 장소에 있는 입자가 나중에",
+    "그런데 어떤 한 장소에 있는 입자가 잠시 뒤에",
+    "그런데 지금 어떤 한 장소에 있는 입자가 잠시 뒤에"
+   ],
+   "translated_ko": "그런데 어떤 한 장소에 있는 입자가 잠시 뒤에",
+   "actual_ko_syllables": 18,
+   "ps_scores": {
+    "id": 2,
+    "text": "그런데 어떤 한 장소에 있는 입자가 잠시 뒤에",
+    "syl": 18,
+    "s_iso": 0.9474,
+    "s_ps": 0.8128,
+    "s_sem": 1.0,
+    "total": 0.9134,
+    "vowels": "ㅡㅓㅔㅓㅓㅏㅏㅗㅔㅣㅡㅣㅏㅏㅏㅣㅟㅔ"
+   }
+  },
+  {
+   "segment_id": 5,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 16.3,
+   "end_sec": 20.4,
+   "orig_duration_sec": 4.1,
+   "allowed_duration_sec": 4.24,
+   "source_en": "will be at some different place later is given by a very simple rule.",
+   "target_ko_syllables": 21,
+   "generated_candidates": [
+    "다른 곳에 있을 확률은 간단한 규칙으로 정해져요",
+    "다른 장소에 있을 확률은 아주 간단한 규칙이 정해요",
+    "다른 장소에 있을 확률은 아주 간단한 규칙으로 정해져요"
+   ],
+   "candidates": [
+    "다른 곳에 있을 확률은 간단한 규칙으로 정해져요",
+    "다른 장소에 있을 확률은 아주 간단한 규칙이 정해요",
+    "다른 장소에 있을 확률은 아주 간단한 규칙으로 정해져요"
+   ],
+   "translated_ko": "다른 장소에 있을 확률은 아주 간단한 규칙이 정해요",
+   "actual_ko_syllables": 21,
+   "ps_scores": {
+    "id": 2,
+    "text": "다른 장소에 있을 확률은 아주 간단한 규칙이 정해요",
+    "syl": 21,
+    "s_iso": 1.0,
+    "s_ps": 0.7788,
+    "s_sem": 1.0,
+    "total": 0.9226,
+    "vowels": "ㅏㅡㅏㅗㅔㅣㅡㅘㅠㅡㅏㅜㅏㅏㅏㅠㅣㅣㅓㅐㅛ"
+   }
+  },
+  {
+   "segment_id": 6,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 20.68,
+   "end_sec": 22.6,
+   "orig_duration_sec": 1.92,
+   "allowed_duration_sec": 2.03,
+   "source_en": "It uses a quantity called the action,",
+   "target_ko_syllables": 10,
+   "generated_candidates": [
+    "작용이란 양을 써요",
+    "작용이란 양을 사용해요",
+    "작용이라는 양을 사용하는데"
+   ],
+   "candidates": [
+    "작용이란 양을 써요",
+    "작용이란 양을 사용해요",
+    "작용이라는 양을 사용하는데"
+   ],
+   "translated_ko": "작용이란 양을 사용해요",
+   "actual_ko_syllables": 10,
+   "ps_scores": {
+    "id": 2,
+    "text": "작용이란 양을 사용해요",
+    "syl": 10,
+    "s_iso": 1.0,
+    "s_ps": 0.7869,
+    "s_sem": 1.0,
+    "total": 0.9254,
+    "vowels": "ㅏㅛㅣㅏㅑㅡㅏㅛㅐㅛ"
+   }
+  },
+  {
+   "segment_id": 7,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 22.82,
+   "end_sec": 25.82,
+   "orig_duration_sec": 3.0,
+   "allowed_duration_sec": 3.0,
+   "source_en": "which is to do with the mass of the particle and the time and the distance.",
+   "target_ko_syllables": 15,
+   "generated_candidates": [
+    "입자 질량, 시간, 거리와 관계있죠",
+    "입자의 질량과 시간, 거리와 관계있죠",
+    "입자의 질량과 시간, 거리에 관련된 거죠"
+   ],
+   "candidates": [
+    "입자 질량, 시간, 거리와 관계있죠",
+    "입자의 질량과 시간, 거리와 관계있죠",
+    "입자의 질량과 시간, 거리에 관련된 거죠"
+   ],
+   "translated_ko": "입자의 질량과 시간, 거리와 관계있죠",
+   "actual_ko_syllables": 15,
+   "ps_scores": {
+    "id": 2,
+    "text": "입자의 질량과 시간, 거리와 관계있죠",
+    "syl": 15,
+    "s_iso": 1.0,
+    "s_ps": 0.774,
+    "s_sem": 1.0,
+    "total": 0.9209,
+    "vowels": "ㅣㅏㅢㅣㅑㅘㅣㅏㅓㅣㅘㅘㅖㅣㅛ"
+   }
+  },
+  {
+   "segment_id": 8,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 25.82,
+   "end_sec": 29.44,
+   "orig_duration_sec": 3.62,
+   "allowed_duration_sec": 4.02,
+   "source_en": "And so you basically calculate these little...",
+   "target_ko_syllables": 20,
+   "generated_candidates": [
+    "그래서 이렇게 작은 값들을 하나씩 계산해서",
+    "그래서 기본적으로 이렇게 작은 값들을 계산해서",
+    "그래서 기본적으로 이렇게 작은 값들을 하나씩 구해서"
+   ],
+   "candidates": [
+    "그래서 이렇게 작은 값들을 하나씩 계산해서",
+    "그래서 기본적으로 이렇게 작은 값들을 계산해서",
+    "그래서 기본적으로 이렇게 작은 값들을 하나씩 구해서"
+   ],
+   "translated_ko": "그래서 기본적으로 이렇게 작은 값들을 계산해서",
+   "actual_ko_syllables": 20,
+   "ps_scores": {
+    "id": 2,
+    "text": "그래서 기본적으로 이렇게 작은 값들을 계산해서",
+    "syl": 20,
+    "s_iso": 1.0,
+    "s_ps": 0.803,
+    "s_sem": 1.0,
+    "total": 0.9311,
+    "vowels": "ㅡㅐㅓㅣㅗㅓㅡㅗㅣㅓㅔㅏㅡㅏㅡㅡㅖㅏㅐㅓ"
+   }
+  }
+ ]
+}
