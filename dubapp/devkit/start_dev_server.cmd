@@ -4,7 +4,8 @@ title ko-sync-dub dub server (chat dev mode)
 rem Chat dev mode: no GPU, no models. See devkit\README.md
 set "DEV=%~dp0"
 set "DUBAPP_WORKER=%DEV%dev_worker.py"
-if not defined DUBAPP_JOBS_DIR set "DUBAPP_JOBS_DIR=%DEV%jobs"
+rem Always a separate jobs folder, so a global DUBAPP_JOBS_DIR never mixes dev jobs with real ones
+if defined DUBAPP_DEV_JOBS_DIR (set "DUBAPP_JOBS_DIR=%DUBAPP_DEV_JOBS_DIR%") else (set "DUBAPP_JOBS_DIR=%DEV%jobs")
 if not defined DUBAPP_REMOTE set "DUBAPP_REMOTE=0"
 
 set "PY=%DEV%..\..\dubpipe\.venv\Scripts\python.exe"
@@ -12,29 +13,42 @@ if exist "%PY%" goto check
 set "PY=%DEV%.venv\Scripts\python.exe"
 if exist "%PY%" goto check
 
-echo [setup] First run: creating devkit\.venv (Python 3.11 + numpy)
-set "BASE=py -3.11"
-where py >nul 2>nul || set "BASE=python"
-%BASE% -m venv "%DEV%.venv"
+echo [setup] First run: creating devkit\.venv
+py -3.11 -m venv "%DEV%.venv" 2>nul
+if not errorlevel 1 goto check
+py -3 -m venv "%DEV%.venv" 2>nul
+if not errorlevel 1 goto check
+python -m venv "%DEV%.venv"
 if errorlevel 1 goto nopy
-"%PY%" -m pip install -q --disable-pip-version-check numpy
-if errorlevel 1 goto nopip
 
 :check
+"%PY%" -c "import numpy" >nul 2>nul
+if not errorlevel 1 goto ready
+echo [setup] Installing numpy into "%PY%" (one time, may take a minute)
+"%PY%" -m ensurepip >nul 2>nul
+"%PY%" -m pip install --disable-pip-version-check numpy
+if errorlevel 1 goto nopip
+
+:ready
 where claude >nul 2>nul || echo [warn] 'claude' not found on PATH. Chat agents need Claude Code installed and logged in.
-echo [dev] Chat dev mode: download/separate/ASR/TTS/lipsync are faked, translation is real (claude).
-echo [dev] Jobs folder: %DUBAPP_JOBS_DIR%
+if /i "%DUBAPP_DEV_TRANSLATE%"=="sample" (
+  echo [dev] Chat dev mode: download/separate/ASR/TTS/lipsync are faked, translation copies the sample ^(no LLM^).
+) else (
+  echo [dev] Chat dev mode: download/separate/ASR/TTS/lipsync are faked, translation is real ^(claude^).
+)
+echo [dev] Jobs folder: "%DUBAPP_JOBS_DIR%"
 cd /d "%DEV%.."
-"%PY%" -X utf8 server.py
+"%PY%" -X utf8 "%DEV%..\server.py"
 pause
 exit /b 0
 
 :nopy
-echo [error] Could not create a Python 3.11 venv. Install Python 3.11 and run this again.
+echo [error] Could not create a Python venv. Install Python 3.11 and run this again.
 pause
 exit /b 1
 
 :nopip
-echo [error] pip install numpy failed. Check the internet connection, then delete devkit\.venv and run this again.
+echo [error] Installing numpy failed. Check the internet connection and run this again.
+echo         If it keeps failing, delete devkit\.venv and run this again.
 pause
 exit /b 1

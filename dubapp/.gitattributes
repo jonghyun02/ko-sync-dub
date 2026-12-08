@@ -1,0 +1,2 @@
+# 배치 파일은 라벨·goto 가 안정적이도록 늘 CRLF 로 받는다
+*.cmd text eol=crlf
