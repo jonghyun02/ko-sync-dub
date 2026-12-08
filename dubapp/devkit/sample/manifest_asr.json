@@ -1,0 +1,84 @@
+{
+ "segments": [
+  {
+   "segment_id": 1,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 0.0,
+   "end_sec": 4.16,
+   "orig_duration_sec": 4.16,
+   "allowed_duration_sec": 4.16,
+   "source_en": "Well, the most basic version I know of is Feynman's version,",
+   "target_ko_syllables": 20
+  },
+  {
+   "segment_id": 2,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 4.16,
+   "end_sec": 7.2,
+   "orig_duration_sec": 3.04,
+   "allowed_duration_sec": 3.04,
+   "source_en": "which essentially says particles are particles",
+   "target_ko_syllables": 15
+  },
+  {
+   "segment_id": 3,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 7.2,
+   "end_sec": 11.74,
+   "orig_duration_sec": 4.54,
+   "allowed_duration_sec": 4.85,
+   "source_en": "and they hop from place to place with a particular probability.",
+   "target_ko_syllables": 24
+  },
+  {
+   "segment_id": 4,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 12.36,
+   "end_sec": 16.3,
+   "orig_duration_sec": 3.94,
+   "allowed_duration_sec": 3.94,
+   "source_en": "And the probability that a particle that's at some place",
+   "target_ko_syllables": 19
+  },
+  {
+   "segment_id": 5,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 16.3,
+   "end_sec": 20.4,
+   "orig_duration_sec": 4.1,
+   "allowed_duration_sec": 4.24,
+   "source_en": "will be at some different place later is given by a very simple rule.",
+   "target_ko_syllables": 21
+  },
+  {
+   "segment_id": 6,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 20.68,
+   "end_sec": 22.6,
+   "orig_duration_sec": 1.92,
+   "allowed_duration_sec": 2.03,
+   "source_en": "It uses a quantity called the action,",
+   "target_ko_syllables": 10
+  },
+  {
+   "segment_id": 7,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 22.82,
+   "end_sec": 25.82,
+   "orig_duration_sec": 3.0,
+   "allowed_duration_sec": 3.0,
+   "source_en": "which is to do with the mass of the particle and the time and the distance.",
+   "target_ko_syllables": 15
+  },
+  {
+   "segment_id": 8,
+   "speaker_id": "SPEAKER_00",
+   "start_sec": 25.82,
+   "end_sec": 29.44,
+   "orig_duration_sec": 3.62,
+   "allowed_duration_sec": 4.02,
+   "source_en": "And so you basically calculate these little...",
+   "target_ko_syllables": 20
+  }
+ ]
+}

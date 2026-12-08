@@ -68,6 +68,10 @@
 - 서버를 바꾸면(설정 화면) 확장이 기억하던 탭별 작업은 지워진다. 열려 있는 영상 탭은 새로고침한다.
 - 노트북 확장의 대본 줄 누르기(영상 이동)는 노트북에서 열어 둔 영상 탭을 움직인다. 서버는 영상을 직접 받아(yt-dlp) 데스크톱에서 돌린다.
 
+## 채팅 개발 모드(GPU 없이)
+
+노트북처럼 GPU·모델이 없는 PC 에서 대화 에이전트(`intake_agent.py`, `chat_agent.py`, `style_agent.py`)만 고치고 시험할 때는 `devkit\start_dev_server.cmd` 로 켠다. Python 3.11 과 Claude Code 로그인만 있으면 되고, 받기·분리·받아쓰기는 견본, 번역은 진짜, 목소리·입모양은 건너뛴다. 자세한 것은 [`devkit/README.md`](devkit/README.md).
+
 ## 작업 폴더
 
 `dubapp\jobs\<영상id>_<시작초>-<끝초|end>\`
