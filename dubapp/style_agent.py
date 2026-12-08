@@ -114,15 +114,18 @@ def noted_terms(plan: dict | None) -> list[dict]:
     return [g for g in glossary_entries(plan) if g.get("note")]
 
 
+NOTE_CLEAR = "-"   # note 를 이 값으로 주면 조건을 지운다(늘 이 한국어로)
+
+
 def merge_entries(old: list[dict], new: list[dict]) -> list[dict]:
-    """같은 영어 용어(대소문자 무시)는 새것으로. 새 항목에 note 가 비어 있으면 옛 note 를 지킨다."""
+    """같은 영어 용어(대소문자 무시)는 새것으로. 새 항목에 note 가 비어 있으면 옛 note 를 지키고, '-' 면 지운다."""
     out = {g["en"].lower(): dict(g) for g in old}
     for g in new:
         en, ko, note = str(g.get("en", "")).strip(), str(g.get("ko", "")).strip(), str(g.get("note") or "").strip()
         if not (en and ko):
             continue
         prev = out.get(en.lower(), {})
-        note = note or prev.get("note", "")
+        note = "" if note == NOTE_CLEAR else (note or prev.get("note", ""))
         out[en.lower()] = {"en": en, "ko": ko, **({"note": note} if note else {})}
     return list(out.values())
 
@@ -184,9 +187,9 @@ def make_plan(request: str, manifest: list[dict], prev_manifest: list[dict] | No
     data, meta = cached_claude(agent_dir, PLAN_SYSTEM, json.dumps(payload, ensure_ascii=False, indent=1),
                                PLAN_SCHEMA, model=CLAUDE_MODEL, salt=str(gen), purpose="style_plan")
     plan = {"request": request, "gen": gen, **normalize_plan(data)}
-    # 지침이 빠뜨린 확정 용어는 되살리고(채널 기억), 사용자가 직접 준 용어는 에이전트보다 앞선다
-    have = {g["en"].lower() for g in plan["glossary"]}
-    plan["glossary"] = merge_entries([g for g in known_terms or [] if g["en"].lower() not in have] + plan["glossary"],
+    # 지금 용어(채널 기억·지난 지침) 위에 지침 LLM 의 답을 합친다: 빠뜨린 용어는 남고, LLM 이 note 를 빠뜨려도
+    # 옛 note 를 이어받는다. 사용자가 직접 준 용어는 에이전트보다 앞선다.
+    plan["glossary"] = merge_entries(merge_entries(current_glossary, plan["glossary"]),
                                      [{"en": k, "ko": v} for k, v in user_glossary.items()])
     write_json_atomic(path, plan)
     print(f"[에이전트] 지침: {plan.get('summary')} | 말투 {plan.get('speech_level')} | "

@@ -609,13 +609,166 @@ def test_chat_teaches_name_and_remembers_for_channel() -> None:
     assert {"en": "Knife", "ko": "나이프", "note": "캐릭터 이름일 때만. 물건 칼은 칼"} in plan["glossary"], plan
     ex = fewshot.load(job_dir / "work")
     assert ex and ex[-1]["en"] == "knife is gone." and ex[-1]["ko"] == "나이프가 없어졌어.", ex
-    # 같은 채널의 다음 영상: 새 작업 폴더가 예시와 용어를 이어받는다
+    # 확정 전에는 채널 기억에 없다. 목소리를 만들 때(대본 확정) 들어가고, 같은 채널의 다음 영상이 이어받는다
     nxt = TMP / "next_ep" / "work"
     nxt.mkdir(parents=True, exist_ok=True)
-    terms = fewshot.seed_from_channel(nxt, "Anime Channel")
+    assert fewshot.seed_from_channel(nxt, "Anime Channel", "next") == []
+    fewshot.commit_to_channel(job_dir / "work", "Anime Channel", job_dir.name)
+    terms = fewshot.seed_from_channel(nxt, "Anime Channel", "next")
     assert any(t["en"] == "Knife" and t.get("note") for t in terms), terms
     assert [x["en"] for x in fewshot.load(nxt)] == ["knife is gone."]
-    assert fewshot.seed_from_channel(TMP / "other" , "Other Channel") == []
+    assert fewshot.seed_from_channel(TMP / "other", "Other Channel", "x") == []
+    assert fewshot.seed_from_channel(job_dir / "work", "Anime Channel", job_dir.name) == []  # 자기 몫은 빼고 읽음
+
+
+def _knife_job(name: str, channel: str) -> Path:
+    import fewshot
+
+    job_dir = make_job(name)
+    shutil.rmtree(job_dir / "work" / "chat_snap", ignore_errors=True)
+    shutil.rmtree(job_dir / "work" / "s3_agent", ignore_errors=True)
+    (job_dir / "work" / fewshot.EX_FILE).unlink(missing_ok=True)
+    segs = chat_agent.load_script(job_dir)
+    segs[0].update(source_en="knife is gone.", translated_ko="칼이 없어졌어.")
+    segs[1].update(source_en="don't touch the knife.", translated_ko="그 칼 만지지 마.")
+    write_json_atomic(job_dir / "work" / "manifest_translate.json", {"segments": segs})
+    st = read_json(job_dir / "state.json")
+    st["channel"] = channel
+    write_json_atomic(job_dir / "state.json", st)
+    return job_dir
+
+
+def test_review_note_kept_in_channel_memory() -> None:
+    import fewshot
+    import style_agent
+
+    job_dir = _knife_job(f"{VID}_150-180", "Chan A")
+    note = "캐릭터 이름일 때만. 물건 칼은 칼"
+    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 1, "ko": "나이프가 없어졌어."}],
+                                   glossary=[{"en": "Knife", "ko": "나이프", "note": note}])], "네."])
+    chat_agent.run_turn(job_dir, "knife 는 이름", lambda d: None, dub_state="script", model_override=m)
+    # 다음 차례에 note 없이 한국어만 바꿈: 지침·가르친 용어·채널 기억 모두 note 를 지켜야 한다
+    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 1, "ko": "나이프맨이 없어졌어."}],
+                                   glossary=[{"en": "Knife", "ko": "나이프맨"}])], "네."])
+    chat_agent.run_turn(job_dir, "이름은 나이프맨으로", lambda d: None, dub_state="script", model_override=m)
+    assert fewshot.taught_terms(job_dir / "work") == [{"en": "Knife", "ko": "나이프맨", "note": note}]
+    fewshot.commit_to_channel(job_dir / "work", "Chan A", job_dir.name)
+    nxt = TMP / "chan_a_next" / "work"
+    nxt.mkdir(parents=True, exist_ok=True)
+    known = fewshot.seed_from_channel(nxt, "Chan A", "next")
+    assert known == [{"en": "Knife", "ko": "나이프맨", "note": note}], known
+    assert style_agent.strict_terms({"glossary": known}) == {}  # 다음 화에서 글자로 강요되지 않음
+    # note 를 '-' 로 주면 조건이 지워진다(늘 이 한국어)
+    m = ScriptedChat(script=[[call("edit_lines", edits=[], glossary=[{"en": "Knife", "ko": "나이프맨", "note": "-"}])],
+                             "네."])
+    chat_agent.run_turn(job_dir, "knife 는 늘 나이프맨", lambda d: None, dub_state="script", model_override=m)
+    plan = chat_agent.current_plan(job_dir / "work", read_json(job_dir / "state.json"))
+    assert style_agent.strict_terms(plan) == {"Knife": "나이프맨"}, plan
+
+
+def test_review_undo_forgets_learned_examples() -> None:
+    import fewshot
+
+    job_dir = _knife_job(f"{VID}_180-210", "Chan B")
+    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 2, "ko": "그 나이프 만지지 마."}],
+                                   glossary=[{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}])], "네."])
+    chat_agent.run_turn(job_dir, "2번 고쳐", lambda d: None, dub_state="script", model_override=m)
+    assert fewshot.load(job_dir / "work") and fewshot.taught_terms(job_dir / "work")
+    m = ScriptedChat(script=[[call("undo", reply="되돌렸어요.")]])
+    chat_agent.run_turn(job_dir, "아니 되돌려", lambda d: None, dub_state="script", model_override=m)
+    assert fewshot.load(job_dir / "work") == [] and fewshot.taught_terms(job_dir / "work") == []
+    fewshot.commit_to_channel(job_dir / "work", "Chan B", job_dir.name)
+    nxt = TMP / "chan_b_next" / "work"
+    nxt.mkdir(parents=True, exist_ok=True)
+    assert fewshot.seed_from_channel(nxt, "Chan B", "next") == [] and fewshot.load(nxt) == []
+    # 확정한 뒤에 되돌리고 다시 확정하면 그 작업 몫이 지금 상태로 바뀐다
+    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 1, "ko": "나이프가 없어졌어."}],
+                                   glossary=[{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}])], "네."])
+    chat_agent.run_turn(job_dir, "1번 고쳐", lambda d: None, dub_state="script", model_override=m)
+    fewshot.commit_to_channel(job_dir / "work", "Chan B", job_dir.name)
+    assert [x["en"] for x in __import__("memory").channel_examples("Chan B")] == ["knife is gone."]
+    m = ScriptedChat(script=[[call("undo", reply="되돌렸어요.")]])
+    chat_agent.run_turn(job_dir, "되돌려", lambda d: None, dub_state="script", model_override=m)
+    fewshot.commit_to_channel(job_dir / "work", "Chan B", job_dir.name)
+    assert __import__("memory").channel_examples("Chan B") == []
+
+
+def test_review_other_job_undo_keeps_earlier_commit() -> None:
+    import memory
+
+    ep1 = [{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}]
+    memory.commit_job("Chan E", "ep1", [{"en": "Knife, run!", "ko": "나이프, 도망쳐!"}], ep1)
+    memory.commit_job("Chan E", "ep2", [{"en": "Knife, run!", "ko": "나이프, 튀어!"}],
+                      [{"en": "knife", "ko": "나이프맨", "note": "이름일 때만"}])
+    assert memory.channel_terms("Chan E") == [{"en": "knife", "ko": "나이프맨", "note": "이름일 때만"}]  # 최근 것
+    assert memory.channel_examples("Chan E") == [{"en": "Knife, run!", "ko": "나이프, 튀어!"}]
+    memory.commit_job("Chan E", "ep2", [], [])  # 2화가 되돌리고 다시 확정: 1화 확정분이 다시 보인다
+    assert memory.channel_terms("Chan E") == ep1
+    assert memory.channel_examples("Chan E") == [{"en": "Knife, run!", "ko": "나이프, 도망쳐!"}]
+    assert memory.channel_terms("Chan E", exclude_job="ep1") == []
+
+def test_review_plan_keeps_known_note_when_llm_drops_it() -> None:
+    import style_agent
+
+    def fake(system, user, schema, *, thinking=False, purpose=""):
+        return {"summary": "반말", "speech_level": "반말", "rules": ["반말로"],
+                "glossary": [{"en": "Knife", "ko": "나이프"}]}, {"duration_s": 0}
+
+    real = llm.structured
+    llm.structured = fake
+    try:
+        d = TMP / "plan_test"
+        d.mkdir(parents=True, exist_ok=True)
+        plan = style_agent.make_plan("반말로", [{"source_en": "knife is gone."}], None, "Ep", {}, d, 1,
+                                     known_terms=[{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}])
+    finally:
+        llm.structured = real
+    assert style_agent.noted_terms(plan) == [{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}], plan
+    assert style_agent.strict_terms(plan) == {}
+
+
+def test_review_default_translation_saves_known_terms_as_plan() -> None:
+    import fewshot
+    import libs.stage3_translate as s3
+    import memory
+    import worker
+
+    memory.commit_job("Chan D", "other_job", [{"en": "Knife, run!", "ko": "나이프, 도망쳐!"}],
+                      [{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}])
+    job_dir = make_job(f"{VID}_210-240")
+    work = job_dir / "work"
+    shutil.rmtree(work / "s3_agent", ignore_errors=True)
+    (work / fewshot.EX_FILE).unlink(missing_ok=True)
+    segs = chat_agent.load_script(job_dir)
+    write_json_atomic(work / "manifest_asr.json", {"segments": segs})
+    seen = {}
+
+    def fake_rerank(segs_, **kw):
+        seen["glossary"] = kw.get("glossary")
+        for x in segs_:
+            x["translated_ko"] = "번역"
+
+    class P:
+        def update(self, *a, **k):
+            pass
+
+    real = s3.stage3_translate_and_rerank
+    s3.stage3_translate_and_rerank = fake_rerank
+    try:
+        st = {"channel": "Chan D", "title": "Ep 4"}
+        worker.stage_translate({}, work, st, P(), 0)
+    finally:
+        s3.stage3_translate_and_rerank = real
+    assert seen["glossary"] == {}, seen  # 조건 붙은 이름은 재순위에서 글자로 강요하지 않음
+    plan = chat_agent.current_plan(work, {"translate_gen": 0})
+    assert plan and style_agent_noted(plan) == [{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}], plan
+    assert [x["en"] for x in fewshot.load(work)] == ["Knife, run!"]
+
+
+def style_agent_noted(plan: dict) -> list[dict]:
+    import style_agent
+
+    return style_agent.noted_terms(plan)
 
 
 def main() -> int:
