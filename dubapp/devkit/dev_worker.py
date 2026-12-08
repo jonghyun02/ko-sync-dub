@@ -69,7 +69,7 @@ def stage_translate_sample(job: dict, work: Path, st: dict, prog: worker.Progres
     style = (job.get("style") or "").strip()
     if style:  # 진짜 실행기처럼 번역 요구를 남겨야 시작 전 대화가 같은 요구인지 견줄 수 있다
         st["style_agent"] = {"request": style, "summary": "(개발 모드 견본 번역: 말투 요청은 반영 안 됨)",
-                             "speech_level": "", "rules": [], "glossary": []}
+                             "speech_level": "", "rules": [], "glossary": {}}
     else:
         st.pop("style_agent", None)
     worker.save_manifest(work, "translate", _sample("manifest_translate.json")["segments"])
@@ -108,7 +108,24 @@ def stage_finish(job_dir: Path, st: dict, lipsync: bool) -> str:
     return name
 
 
+def _real_job(argv: list[str]) -> Path | None:
+    """진짜 실행기가 만든 작업 폴더면 그 폴더(가짜 단계가 진짜 결과를 덮지 않게 막는다)."""
+    if "--job-dir" not in argv or argv.index("--job-dir") + 1 >= len(argv):
+        return None
+    job_dir = Path(argv[argv.index("--job-dir") + 1])
+    try:
+        st = json.loads((job_dir / "state.json").read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return job_dir if "input_video" in st and not st.get("dev_mode") else None
+
+
 def main() -> int:
+    real = _real_job(sys.argv[1:])
+    if real is not None:
+        print(f"[개발 모드] {real} 는 진짜 실행기가 만든 작업이라 건드리지 않습니다. "
+              "개발 모드 작업 폴더(devkit\\jobs)를 따로 쓰세요.", flush=True)
+        return 1
     worker.gpu_used_mib = lambda: None
     libs.utils.resolve_device = lambda *_a, **_k: "cpu"  # worker 가 부를 때마다 libs.utils 에서 가져가므로 여기서 바꾼다
     worker.stage_download = stage_download

@@ -4,15 +4,15 @@
 
 ## 필요한 것
 
-- Windows, Python 3.11 (`py -3.11`)
+- Windows, Python 3.11 권장(`py -3.11`, 없으면 `py -3`·`python` 으로 시도)
 - Claude Code 설치·로그인 (`claude` 명령). 에이전트와 번역이 `claude -p` 를 부릅니다.
 - 크롬
 
-torch, CUDA, 모델, `dubpipe` 가상환경은 필요 없습니다. 처음 켤 때 `devkit\.venv` 를 만들고 numpy 만 설치합니다(대본 재순위가 씀). 이 PC 에 `dubpipe\.venv` 가 이미 있으면 그것을 씁니다.
+torch, CUDA, 모델, `dubpipe` 가상환경은 필요 없습니다. 처음 켤 때 `devkit\.venv` 를 만들고 numpy 만 설치합니다(대본 재순위가 씀). 이 PC 에 `dubpipe\.venv` 가 이미 있으면 그것을 씁니다. 켤 때마다 numpy 가 있는지 보고 없으면 다시 설치합니다.
 
 ## 켜기
 
-1. `dubapp\devkit\start_dev_server.cmd` 를 실행합니다. 창에 `더빙 서버 준비: http://127.0.0.1:8765` 가 나오면 됩니다.
+1. `dubapp\devkit\start_dev_server.cmd` 를 실행합니다. 창에 `더빙 서버 준비: http://127.0.0.1:8765` 가 나오면 됩니다. `[경고] PATH 에서 찾지 못한 도구: ffmpeg, ffprobe, yt-dlp` 는 개발 모드에선 정상입니다(쓰지 않음).
 2. 크롬 `chrome://extensions` → 개발자 모드 → 압축해제된 확장 프로그램 로드 → `dubapp\extension` 폴더.
    - 데스크톱 서버용 확장(`/extension.zip` 으로 받은 것)이 이미 있으면 개발하는 동안 꺼 둡니다(버튼이 두 개 생김).
    - 대화창 오른쪽 위 ⚙ 의 서버 주소가 `http://127.0.0.1:8765` 인지 확인합니다.
@@ -43,7 +43,7 @@ torch, CUDA, 모델, `dubpipe` 가상환경은 필요 없습니다. 처음 켤 �
 |---|---|---|
 | `DUBAPP_DEV_TRANSLATE` | `real` | `sample` 이면 견본 번역 복사 |
 | `DUBAPP_DEV_STAGE_S` | `0.6` | 가짜 단계마다 쉬는 초 |
-| `DUBAPP_JOBS_DIR` | `devkit\jobs` | 작업 폴더 |
+| `DUBAPP_DEV_JOBS_DIR` | `devkit\jobs` | 개발 모드 작업 폴더. `DUBAPP_JOBS_DIR` 는 무시합니다(진짜 작업과 섞이지 않게) |
 | `DUBAPP_PORT` | `8765` | 포트. 같은 PC 에서 진짜 서버가 켜져 있으면 바꿈(확장 ⚙ 주소도 같이) |
 | `DUBAPP_REMOTE` | `0` | 개발 모드는 이 PC 에서만 받음 |
 
