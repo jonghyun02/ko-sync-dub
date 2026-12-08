@@ -5,8 +5,10 @@
 그래서 이런 용어는 조건(note)을 붙여 번역 모델이 문맥으로 판단하게 하고, 사용자가 확정한 번역을 예시로 보여 준다.
 
 예시 모음
-  work/examples.json                  이 작업: 대화로 고친 줄(source=chat), 같은 채널 기억에서 온 것(source=channel)
-  memory.sqlite (examples|terms, 채널)  작업을 넘어 남는 것. 같은 채널의 다음 영상(다음 화)에서 쓴다
+  work/examples.json  이 작업: examples(대화로 고친 줄 source=chat, 채널 기억에서 온 것 source=channel)와
+                      taught_terms(대화로 가르친 용어, note 포함). 대화 되돌리기 기록(chat_snap)에 같이 남아 함께 되돌아간다
+  memory.sqlite (examples|terms, 채널)  작업을 넘어 남는 것. 사용자가 대본을 확정해 목소리를 만들 때(commit_to_channel)만
+                      쓰고, 같은 작업이 다시 확정하면 그 작업 몫을 지금 상태로 바꾼다. 같은 채널의 다음 영상(다음 화)에서 쓴다
 고르기(예시 선택기): 번역할 줄과 가까운 예시만 k 개. 낱말 검색 BM25 와 뜻 검색(e5) 순위를 RRF 로 합치고
   (자막 검색과 같은 방식), 번역할 줄에 나오는 문맥 용어가 든 예시를 먼저 둔다.
 """
@@ -49,8 +51,29 @@ def _key(en: str) -> str:
     return " ".join(en.lower().split())
 
 
+def _data(work: Path) -> dict:
+    return read_json(work / EX_FILE) or {}
+
+
 def load(work: Path) -> list[dict]:
-    return list((read_json(work / EX_FILE) or {}).get("examples") or [])
+    return list(_data(work).get("examples") or [])
+
+
+def taught_terms(work: Path) -> list[dict]:
+    return list(_data(work).get("taught_terms") or [])
+
+
+def snapshot(work: Path) -> dict | None:
+    """되돌리기 기록에 넣을 지금 상태(파일이 없으면 None)."""
+    d = read_json(work / EX_FILE)
+    return d if d else None
+
+
+def restore(work: Path, data: dict | None) -> None:
+    if data:
+        write_json_atomic(work / EX_FILE, data)
+    else:
+        (work / EX_FILE).unlink(missing_ok=True)
 
 
 def add(work: Path, items: list[dict], source: str) -> int:
@@ -61,12 +84,25 @@ def add(work: Path, items: list[dict], source: str) -> int:
     items = [x for x in items if x["en"] and x["ko"]]
     if not items:
         return 0
-    old = load(work)
+    data = _data(work)
+    old = list(data.get("examples") or [])
     new_keys = {_key(x["en"]) for x in items}
     kept = [x for x in old if _key(x["en"]) not in new_keys]
-    merged = (kept + items)[-MAX_EXAMPLES:]
-    write_json_atomic(work / EX_FILE, {"examples": merged})
+    data["examples"] = (kept + items)[-MAX_EXAMPLES:]
+    write_json_atomic(work / EX_FILE, data)
     return len(items)
+
+
+def learn(work: Path, examples: list[dict], terms: list[dict]) -> None:
+    """대화로 확정한 번역(고친 줄)과 용어(note 포함, 이미 합친 것)를 이 작업 모음에 남긴다. 채널 기억은 확정 때."""
+    if examples:
+        add(work, examples, "chat")
+    if terms:
+        import style_agent
+
+        data = _data(work)
+        data["taught_terms"] = style_agent.merge_entries(list(data.get("taught_terms") or []), terms)
+        write_json_atomic(work / EX_FILE, data)
 
 
 # ---------------------------------------------------------------- 예시 선택기
@@ -117,34 +153,31 @@ def select(pool: list[dict], texts: list[str], k: int = K, notes: list[dict] | N
 
 # ---------------------------------------------------------------- 채널 기억과 이어 주기
 
-def seed_from_channel(work: Path, channel: str) -> list[dict]:
-    """새 번역을 시작할 때: 같은 채널에서 사용자가 확정한 예시를 이 작업 모음에 넣고, 그 채널의 용어를 돌려준다."""
+def seed_from_channel(work: Path, channel: str, job_id: str = "") -> list[dict]:
+    """새 번역을 시작할 때: 같은 채널의 다른 작업에서 확정한 예시를 이 작업 모음에 넣고, 그 용어를 돌려준다.
+    이 작업이 전에 확정한 몫은 이 작업의 파일에 있으므로 빼고 읽는다(되돌린 것이 기억에서 되살아나지 않게)."""
     if not channel:
         return []
     import memory
 
     try:
-        ex = memory.channel_examples(channel)
+        ex = memory.channel_examples(channel, exclude_job=job_id)
         have = {_key(x["en"]) for x in load(work)}
         add(work, [x for x in ex if _key(x["en"]) not in have], "channel")
-        return memory.channel_terms(channel)
+        return memory.channel_terms(channel, exclude_job=job_id)
     except Exception as e:  # noqa: BLE001  기억을 못 읽어도 번역은 한다
         print(f"[예시] 채널 기억을 못 읽음: {e}", flush=True)
         return []
 
 
-def remember(work: Path, channel: str, examples: list[dict], terms: list[dict]) -> None:
-    """대화로 확정한 번역(고친 줄)과 용어를 이 작업과 채널 기억에 남긴다."""
-    if examples:
-        add(work, examples, "chat")
-    if not channel:
+def commit_to_channel(work: Path, channel: str, job_id: str) -> None:
+    """사용자가 대본을 확정했을 때(목소리 만들기 시작): 이 작업에서 대화로 가르친 예시·용어를 채널 기억에 둔다.
+    같은 작업의 옛 몫은 지금 상태로 바꾼다(확정 뒤에 되돌린 것은 다음 확정 때 빠진다)."""
+    if not (channel and job_id):
         return
     import memory
 
     try:
-        if examples:
-            memory.remember_examples(channel, examples)
-        if terms:
-            memory.remember_terms(channel, terms)
+        memory.commit_job(channel, job_id, [x for x in load(work) if x.get("source") == "chat"], taught_terms(work))
     except Exception as e:  # noqa: BLE001
         print(f"[예시] 채널 기억에 못 씀: {e}", flush=True)

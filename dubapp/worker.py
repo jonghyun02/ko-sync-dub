@@ -340,7 +340,7 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
     import fewshot
 
     # 같은 채널에서 사용자가 대화로 확정한 예시·용어를 이어받는다(애니메이션 다음 화의 캐릭터 이름 등)
-    known = fewshot.seed_from_channel(work, st.get("channel", ""))
+    known = fewshot.seed_from_channel(work, st.get("channel", ""), work.parent.name)
     if known:
         print(f"[예시] 채널 기억: 용어 {len(known)}개, 예시 {len(fewshot.load(work))}개", flush=True)
 
@@ -365,6 +365,11 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
         prog.update(0.02, f"{len(manifest)}문장 번역 중")
         strict = {g["en"]: g["ko"] for g in known if not g.get("note")}
         strict.update(user_glossary)
+        if known:  # 이어받은 용어(note 포함)를 기본 지침으로 남긴다: 대화·전체 다시 쓰기·다음 번역이 이어받게
+            import style_agent
+
+            style_agent.save_plan(work, {"request": "", "gen": gen, "summary": "같은 채널에서 확정한 용어를 이어받음",
+                                         "speech_level": "", "rules": [], "glossary": known})
         rerank(manifest, make_cli_translator(title=st.get("title", ""), log_dir=work / "s3_claude",
                                              on_progress=on_progress, model=CLAUDE_MODEL, salt=str(gen),
                                              term_notes=[g for g in known if g.get("note")],

@@ -210,7 +210,8 @@ def _save_snapshot(work: Path, script: list[dict], st: dict) -> None:
     (work / SNAP_DIR).mkdir(parents=True, exist_ok=True)
     write_json_atomic(work / SNAP_DIR / f"{n:05d}.json", {
         "segments": script, "translate_gen": gen, "style_agent": st.get("style_agent"),
-        "plan": read_json(plan_path) if plan_path.is_file() else None, "time": time.time()})
+        "plan": read_json(plan_path) if plan_path.is_file() else None,
+        "fewshot": fewshot.snapshot(work), "time": time.time()})
     for old in snaps[: max(0, len(snaps) + 1 - MAX_SNAPS)]:
         old.unlink(missing_ok=True)
 
@@ -242,6 +243,8 @@ def _undo(job_dir: Path, script: list[dict], st: dict) -> tuple[list[dict], str]
     else:
         st.pop("style_agent", None)
     write_json_atomic(job_dir / "state.json", st)
+    if "fewshot" in snap:  # 그 변경으로 배운 예시·용어도 같이 되돌린다(옛 기록에는 이 칸이 없음)
+        fewshot.restore(work, snap["fewshot"])
     snaps[-1].unlink(missing_ok=True)
     changes = [{"id": s["segment_id"], "before": before.get(s["segment_id"], ""), "after": s.get("translated_ko", "")}
                for s in old if s.get("translated_ko", "") != before.get(s["segment_id"], "")]
@@ -290,7 +293,8 @@ class LineEdit(BaseModel):
 class Term(BaseModel):
     en: str = Field(description="영어 용어")
     ko: str = Field(description="한국어 번역")
-    note: str = Field("", description="문맥에 따라 달리 옮길 때만: 언제 이 한국어를 쓰는지(예: 캐릭터 이름일 때만. 물건 칼은 칼)")
+    note: str = Field("", description="문맥에 따라 달리 옮길 때만: 언제 이 한국어를 쓰는지(예: 캐릭터 이름일 때만. "
+                                     "물건 칼은 칼). 비우면 있던 조건 유지, '-' 면 조건을 지움(늘 이 한국어)")
 
 
 def _verdict(syl: int, target: int | None) -> str:
@@ -474,11 +478,14 @@ def make_tools(t: _Turn, message: str, set_detail: Callable[[str], None], dub_st
                     t.plan = dict(base, glossary=merged)
                     _save_plan_and_state(t.job_dir, t.st, t.plan)
                     terms_changed = True
-            # 사용자가 대화로 확정한 번역: 다음 번역의 퓨샷 예시, 같은 채널의 다음 영상에도
+            # 사용자가 대화로 고친 번역과 용어: 이 작업의 퓨샷 예시로(되돌리면 같이 빠짐).
+            # 용어는 지침에 합쳐진 모양(note 포함)으로 남긴다. 채널 기억에는 대본을 확정해 목소리를 만들 때 들어간다.
             if applied or terms_changed:
-                fewshot.remember(t.work, t.st.get("channel", ""),
-                                 [{"en": by_id[i].get("source_en", ""), "ko": by_id[i]["translated_ko"]} for i in applied],
-                                 style_agent.merge_entries([], new_terms) if terms_changed else [])
+                taught = {g["en"].lower() for g in new_terms}
+                fewshot.learn(t.work,
+                              [{"en": by_id[i].get("source_en", ""), "ko": by_id[i]["translated_ko"]} for i in applied],
+                              [g for g in style_agent.glossary_entries(t.plan) if g["en"].lower() in taught]
+                              if terms_changed else [])
             if applied or terms_changed:
                 t.act("edit")
             terms = t.terms()
