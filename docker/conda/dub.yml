@@ -1,5 +1,5 @@
-# 'dub' conda 환경: 더빙 파이프라인(dubpipe)과 에이전트·서버(dubapp).
-# 판은 dub-requirements.txt 에 전부 고정했다(개발 PC 에서 실제로 돈 dubpipe 가상환경과 같은 판).
+# 'dub' conda 환경: 더빙 파이프라인(pipeline)과 에이전트·서버(server).
+# 판은 dub-requirements.txt 에 전부 고정했다(개발 PC 에서 실제로 돈 가상환경과 같은 판).
 #   도커 이미지 안에는 이미 만들어져 있다(conda activate dub).
 #   이미지 없이 리눅스에서 직접 만들 때: conda env create -f docker/conda/dub.yml
 name: dub

@@ -1,6 +1,6 @@
 # 도커로 실행하기
 
-더빙 서버(dubapp)와 파이프라인 전체를 도커 이미지 하나로 묶었다. 팀원은 이미지를 받고 `docker compose up` 한 줄로 같은 환경을 띄운다. 파이썬·CUDA·ffmpeg·yt-dlp·Claude Code CLI·LatentSync 를 각자 설치하지 않아도 된다.
+더빙 서버(server/)와 파이프라인(pipeline/) 전체를 도커 이미지 하나로 묶었다. 팀원은 이미지를 받고 `docker compose up` 한 줄로 같은 환경을 띄운다. 파이썬·CUDA·ffmpeg·yt-dlp·Claude Code CLI·LatentSync 를 각자 설치하지 않아도 된다.
 
 ## 구성
 
@@ -33,7 +33,7 @@
 2. 호스트에서 `claude setup-token` 을 실행해 로그인 토큰을 받고, `.env.example` 을 `.env` 로 복사해 `CLAUDE_CODE_OAUTH_TOKEN=` 뒤에 붙인다. `.env` 는 git 과 이미지에 들어가지 않는다.
 3. 이미지를 받는다: `docker compose pull`. 레지스트리에 아직 없거나 직접 만들려면 `docker compose build`(약 30~60분).
 4. 켠다: `docker compose up -d`. 첫 실행은 입모양 가중치(약 5.5GB)를 받은 뒤 서버가 뜬다. `docker compose logs -f dub` 에 `더빙 서버 준비` 가 나오고 `docker compose ps` 의 상태가 `healthy` 면 준비된 것이다.
-5. 크롬 확장은 예전과 같다. `chrome://extensions` 에서 개발자 모드를 켜고 `dubapp/extension` 폴더를 올린다. 서버 주소는 기본값(127.0.0.1:8765) 그대로 둔다.
+5. 크롬 확장은 예전과 같다. `chrome://extensions` 에서 개발자 모드를 켜고 `extension` 폴더를 올린다. 서버 주소는 기본값(127.0.0.1:8765) 그대로 둔다.
 
 첫 작업 때 목소리·받아쓰기·분리 모델(약 10GB)을 받느라 오래 걸린다. 시연 전에 미리 받아 두려면 `.env` 에 `DUB_FETCH_MODELS=all` 을 넣고 다시 켠다.
 
@@ -42,8 +42,8 @@
 ```bash
 docker compose exec dub bash          # 들어가면 dub 환경이 켜져 있다
 conda env list                        # dub, latentsync
-python -X utf8 dubapp/tests/test_offline.py    # LLM·GPU 없이 도는 시험
-python -X utf8 dubapp/tests/test_platform.py   # 프로세스 끄기·잠금·접근 검사(리눅스)
+python -X utf8 tests/test_offline.py    # LLM·GPU 없이 도는 시험
+python -X utf8 tests/test_platform.py   # 프로세스 끄기·잠금·접근 검사(리눅스)
 conda activate latentsync             # 입모양 쪽 환경
 ```
 
@@ -95,7 +95,7 @@ docker compose stop dub                 # 같은 8765 를 쓰므로 먼저 끈�
 docker compose --profile dev up dev
 ```
 
-가벼운 이미지(`dev` 대상)라 노트북에서도 된다. 번역은 진짜 claude 를 부른다. 자세한 것은 `dubapp/devkit/README.md`.
+가벼운 이미지(`dev` 대상)라 노트북에서도 된다. 번역은 진짜 claude 를 부른다. 자세한 것은 `server/devkit/README.md`.
 
 ## 막힐 때
 

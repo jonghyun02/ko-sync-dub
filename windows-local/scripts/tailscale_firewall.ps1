@@ -1,6 +1,6 @@
 # Let the laptop (over Tailscale) reach this PC's dub server.
 # Adds one inbound Windows Firewall rule: TCP <port> (default 8765, or DUBAPP_PORT) from Tailscale addresses only
-# (100.64.0.0/10, fd7a:115c:a1e0::/48), for the Python that dubpipe\.venv runs on.
+# (100.64.0.0/10, fd7a:115c:a1e0::/48), for the Python that .venv runs on.
 # Needs admin: asks for it (UAC) and runs itself again with the same port.
 param([string]$Port = $(if ($env:DUBAPP_PORT) { $env:DUBAPP_PORT } else { '8765' }))
 $ErrorActionPreference = 'Stop'
@@ -23,7 +23,7 @@ if (-not $admin) {
 
 # The venv python.exe is only a launcher; the process that listens is the base interpreter (pyvenv.cfg 'home').
 $py = $null
-$cfg = Join-Path $PSScriptRoot '..\..\dubpipe\.venv\pyvenv.cfg'
+$cfg = Join-Path $PSScriptRoot '..\..\.venv\pyvenv.cfg'
 if (Test-Path $cfg) {
     $m = Select-String -Path $cfg -Pattern '^\s*home\s*=\s*(.+)$' | Select-Object -First 1
     if ($m) { $py = Join-Path $m.Matches[0].Groups[1].Value.Trim() 'python.exe' }
