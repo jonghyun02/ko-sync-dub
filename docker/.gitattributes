@@ -5,3 +5,4 @@
 *.txt text eol=lf
 *.md text eol=lf
 latentsync-python text eol=lf
+moss-python text eol=lf

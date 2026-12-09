@@ -1,7 +1,7 @@
 """더빙 작업 하나를 LangGraph 상태 그래프로 돌린다(worker.run_job 이 부름).
 
-    download → separate → asr ─┬─ translate ──────┬─ script_gate ─┬─ tts → tts_qa → mix ─┬─ lipsync → finish
-                               └─ face_prep_start ┘   (interrupt)  └─ face_prep ───────────┘
+    download → separate → asr ─┬─ translate ──────┬─ script_gate ─┬─ tts → mix ─┬─ lipsync → finish
+                               └─ face_prep_start ┘   (interrupt)  └─ face_prep ──┘
                                                                      (병렬 가지, 합류)
 
 - 단계 노드: worker 의 stage_* 를 그대로 부른다(개발 모드가 바꿔 끼운 함수도 그대로 쓰이게 부를 때 찾음).
@@ -11,7 +11,7 @@
   체크포인트(job_dir/graph.sqlite)에서 Command(resume=사람 결정)로 바로 이 관문 뒤부터 이어 간다.
 - face_prep_start: 받아쓰기가 끝나면 얼굴 전처리를 따로 띄운다(번역·사람 확인 동안 그래픽카드가 놂).
   face_prep: 만들기 때, 전처리가 아직 없거나(입모양을 나중에 켬) 실패했으면 목소리 합성과 나란히 다시 띄운다.
-  띄우기만 하고 바로 돌아오므로 합성→점검→섞기 사슬을 막지 않는다. 끝나기를 기다리는 것은 lipsync 단계의 앞부분.
+  띄우기만 하고 바로 돌아오므로 합성→섞기 사슬을 막지 않는다. 끝나기를 기다리는 것은 lipsync 단계의 앞부분.
 - 체크포인터: 노드가 끝날 때마다 그래프 상태를 SQLite 에 남겨 멈춤·이어 하기·실행 기록 보기에 쓴다.
 """
 
@@ -34,7 +34,7 @@ import tracing
 from jsonio import write_json_atomic
 
 THREAD = {"configurable": {"thread_id": "job"}}
-DEVICE_STAGES = ("separate", "asr", "tts", "tts_qa")
+DEVICE_STAGES = ("separate", "asr", "tts")
 
 
 class JobState(TypedDict, total=False):
@@ -100,8 +100,6 @@ def _call_stage(c: JobCtx, key: str, state: JobState) -> None:
         fn(c.work, c.st, _device(c), c.prog)
     elif key == "translate":
         fn(c.job, c.work, c.st, c.prog, c.gen)
-    elif key == "tts_qa":
-        fn(c.job_dir, c.work, c.st, _device(c), c.prog)
     elif key in ("mix", "lipsync"):
         fn(c.work, c.st, c.prog)
     elif key == "finish":
@@ -116,12 +114,6 @@ def stage_node(key: str):
         if key in c.done and key != "finish":
             c.prog.end(key, skipped=True)
             return c.visit(f"{key}:skip")
-        if key == "tts_qa" and "mix" in c.done:
-            # 점검 단계가 생기기 전에 섞기까지 끝낸 작업: 점검을 끼워 넣으면 섞은 소리와 어긋나므로 건너뜀
-            c.done.append(key)
-            c.save()
-            c.prog.end(key, skipped=True)
-            return c.visit(f"{key}:legacy")
         c.current = key
         c.prog.begin(key)
         t0 = time.time()
@@ -183,7 +175,7 @@ def face_prep(state: JobState, runtime: Runtime[JobCtx]) -> dict:
 
 def build(checkpointer=None):
     g = StateGraph(JobState, context_schema=JobCtx)
-    for key in ("download", "separate", "asr", "translate", "tts", "tts_qa", "mix", "lipsync", "finish"):
+    for key in ("download", "separate", "asr", "translate", "tts", "mix", "lipsync", "finish"):
         g.add_node(key, stage_node(key))
     g.add_node("face_prep_start", face_prep_start)
     g.add_node("script_gate", script_gate)
@@ -196,8 +188,7 @@ def build(checkpointer=None):
     g.add_edge(["translate", "face_prep_start"], "script_gate")
     g.add_edge("script_gate", "tts")
     g.add_edge("script_gate", "face_prep")
-    g.add_edge("tts", "tts_qa")
-    g.add_edge("tts_qa", "mix")
+    g.add_edge("tts", "mix")
     g.add_edge(["mix", "face_prep"], "lipsync")
     g.add_edge("lipsync", "finish")
     g.add_edge("finish", END)

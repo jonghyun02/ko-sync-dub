@@ -262,57 +262,6 @@ def test_rrf_and_search() -> None:
     assert r["found"] and r["hits"][0]["start_sec"] == 300.0, r
 
 
-# ---------------------------------------------------------------- 목소리 점검 고리(가짜 부품)
-
-def test_tts_qa_loop() -> None:
-    import tts_qa
-
-    segs = [
-        {"segment_id": 1, "translated_ko": "안녕하세요 여러분 반갑습니다", "source_en": "Hello everyone",
-         "raw_tts_duration_sec": 2.0, "allowed_duration_sec": 2.5, "orig_duration_sec": 2.0},
-        {"segment_id": 2, "translated_ko": "이 문장은 너무 길어서 자리를 넘칩니다 정말로 길어요", "source_en": "Too long",
-         "raw_tts_duration_sec": 6.0, "allowed_duration_sec": 3.0, "orig_duration_sec": 3.0},
-        {"segment_id": 3, "translated_ko": "발음이 흐려지는 줄입니다", "source_en": "Mumbled",
-         "raw_tts_duration_sec": 1.8, "allowed_duration_sec": 2.0, "orig_duration_sec": 1.8},
-    ]
-    heard_round = {"n": 0}
-
-    def transcribe(todo):
-        heard_round["n"] += 1
-        out = {}
-        for s in todo:
-            if s["segment_id"] == 3 and heard_round["n"] == 1:
-                out[3] = "바르미 흐르"          # 첫 회차만 웅얼거림
-            else:
-                out[s["segment_id"]] = s["translated_ko"]
-        return out
-
-    synth_calls = []
-
-    def synthesize(todo):
-        synth_calls.append([s["segment_id"] for s in todo])
-        for s in todo:  # 줄인 대사는 짧게 나온다
-            s["raw_tts_duration_sec"] = 0.2 * tts_qa.syllables(s["translated_ko"])
-
-    def shorten(todo, manifest):
-        assert [s["segment_id"] for s in todo] == [2]
-        assert tts_qa.target_syllables(todo[0]) < tts_qa.syllables(todo[0]["translated_ko"])
-        return {2: "너무 길어 자리를 넘쳐요"}
-
-    rep = tts_qa.run(segs, transcribe=transcribe, synthesize=synthesize, shorten=shorten)
-    assert rep["first_bad"] == 2 and rep["fixed"] == [2, 3] and not rep["remaining"], rep
-    assert synth_calls == [[2, 3]], synth_calls
-    assert rep["shortened"] == [{"id": 2, "before": "이 문장은 너무 길어서 자리를 넘칩니다 정말로 길어요",
-                                 "after": "너무 길어 자리를 넘쳐요"}], rep["shortened"]
-    assert segs[1]["qa"]["verdict"] == "ok" and segs[2]["qa"]["verdict"] == "ok"
-    assert "2줄에 문제" in tts_qa.summary_text(rep)
-    # 고쳐지지 않으면 상한에서 멈추고 남은 줄로 알린다
-    segs2 = [dict(segs[1], translated_ko="이 문장은 너무 길어서 자리를 넘칩니다 정말로 길어요", raw_tts_duration_sec=6.0)]
-    rep2 = tts_qa.run(segs2, transcribe=None, synthesize=lambda t: None, shorten=lambda t, m: {})
-    assert rep2["rounds"] == tts_qa.MAX_ROUNDS and rep2["remaining"][0]["verdict"] == "long", rep2
-    assert tts_qa.cer("가나다라", "가나다라") == 0 and tts_qa.cer("가나다라", "가나") == 0.5
-
-
 # ---------------------------------------------------------------- 작업 그래프(개발 모드 실행기)
 
 def _dev_worker(job_dir: Path, *extra: str) -> tuple[int, str]:
@@ -348,7 +297,7 @@ def test_graph_pause_and_resume() -> None:
     assert prog["state"] == "done" and (job_dir / "result_ls.mp4").is_file(), prog
     assert all(x["status"] in ("done", "skipped") for x in prog["stages"]), prog["stages"]  # 이어 가도 앞 단계 표시
     st = read_json(job_dir / "state.json")
-    assert st["done"][-1] == "finish" and "tts_qa" in st["done"], st["done"]
+    assert st["done"][-1] == "finish" and "tts" in st["done"] and "tts_qa" not in st["done"], st["done"]
     # 번역부터 다시(스타일 바꿈): 멈춘 관문이 없어도 처음부터 돌고 다시 관문에서 멈춘다
     rc, log = _dev_worker(job_dir, "--lipsync", "--from", "translate", "--until", "translate")
     assert rc == 0 and read_json(job_dir / "progress_ls.json")["state"] == "script", log[-1500:]
@@ -442,27 +391,6 @@ def test_chat_error_after_edit_keeps_report() -> None:
         llm.deadline_left = real
 
 
-def test_undo_of_qa_shortening_sticks() -> None:
-    import tts_qa
-
-    job_dir = make_job(f"{VID}_60-90")
-    shutil.rmtree(job_dir / "work" / "chat_snap", ignore_errors=True)
-    work = job_dir / "work"
-    st = read_json(job_dir / "state.json")
-    orig = _texts(job_dir)
-    tts_qa.save_shortened_to_script(work, st, [{"id": 4, "before": orig[4], "after": "짧게"}])
-    assert _texts(job_dir)[4] == "짧게"
-    m = ScriptedChat(script=[[call("undo", reply="되돌렸어요.")]])
-    chat_agent.run_turn(job_dir, "줄인 거 되돌려", lambda d: None, dub_state="script", model_override=m)
-    seg = next(x for x in chat_agent.load_script(job_dir) if x["segment_id"] == 4)
-    assert seg["translated_ko"] == orig[4] and seg.get("qa_keep"), seg
-    # 다음 점검: 그 줄이 길어도 줄이지 않는다
-    long_seg = dict(seg, raw_tts_duration_sec=9.0, allowed_duration_sec=2.0)
-    rep = tts_qa.run([long_seg], transcribe=None, synthesize=lambda t: (_ for _ in ()).throw(AssertionError("합성 안 됨")),
-                     shorten=lambda t, m: (_ for _ in ()).throw(AssertionError("줄이면 안 됨")))
-    assert rep["remaining"][0].get("user_edit"), rep
-
-
 def test_claude_cli_long_system_goes_to_stdin() -> None:
     from langchain_core.messages import SystemMessage
 
@@ -496,40 +424,6 @@ def test_history_merges_consecutive_agent_messages() -> None:
         {"role": "agent", "text": "다 만들었어요", "action": "status"}, {"role": "user", "text": "고마워"}])
     assert [m.type for m in msgs] == ["human", "ai", "human"], [m.type for m in msgs]
     assert "[알림] 다 만들었어요" in msgs[1].content
-
-
-def test_tts_qa_rules_from_review() -> None:
-    import tts_qa
-
-    def seg(n, ko, raw, allowed=2.0, **kw):
-        return {"segment_id": n, "translated_ko": ko, "source_en": "x", "raw_tts_duration_sec": raw,
-                "allowed_duration_sec": allowed, **kw}
-
-    # 영어·숫자가 든 줄은 발음(CER)을 보지 않는다
-    assert "cer" not in tts_qa.judge(seg(1, "GPU 를 씁니다 정말로", 1.0), "지피유를 씁니다")
-    # 대화로 직접 고친 긴 줄은 줄이지도 다시 합성하지도 않는다
-    segs = [seg(1, "사용자가 일부러 길게 쓴 아주 긴 대사입니다 정말로", 6.0, edited_in_chat=True)]
-    calls = []
-    rep = tts_qa.run(segs, transcribe=None, synthesize=lambda t: calls.append(t),
-                     shorten=lambda t, m: (_ for _ in ()).throw(AssertionError("줄이면 안 됨")))
-    assert not calls and rep["remaining"][0].get("user_edit"), rep
-    # 같은 대사로 다시 합성했더니 더 나빠지면 앞 테이크를 되살린다
-    segs = [seg(2, "발음이 흐려지는 줄입니다", 1.8)]
-    heard = iter(["바르미 흐려지는 줄", "완전히 다른 말", "완전히 다른 말"])
-    rep = tts_qa.run(segs, transcribe=lambda t: {2: next(heard)}, synthesize=lambda t: None,
-                     shorten=lambda t, m: {}, max_rounds=1)
-    assert segs[0]["qa"].get("restored") and rep["remaining"][0]["cer"] < 0.6, (segs[0]["qa"], rep)
-    # 다시 합성이 실패하면 고리를 멈추고, 소리가 안 바뀐 줄의 줄인 대사는 되돌린다
-    segs = [seg(3, "이 문장은 너무 길어서 자리를 넘칩니다 정말로 길어요", 6.0, allowed=3.0)]
-    rep = tts_qa.run(segs, transcribe=None, synthesize=lambda t: (_ for _ in ()).throw(RuntimeError("OOM")),
-                     shorten=lambda t, m: {3: "짧게 줄인 줄"})
-    assert segs[0]["translated_ko"] == "이 문장은 너무 길어서 자리를 넘칩니다 정말로 길어요", segs[0]
-    assert not rep["shortened"] and rep["errors"], rep
-    # 받아쓰기가 도중에 실패하면 길이만으로 계속한다
-    segs = [seg(4, "괜찮은 줄입니다", 1.0)]
-    rep = tts_qa.run(segs, transcribe=lambda t: (_ for _ in ()).throw(RuntimeError("cuda")),
-                     synthesize=lambda t: None, shorten=lambda t, m: {})
-    assert rep["asr"] is False and rep["errors"] and segs[0]["qa"]["verdict"] == "ok", rep
 
 
 # ---------------------------------------------------------------- 퓨샷 예시·문맥 용어(이름 Knife 와 물건 knife)
@@ -764,6 +658,329 @@ def test_review_default_translation_saves_known_terms_as_plan() -> None:
     plan = chat_agent.current_plan(work, {"translate_gen": 0})
     assert plan and style_agent_noted(plan) == [{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}], plan
     assert [x["en"] for x in fewshot.load(work)] == ["Knife, run!"]
+
+
+# ---------------------------------------------------------------- 역할 나누기: 길이 맞추기·줄 미리듣기·MOSS 합성 단계
+
+FAKE_MOSS = Path(__file__).resolve().parent / "fake_moss.py"
+
+
+def test_length_fit_after_user_edit() -> None:
+    """사용자는 뜻만 고치고(길이 무시), target 을 벗어난 줄은 시스템이 맞춘다. 판정은 코드, 다시 쓰기만 LLM."""
+    import length_fit
+
+    job_dir = make_job(f"{VID}_90-120")
+    seg6 = next(x for x in chat_agent.load_script(job_dir) if x["segment_id"] == 6)
+    target = seg6["target_ko_syllables"]
+    long_ko = "그것은 입자의 질량과 그 입자가 이동하는 동안 겪는 모든 일과 관련이 있는 아주 길고 긴 대사입니다 정말로요"
+    fitted_ko = "가" * target
+    asked = []
+
+    def fitter(lines):
+        asked.extend(lines)
+        return {x["id"]: fitted_ko for x in lines}
+
+    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 6, "ko": long_ko}])], "6번을 고쳤어요."])
+    msg = chat_agent.run_turn(job_dir, "6번 더 친근하게", lambda d: None, dub_state="script", model_override=m,
+                              fitter=fitter)
+    assert [x["id"] for x in asked] == [6] and asked[0]["ko"] == long_ko, asked
+    lo, hi = length_fit.window(target)
+    assert asked[0]["min"] == lo and asked[0]["max"] == hi, asked[0]
+    assert msg["changes"][0]["after"] == fitted_ko and "길이를 맞췄어요" in msg["note"], msg
+    obs = [x for x in m.seen[1] if x.type == "tool"][-1].content
+    assert "length_fitted" in str(obs) and '"verdict": "ok"' in str(obs), obs
+    assert chat_agent.load_script(job_dir)[5]["translated_ko"] == fitted_ko
+    # 범위 안의 고침은 LLM 을 부르지 않는다
+    asked.clear()
+    ok_ko = "나" * target
+    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 6, "ko": ok_ko}])], "고쳤어요."])
+    chat_agent.run_turn(job_dir, "6번 말투만", lambda d: None, dub_state="script", model_override=m, fitter=fitter)
+    assert not asked and chat_agent.load_script(job_dir)[5]["translated_ko"] == ok_ko
+    # 맞추기가 실패하거나 더 나빠지면 사용자가 고친 대사를 그대로 둔다
+    for bad in (lambda lines: (_ for _ in ()).throw(RuntimeError("llm down")), lambda lines: {6: long_ko + "더"}):
+        m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 6, "ko": long_ko}])], "고쳤어요."])
+        chat_agent.run_turn(job_dir, "6번 길게", lambda d: None, dub_state="script", model_override=m, fitter=bad)
+        assert chat_agent.load_script(job_dir)[5]["translated_ko"] == long_ko
+
+
+def _wait_dead(work: Path, timeout: float = 60.0) -> None:
+    import preview
+
+    t0 = time.time()
+    while preview.state(work)["status"] == "running":
+        assert time.time() - t0 < timeout, "미리듣기 프로세스가 안 끝남"
+        time.sleep(0.2)
+
+
+def test_preview_lines_spawn_and_stale() -> None:
+    import preview
+
+    job_dir = make_job(f"{VID}_120-150")
+    work = job_dir / "work"
+    for name in ("vocals.wav", "ref.wav"):
+        (work / name).write_bytes(b"RIFF")
+    st = read_json(job_dir / "state.json")
+    st.update(vocals_wav=str(work / "vocals.wav"), ref_wav=str(work / "ref.wav"))
+    write_json_atomic(job_dir / "state.json", st)
+    real = (preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing)
+    try:
+        preview.moss_missing = lambda: ["MOSS-TTS 가상환경 파이썬: 없음"]
+        code, out = preview.start(job_dir, [3])
+        assert code == 503 and "MOSS" in out["error"], (code, out)
+        preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing = Path(sys.executable), FAKE_MOSS, lambda: []
+        code, out = preview.start(job_dir, [3, 4, 999])
+        assert code == 202 and out["ids"] == [3, 4], (code, out)
+        _wait_dead(work)
+        script = chat_agent.load_script(job_dir)
+        ready = preview.ready(work, script)
+        assert set(ready) == {3, 4} and preview.state(work)["status"] == "idle", (ready, preview.state(work))
+        # 이미 들은 줄은 다시 만들지 않는다
+        assert preview.start(job_dir, [3]) == (200, {"status": "ready", "ids": [3]})
+        # 대사가 바뀐 줄은 옛 소리를 보여 주지 않는다
+        script[2]["translated_ko"] += " 바뀜"
+        write_json_atomic(work / "manifest_translate.json", {"segments": script})
+        assert set(preview.ready(work, chat_agent.load_script(job_dir))) == {4}
+        code, out = preview.start(job_dir, [3])
+        assert code == 202, (code, out)
+        _wait_dead(work)
+        assert set(preview.ready(work, chat_agent.load_script(job_dir))) == {3, 4}  # 앞서 들은 4번도 남음
+        model = preview.MOSS_MODEL
+        try:  # 모델(또는 원본 목소리)이 바뀌면 옛 소리를 보여 주지 않는다
+            preview.MOSS_MODEL = "other/model"
+            assert preview.ready(work, chat_agent.load_script(job_dir)) == {}
+        finally:
+            preview.MOSS_MODEL = model
+        # 줄 구간이 바뀌면(받아쓰기를 다시 함) 대사가 같아도 옛 소리를 보여 주지 않는다
+        script = chat_agent.load_script(job_dir)
+        script[3]["start_sec"] += 0.5
+        write_json_atomic(work / "manifest_translate.json", {"segments": script})
+        assert set(preview.ready(work, chat_agent.load_script(job_dir))) == {3}
+        # 빈 소리로 끝난 줄은 실패로 알리고, 같은 대사로는 다시 띄우지 않는다
+        os.environ["FAKE_MOSS_FAIL"] = "5"
+        code, out = preview.start(job_dir, [5])
+        _wait_dead(work)
+        assert preview.lines(work, chat_agent.load_script(job_dir))[5] == {"failed": True}
+        assert preview.start(job_dir, [5])[0] == 200
+        # 끝 표시 없이 죽은 미리듣기는 failed
+        os.environ["FAKE_MOSS_CRASH"] = "1"
+        code, out = preview.start(job_dir, [6])
+        assert code == 202, (code, out)
+        _wait_dead(work)
+        assert preview.state(work)["status"] == "failed" and preview.state(work)["ids"] == [6], preview.state(work)
+        # 만들기·취소로 일부러 끈 것은 실패로 보이지 않는다
+        os.environ.pop("FAKE_MOSS_CRASH")
+        os.environ["FAKE_MOSS_SLEEP"] = "30"
+        code, out = preview.start(job_dir, [7])
+        assert code == 202 and preview.state(work)["status"] == "running", (code, out)
+        assert preview.kill(work) and preview.state(work)["status"] == "idle", preview.state(work)
+    finally:
+        for k in ("FAKE_MOSS_FAIL", "FAKE_MOSS_CRASH", "FAKE_MOSS_SLEEP"):
+            os.environ.pop(k, None)
+        preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing = real
+
+
+def _voiced_job(job_id: str) -> Path:
+    job_dir = make_job(job_id)
+    work = job_dir / "work"
+    for name in ("vocals.wav", "ref.wav"):
+        (work / name).write_bytes(b"RIFF")
+    st = read_json(job_dir / "state.json")
+    st.update(vocals_wav=str(work / "vocals.wav"), ref_wav=str(work / "ref.wav"))
+    write_json_atomic(job_dir / "state.json", st)
+    return job_dir
+
+
+def test_preview_waits_for_gpu_then_starts() -> None:
+    """그래픽카드가 바쁘면 고친 줄을 기다리는 줄로 남기고, 대본 보기를 부를 때 비어 있으면 이어서 만든다.
+    미리듣기는 전체에서 하나만 돌고, 기다려도 안 풀리는 거절은 남기지 않으며, 만들기를 누르면 기다림을 비운다."""
+    import preview
+    import server
+
+    job_dir = _voiced_job(f"{VID}_180-210")
+    work = job_dir / "work"
+    real = (preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing, server.gpu_used_mib)
+    try:
+        preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing = Path(sys.executable), FAKE_MOSS, lambda: []
+        runner = server.JobRunner()
+        server.gpu_used_mib = lambda: 9000
+        code, out = runner.preview_start(job_id := job_dir.name, [2, 3])
+        assert code == 409 and out["busy"] == "gpu", (code, out)
+        v = runner.chat_view(job_id, True)
+        assert v["preview"]["waiting"] == [2, 3] and v["preview_available"], v["preview"]
+        server.gpu_used_mib = lambda: 1000
+        runner._gpu_seen = (0.0, None)  # 10초 저장값 무효화
+        v = runner.chat_view(job_id, True)   # 비었으니 이어서 띄움
+        assert v["preview"]["waiting"] == [] and v["preview"]["status"] in ("running", "idle"), v["preview"]
+        _wait_dead(work)
+        v = runner.chat_view(job_id, True)
+        assert [x["n"] for x in v["script"] if x.get("audio")] == [2, 3], [x.get("audio") for x in v["script"]]
+        assert "/preview/line_0002.wav?t=" in v["script"][1]["audio"]
+        # 원본 목소리가 없는 작업(기다려도 안 풀림)은 기다리는 줄로 남기지 않는다
+        bare = make_job(f"{VID}_210-240")
+        code, out = runner.preview_start(bare.name, [2])
+        assert code == 409 and not out.get("busy") and bare.name not in runner.preview_wait, (code, out)
+        # 다른 구간 미리듣기가 도는 동안은 띄우지 않고 기다린다(모델 올리는 동안엔 메모리로 못 막음)
+        other = _voiced_job(f"{VID}_240-270")
+        os.environ["FAKE_MOSS_SLEEP"] = "30"
+        assert runner.preview_start(job_id, [5])[0] == 202
+        code, out = runner.preview_start(other.name, [2])
+        assert code == 409 and out["busy"] == "preview" and runner.preview_wait[other.name] == [2], (code, out)
+        # 만들기를 누르면 기다리던 미리듣기는 버린다(실행기 스레드가 실제로 돌리지 않게 다른 작업이 도는 척)
+        with runner.lock:
+            runner.current = ("dummy", False)
+        try:
+            assert runner.submit({"url": f"https://www.youtube.com/watch?v={VID}", "start": 240, "end": 270,
+                                  "lipsync": False})[0] == 200
+            assert other.name not in runner.preview_wait, runner.preview_wait
+        finally:
+            with runner.lock:
+                runner.queue.clear()
+                runner.current = None
+        runner._stop_previews()
+        assert preview.state(work)["status"] == "idle", preview.state(work)
+    finally:
+        os.environ.pop("FAKE_MOSS_SLEEP", None)
+        preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing, server.gpu_used_mib = real
+
+
+def test_stage_tts_moss_subprocess() -> None:
+    """목소리 단계: MOSS 합성기를 따로 띄우고 결과로 manifest_tts 를 채운다. 실패한 줄은 기록, 다 실패면 멈춤."""
+    import worker
+
+    job_dir = _voiced_job(f"{VID}_150-180")
+    work = job_dir / "work"
+    st = read_json(job_dir / "state.json")
+
+    class P:
+        def update(self, *a, **k):
+            pass
+
+    real = (config.MOSS_PY, config.TTS_SCRIPT, config.moss_missing)
+    try:
+        config.MOSS_PY, config.TTS_SCRIPT, config.moss_missing = Path(sys.executable), FAKE_MOSS, lambda: []
+        worker.BASE_ENV["FAKE_MOSS_FAIL"] = "2"  # 실행기는 시작 때 환경을 BASE_ENV 로 잡아 둔다
+        worker.stage_tts(work, st, "cuda", P())
+        tts = read_json(work / "manifest_tts.json")["segments"]
+        assert all(s["raw_tts_path"].endswith(f"seg_{s['segment_id']:04d}_raw.wav") for s in tts), tts[0]
+        assert tts[0]["tts_engine"] == "fake" and st["tts_failed"] == [2], st.get("tts_failed")
+        n = len(tts)
+        worker.BASE_ENV["FAKE_MOSS_FAIL"] = ",".join(str(i) for i in range(1, n + 2))
+        try:
+            worker.stage_tts(work, st, "cuda", P())
+            raise AssertionError("다 실패했는데 멈추지 않음")
+        except worker.StageError as e:
+            assert "빈 소리" in str(e), e
+    finally:
+        worker.BASE_ENV.pop("FAKE_MOSS_FAIL", None)
+        config.MOSS_PY, config.TTS_SCRIPT, config.moss_missing = real
+
+
+
+def test_tts_cache_records_and_source() -> None:
+    """pipeline/tts.py 를 가짜 processor·모델(CPU)로: 바뀐 줄만 생성, 깨진 캐시는 다시, 원본 소리가 바뀌면 전부 다시,
+    미리듣기는 본 합성과 캐시를 같이 쓰고 앞서 들은 줄 기록을 남긴다."""
+    import numpy as np
+    import soundfile as sf
+    import torch
+
+    from pipeline import tts
+
+    work = TMP / "tts_unit" / "work"
+    work.mkdir(parents=True, exist_ok=True)
+    sr = 16000
+    rng = np.random.default_rng(0)
+    sf.write(str(work / "vocals.wav"), (0.1 * rng.standard_normal(sr * 6)).astype(np.float32), sr)
+    sf.write(str(work / "ref.wav"), (0.1 * rng.standard_normal(sr * 3)).astype(np.float32), sr)
+    segs = [{"segment_id": i, "start_sec": 2.0 * (i - 1), "end_sec": 2.0 * i, "allowed_duration_sec": 1.8,
+             "orig_duration_sec": 2.0, "translated_ko": f"대사 {i}", "actual_ko_syllables": 3} for i in (1, 2)]
+
+    def write_script() -> None:
+        write_json_atomic(work / "manifest_translate.json", {"segments": segs})
+
+    calls = {"gen": 0, "enc": 0}
+
+    class Tok:
+        def to(self, _dev):
+            return self
+
+    class Cfg:
+        audio_pad_token_id = 0
+        sampling_rate = 24000
+
+    class Proc:
+        audio_tokenizer = Tok()
+        model_config = Cfg()
+
+        def encode_audios_from_wav(self, wavs, _sr):
+            calls["enc"] += 1
+            return [torch.tensor([len(wavs[0])])]
+
+        def build_user_message(self, text, reference, language, tokens):
+            return {"text": text, "tokens": tokens}
+
+        def __call__(self, msgs, mode):
+            return {"input_ids": torch.zeros(1, 3), "attention_mask": torch.ones(1, 3)}
+
+        def _parse_text_codes(self, start, ids):
+            return "x"
+
+        def _parse_audio_codes(self, start, codes, return_stereo):
+            return [torch.zeros(2, 2400)]
+
+    class LM:
+        def generate(self, **kw):
+            calls["gen"] += 1
+            return [(3, torch.ones(5, 3, dtype=torch.long))]
+
+    def run(*extra: str) -> None:
+        argv = sys.argv
+        sys.argv = ["tts.py", "--work", str(work), "--vocals", str(work / "vocals.wav"), "--ref", str(work / "ref.wav"),
+                    *extra]
+        try:
+            assert tts.main() == 0
+        finally:
+            sys.argv = argv
+
+    real = (tts.DEV, tts.load_processor, tts.load_lm)
+    tts.DEV, tts.load_processor, tts.load_lm = "cpu", lambda m, c: Proc(), lambda m: LM()
+    try:
+        write_script()
+        run()
+        rows = read_json(work / "s4_tts" / "result.json")["lines"]
+        assert calls["gen"] == 2 and [r["text"] for r in rows] == ["대사 1", "대사 2"], (calls, rows)
+        assert all(r["gen"].startswith(f"gen_{r['segment_id']:04d}_") and r["duration_sec"] == 0.1 for r in rows), rows
+        run()
+        assert calls["gen"] == 2, calls  # 그대로면 생성·복원 둘 다 건너뜀
+        # 미리듣기: 바뀐 2번만 생성, 1번은 캐시. 미리 들은 2번은 본 합성에서 다시 생성하지 않는다
+        segs[1]["translated_ko"] = "바뀐 대사"
+        write_script()
+        run("--only", "1,2", "--out", str(work / "preview"))
+        assert calls["gen"] == 3, calls
+        prev = {r["segment_id"]: r["text"] for r in read_json(work / "preview" / "result.json")["lines"]}
+        assert prev == {1: "대사 1", 2: "바뀐 대사"}, prev
+        run("--only", "1", "--out", str(work / "preview"))
+        assert len(read_json(work / "preview" / "result.json")["lines"]) == 2  # 앞서 들은 2번 기록도 남음
+        run()
+        assert calls["gen"] == 3, calls
+        assert read_json(work / "s4_tts" / "result.json")["lines"][1]["text"] == "바뀐 대사"
+        # 깨진 생성 캐시(끊긴 쓰기)는 지우고 다시 만든다
+        g = Path(read_json(work / "s4_tts" / "result.json")["lines"][0]["gen"])
+        (work / "s4_moss" / g.name).write_bytes(b"broken")
+        (work / "s4_tts" / "seg_0001_raw.wav").unlink()
+        run()
+        assert calls["gen"] == 4, calls
+        # 원본 목소리가 바뀌면(분리를 다시 돌림) 참고 코드·생성 전부 다시
+        enc = calls["enc"]
+        sf.write(str(work / "vocals.wav"), (0.2 * rng.standard_normal(sr * 6)).astype(np.float32), sr)
+        run()
+        assert calls["gen"] == 6 and calls["enc"] > enc, calls
+        # 대본에서 없어진 줄의 기록은 버린다
+        del segs[1]
+        write_script()
+        run()
+        assert [r["segment_id"] for r in read_json(work / "s4_tts" / "result.json")["lines"]] == [1]
+    finally:
+        tts.DEV, tts.load_processor, tts.load_lm = real
 
 
 def style_agent_noted(plan: dict) -> list[dict]:

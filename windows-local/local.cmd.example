@@ -7,5 +7,10 @@ rem as ANSI in Notepad if a path has Korean letters (a UTF-8 file turns them int
 rem LatentSync already installed somewhere else (setup then only fills in what is missing there):
 rem set "DUBAPP_LATENTSYNC_DIR=D:\path\to\LatentSync"
 
+rem MOSS-TTS 4B (voice) already downloaded or its venv made somewhere else:
+rem set "DUBAPP_MOSS_PY=D:\path\to\MOSS-TTS\.venv\Scripts\python.exe"
+rem set "DUBAPP_MOSS_MODEL=D:\path\to\weights\MOSS-TTS-Local-Transformer-v1.5"
+rem set "DUBAPP_MOSS_CODEC=D:\path\to\weights\MOSS-Audio-Tokenizer-v2"
+
 rem Another port when something else uses 8765 (also change the server address in the extension settings):
 rem set "DUBAPP_PORT=8766"

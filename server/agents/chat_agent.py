@@ -1,15 +1,16 @@
 """대본 대화 에이전트(크롬 사이드 패널).
 
-사용자가 대본을 보면서 말하면("3번 줄 더 짧게", "action 은 작용으로", "전체를 반말로") 에이전트(LangGraph ReAct,
-agent_kit.build_agent)가 도구를 골라 부르고, 결과를 보고 다음 행동을 정한다.
+역할 나누기: 사용자는 뜻과 말투만 말하고("3번 줄 더 공손하게", "action 은 작용으로", "전체를 반말로"), 줄 길이(음절 수)는
+에이전트와 시스템이 맞춘다. 에이전트(LangGraph ReAct, agent_kit.build_agent)가 도구를 골라 부르고, 결과를 보고 다음 행동을 정한다.
   find_lines   : 원문·대사에서 낱말이 나오는 줄 찾기(용어를 바꿀 때 빠뜨리지 않게)
   check_lines  : 음절 수·용어표 검사(규칙 계산, LLM 아님)
-  edit_lines   : 몇 줄을 고친다(용어표도). 고친 줄의 검사 결과가 돌아와서 길면 한 번 더 고친다(되돌아보기 고리)
+  edit_lines   : 몇 줄을 고친다(용어표도). target 에서 벗어난 줄은 length_fit 이 뜻·말투를 지키며 길이를 맞추고(코드가
+                 판정, LLM 은 다시 쓰기만), 검사 결과가 돌아와서 그래도 벗어나면 에이전트가 한 번 더 고친다(되돌아보기 고리)
   restyle      : 새 지침을 정하고, 스타일 에이전트의 번역·점검으로 전체를 다시 쓴다
   undo         : 저장해 둔 바꾸기 전 상태로 한 단계 되돌린다(LLM 이 옛 글을 옮겨 쓰지 않음)
   make_dub     : 대본이 됐다고 하면 목소리·입모양을 만든다(서버가 '만들기'를 차례에 넣음)
 도구 없이 답하면 answer 다. 화면에 보이는 action 은 이 차례에 한 일 중 가장 큰 것(make > restyle > undo > edit > answer). 대본(work/manifest_translate.json)만 바꾸고, 소리·입모양은 make(또는 패널 버튼) 때
-목소리 합성 단계부터 만든다. 대화 기록은 작업 폴더의 chat.json.
+목소리 합성 단계부터 만든다. 고친 줄은 서버가 그 줄만 MOSS-TTS 로 미리 합성해 들려준다(preview.py). 대화 기록은 작업 폴더의 chat.json.
 """
 
 from __future__ import annotations
@@ -28,6 +29,7 @@ from pydantic import BaseModel, Field  # noqa: E402
 
 import agent_kit  # noqa: E402
 import fewshot  # noqa: E402
+import length_fit  # noqa: E402
 import style_agent  # noqa: E402
 from jsonio import read_json, write_json_atomic  # noqa: E402
 
@@ -50,7 +52,7 @@ dub_state 는 소리 상태입니다: script(대본만 나왔고 아직 목소�
 도구
 - find_lines: 용어나 낱말을 바꾸라는 요청이면 그 낱말이 나오는 줄을 먼저 모두 찾으세요(원문 en 과 대사 ko 둘 다 봅니다).
 - check_lines: 음절 수와 용어표를 검사합니다. "어디가 길어?", "문제 있는 줄 있어?" 같은 질문에 쓰세요.
-- edit_lines: 몇 줄만 고칠 때. 결과의 verdict 가 long·short 면 사용자가 일부러 원한 길이가 아닌 한 한 번 더 고치세요. 용어를 바꾸라는 요청이면 그 용어가 나오는 줄을 모두 고치고 glossary 에도 넣으세요.
+- edit_lines: 몇 줄만 고칠 때. 시스템이 고친 줄 중 음절 수가 target_syllables 에서 벗어난 줄을 뜻·말투를 지키며 다시 맞추고(length_fitted), 결과의 verdict 가 그래도 long·short 면 뜻을 지키며 한 번 더 고치세요. 용어를 바꾸라는 요청이면 그 용어가 나오는 줄을 모두 고치고 glossary 에도 넣으세요.
   이름이 흔한 영어 낱말과 같으면(예: 캐릭터 이름 Knife) glossary 의 note 에 조건("캐릭터 이름일 때만. 물건 칼은 칼")을 쓰고, 그 낱말이 나오는 줄마다 문맥을 보고 이름인 줄만 고치세요. 고친 줄은 다음 번역의 예시로 쓰이고 같은 채널의 다음 영상에도 이어집니다.
 - restyle: 영상 전체의 말투, 분위기, 번역 방식을 바꿀 때. 새 지침(summary 한 문장, speech_level, rules 3~6개)과 유지하거나 바꿀 용어 전부(glossary)를 쓰세요. 대사는 시스템이 지침대로 다시 번역하고 점검합니다.
 - undo: 사용자가 방금(또는 앞서) 바꾼 것 전체를 되돌려 달라고 할 때. 시스템이 저장해 둔 바꾸기 전 대본과 지침으로 한 단계 되돌립니다. 특정 줄만 예전처럼 해 달라고 하면 undo 가 아니라 edit_lines 로 그 줄만 고치고, previous_ko 가 있으면 그것을 쓰세요. can_undo 가 false 면 되돌릴 것이 없다고 답하세요.
@@ -59,7 +61,7 @@ dub_state 는 소리 상태입니다: script(대본만 나왔고 아직 목소�
 restyle·undo·make_dub 는 부르면 이번 차례가 끝나므로 reply 에 사용자에게 할 답을 함께 쓰세요. 질문에 답하거나, 요청이 애매해 되묻거나, 바꿀 것이 없으면 도구 없이 답하세요.
 
 규칙
-1. 성우가 그 줄 시간 안에 말해야 하므로 고친 대사는 target_syllables 에 가깝게 쓰세요. 사용자가 더 짧게 또는 길게를 원하면 따르되, target 의 절반보다 짧거나 1.5배보다 길어지면 답에서 알려 주세요.
+1. 역할: 사용자는 뜻과 말투(고유명사, 분위기, 존댓말·반말)만 정하고, 길이는 당신이 맞춥니다. 성우가 그 줄 시간 안에 말해야 하므로 고친 대사는 늘 target_syllables 의 ±15% 안으로 쓰세요. 사용자에게 글자 수나 음절 수를 세게 하거나 길이를 고르게 하지 마세요. 사용자가 더 짧게·길게를 말하면 그 범위 안에서 그쪽으로 맞추세요. 고친 줄은 화면에서 바로 들어 볼 수 있다고 안내해도 됩니다.
 2. 요청받은 줄 말고는 바꾸지 마세요. 원문 한 문장이 여러 줄에 걸쳐 있으면 옆 줄과 자연스럽게 이어지게 하세요.
 3. 원문 뜻을 지키세요. 사용자가 일부러 바꾸라고 한 것은 따르세요.
 4. 사용자가 바꾸라고 하지 않는 한 지침의 말투와 용어표를 지키세요.
@@ -68,7 +70,6 @@ restyle·undo·make_dub 는 부르면 이번 차례가 끝나므로 reply 에 �
 7. 고치는 요청과 만들라는 요청이 한 말에 같이 오면 먼저 edit_lines 로 고치고, 고친 대본을 확인한 뒤 만들어 달라고 말해 달라고 안내하세요(make_dub 는 같은 차례에 고친 줄이 있으면 거절됩니다)."""
 
 ACTION_RANK = {"answer": 0, "edit": 1, "undo": 2, "restyle": 3, "make": 4}
-SYL_SHORT, SYL_LONG = 0.75, 1.25   # target 대비 이 비율 밖이면 짧음·긺으로 알려 준다
 
 
 class ChatError(RuntimeError):
@@ -222,10 +223,6 @@ def _undo(job_dir: Path, script: list[dict], st: dict) -> tuple[list[dict], str]
     if not isinstance(old, list) or not old or not all(isinstance(s, dict) and "segment_id" in s for s in old):
         return [], "되돌리기 기록을 읽지 못했어요. 대본은 그대로 두었어요."
     before = {s["segment_id"]: s.get("translated_ko", "") for s in script}
-    qa_cut = {s["segment_id"] for s in script if s.get("edited_by_qa")}
-    for s in old:
-        if s["segment_id"] in qa_cut and s.get("translated_ko", "") != before.get(s["segment_id"], ""):
-            s["qa_keep"] = True  # 점검이 줄인 것을 사용자가 되돌림: 다음 점검은 이 줄을 줄이지 않는다
     write_json_atomic(work / "manifest_translate.json", {"segments": old})
     gen = int(snap.get("translate_gen", 0))
     plan_path = work / "s3_agent" / f"plan_{gen}.json"
@@ -294,10 +291,11 @@ class Term(BaseModel):
 
 
 def _verdict(syl: int, target: int | None) -> str:
-    if not target:
+    """짧음·긺 판정. 길이 맞춤 단계와 같은 범위(length_fit.window)를 써서, 시스템이 그대로 둔 줄을 에이전트가 다시 고치지 않게."""
+    w = length_fit.window(target)
+    if not w:
         return "ok"
-    r = syl / max(1, target)
-    return "short" if r < SYL_SHORT else ("long" if r > SYL_LONG else "ok")
+    return "short" if syl < w[0] else ("long" if syl > w[1] else "ok")
 
 
 def _check_seg(seg: dict, terms: dict[str, str]) -> dict:
@@ -315,7 +313,7 @@ def _check_seg(seg: dict, terms: dict[str, str]) -> dict:
 class _Turn:
     """한 차례 동안 도구들이 같이 보는 상태."""
 
-    def __init__(self, job_dir: Path, script: list[dict], st: dict) -> None:
+    def __init__(self, job_dir: Path, script: list[dict], st: dict, fitter: length_fit.Fitter) -> None:
         import copy
 
         self.job_dir, self.work = job_dir, job_dir / "work"
@@ -329,6 +327,7 @@ class _Turn:
         self.notes: list[str] = []
         self.reply: str | None = None
         self.final: str | None = None   # 이 차례를 끝내는 변경(restyle·undo·make)을 이미 했으면 그 이름
+        self.fitter = fitter            # 고친 줄 길이 맞추기(length_fit)
         # 모델이 한 응답에 도구를 여럿 부르면 create_agent 가 스레드로 동시에 돌린다.
         # 바꾸는 도구 넷은 이 잠금 안에서 확인부터 기록까지 한 번에 한다(서로 파일·되돌리기 기록을 덮지 않게).
         self.lock = threading.RLock()
@@ -454,10 +453,17 @@ def make_tools(t: _Turn, message: str, set_detail: Callable[[str], None], dub_st
                 seg["translated_ko"] = ko
                 seg["actual_ko_syllables"] = count_ko_syllables(ko)
                 seg["edited_in_chat"] = True
-                seg.pop("edited_by_qa", None)
-                seg.pop("qa_keep", None)
                 applied.append(seg["segment_id"])
-            if applied:
+            fit: dict = {"fitted": [], "still_off": []}
+            if applied:  # 사용자는 뜻·말투만 고치고, target 에서 벗어난 길이는 시스템이 맞춘다
+                set_detail("고친 줄 길이 맞추는 중")
+                fit = length_fit.fit_lines(t.script, applied, t.fitter)
+                for f in fit["fitted"]:
+                    t.record(f["id"], f["before"], f["after"])
+                if fit["fitted"]:
+                    note = f"{', '.join(str(f['id']) for f in fit['fitted'])}번 줄은 성우가 그 시간 안에 말하도록 길이를 맞췄어요."
+                    if note not in t.notes:
+                        t.notes.append(note)
                 write_json_atomic(t.work / "manifest_translate.json", {"segments": t.script})
             terms_changed = False
             new_terms = [g.model_dump() if isinstance(g, Term) else dict(g) for g in (glossary or [])
@@ -486,7 +492,7 @@ def make_tools(t: _Turn, message: str, set_detail: Callable[[str], None], dub_st
                 t.act("edit")
             terms = t.terms()
             return {"applied": applied, "skipped": skipped, "glossary_changed": terms_changed,
-                    "checks": [_check_seg(by_id[i], terms) for i in applied]}
+                    "length_fitted": fit["fitted"], "checks": [_check_seg(by_id[i], terms) for i in applied]}
 
     @tool(return_direct=True)
     def restyle(reply: str, summary: str, speech_level: str, rules: list[str],
@@ -516,8 +522,6 @@ def make_tools(t: _Turn, message: str, set_detail: Callable[[str], None], dub_st
             t.snapshot_once()
             for s_ in t.script:
                 s_.pop("edited_in_chat", None)
-                s_.pop("qa_keep", None)
-                s_.pop("edited_by_qa", None)
             write_json_atomic(t.work / "manifest_translate.json", {"segments": t.script})
             t.st["translate_gen"] = t.st["gen_max"] = new_gen
             _save_plan_and_state(t.job_dir, t.st, new_plan, summary_d)
@@ -578,17 +582,20 @@ def make_tools(t: _Turn, message: str, set_detail: Callable[[str], None], dub_st
 
 
 def run_turn(job_dir: Path, message: str, set_detail: Callable[[str], None], dub_state: str = "",
-             lipsync: bool | None = None, model_override=None) -> dict:
+             lipsync: bool | None = None, model_override=None, fitter: length_fit.Fitter | None = None) -> dict:
     """사용자 말 한 번을 처리하고 에이전트 답(대화 기록에 넣을 모양)을 돌려준다.
 
-    model_override 는 오프라인 시험용(대본대로 답하는 가짜 모델)."""
+    model_override 는 오프라인 시험용(대본대로 답하는 가짜 모델). fitter 는 길이 맞추기(없으면 LLM,
+    가짜 모델로 돌릴 때는 맞추지 않음: 시험이 진짜 LLM 을 부르지 않게)."""
     import os
 
     script = load_script(job_dir)
     if not script or not script_ready(job_dir):
         raise ChatError("번역이 끝나지 않은 대본이에요. 대화창 아래 '다시 시도'로 대본부터 끝내 주세요.")
     st = read_json(job_dir / "state.json") or {}
-    t = _Turn(job_dir, script, st)
+    if fitter is None:
+        fitter = (lambda lines: {}) if model_override is not None else length_fit.make_llm_fitter(st.get("title", ""))
+    t = _Turn(job_dir, script, st, fitter)
     tools = make_tools(t, message, set_detail, dub_state, lipsync)
     agent, model_name = agent_kit.build_agent(
         tools, lambda: CHAT_SYSTEM + _state_text(t, dub_state, lipsync),

@@ -13,22 +13,17 @@ from __future__ import annotations
 
 import os
 import shutil
-import subprocess
 import time
 from pathlib import Path
 from typing import Callable
 
 from config import LATENTSYNC_CONFIG, LATENTSYNC_PREP, LATENTSYNC_PY
 from jsonio import read_json, write_json_atomic
-from winproc import kill_tree, new_group_kwargs, process_start_time
+from winproc import kill_tree, process_start_time, spawn_detached
 
 INFO_FILE = "face_prep.json"
 CACHE_SUB = Path("s6_lipsync") / "face_cache"
 
-DETACHED_PROCESS = 0x00000008
-CREATE_NEW_PROCESS_GROUP = 0x00000200
-CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-CREATE_NO_WINDOW = 0x08000000
 
 
 def cache_dir(work: Path) -> Path:
@@ -93,21 +88,7 @@ def launch(work: Path, st: dict, env: dict | None = None) -> dict:
            "--work", str(cdir.resolve()), "--config", LATENTSYNC_CONFIG, *min_face_args(st)]
     env = dict(env or os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     env.pop("VIRTUAL_ENV", None)
-    log = open(cdir / "prep.log", "ab")
-    try:
-        if os.name != "nt":  # 리눅스(컨테이너): 따로 세션을 만들어 실행기가 끝나거나 꺼져도 살게 하고, kill 은 그룹째
-            proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    env=env, close_fds=True, **new_group_kwargs())
-        else:
-            flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
-            try:
-                proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                        env=env, creationflags=flags | CREATE_BREAKAWAY_FROM_JOB, close_fds=True)
-            except OSError:  # 부모가 작업 개체 밖으로 나가는 것을 막아 두었으면 그냥 띄운다
-                proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                        env=env, creationflags=flags, close_fds=True)
-    finally:
-        log.close()
+    proc = spawn_detached(cmd, cdir / "prep.log", env)
     info = {"pid": proc.pid, "start": process_start_time(proc.pid), "since": time.time(), "video": video,
             "cmd": cmd[2:]}
     write_json_atomic(work / INFO_FILE, info)

@@ -13,6 +13,7 @@ WORKSPACE_SUBDIRS = [
     "s1_preprocess",
     "s2_refs",
     "s4_tts",
+    "s4_moss",
     "s5_post_mix",
     "output",
 ]
@@ -25,8 +26,6 @@ DEFAULT_MAX_CONCURRENCY = 10
 
 MIN_SEG_REF_SEC = 1.5
 MIN_SEG_SNR_DB = 12.0
-CFG_VALUE = 2.0
-INFERENCE_TIMESTEPS = 10
 
 # 한국어 발화 음절 계산기 & 영-한 모음 2D 조음 공간 DTW 상수
 JUNGSUNG_LIST = [

@@ -1,7 +1,7 @@
 """컨테이너 첫 실행 때 모델 가중치 받기. 이미 있으면 건너뛰고, 받은 것은 볼륨에 남는다.
 
     python docker/fetch_models.py --what lipsync   립싱크: LatentSync 1.5 UNet·whisper tiny, VAE, 얼굴 검출(buffalo_l)
-    python docker/fetch_models.py --what all       위 + 분리(Demucs)·받아쓰기(Whisper)·목소리(VoxCPM2)·자막 검색(e5)
+    python docker/fetch_models.py --what all       위 + 분리(Demucs)·받아쓰기(Whisper)·목소리(MOSS-TTS 4B)·자막 검색(e5)
 
 LatentSync 쪽은 그 환경의 파이썬(DUBAPP_LATENTSYNC_PY)으로 받아서, 실제로 쓰는 라이브러리와 같은 방식·같은 캐시에 둔다.
 """
@@ -74,8 +74,13 @@ def fetch_pipeline() -> None:
     """dub 환경 모델(첫 작업 때 저절로 받지만 미리 받아 두면 시연 때 기다리지 않음)."""
     from huggingface_hub import snapshot_download
 
-    log("목소리 합성(VoxCPM2) 받는 중")
-    snapshot_download("openbmb/VoxCPM2")
+    log("목소리 합성(MOSS-TTS 4B, 약 16GB) 받는 중")
+    for repo in (os.environ.get("DUBAPP_MOSS_MODEL", "OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5"),
+                 os.environ.get("DUBAPP_MOSS_CODEC", "OpenMOSS-Team/MOSS-Audio-Tokenizer-v2")):
+        if Path(repo).exists() or Path(repo).is_absolute() or repo.startswith("."):
+            log(f"  폴더로 준 모델이라 받지 않음: {repo}")
+        else:
+            snapshot_download(repo)
     log("받아쓰기(Whisper large-v3-turbo) 받는 중")
     from faster_whisper import download_model
 

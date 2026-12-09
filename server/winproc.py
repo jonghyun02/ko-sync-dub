@@ -104,6 +104,39 @@ def kill_tree(pid: int) -> None:
         pass
 
 
+_DETACHED_PROCESS = 0x00000008
+_CREATE_NEW_PROCESS_GROUP = 0x00000200
+_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
+_CREATE_NO_WINDOW = 0x08000000
+
+
+def spawn_detached(cmd: list[str], log_path: Path, env: dict) -> subprocess.Popen:
+    """실행기·서버와 따로 사는 하위 프로세스(얼굴 전처리, 줄 미리듣기). 출력은 log_path 에 덧붙인다.
+    리눅스(컨테이너)는 새 세션으로 띄워 kill_tree 가 그룹째 끄고, 윈도는 창 없이 작업 개체 밖으로 띄운다."""
+    log = open(log_path, "ab")
+    try:
+        common = dict(stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, close_fds=True)
+        if not WINDOWS:
+            return subprocess.Popen(cmd, **common, **new_group_kwargs())
+        flags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW
+        try:
+            return subprocess.Popen(cmd, **common, creationflags=flags | _CREATE_BREAKAWAY_FROM_JOB)
+        except OSError:  # 부모가 작업 개체 밖으로 나가는 것을 막아 두었으면 그냥 띄운다
+            return subprocess.Popen(cmd, **common, creationflags=flags)
+    finally:
+        log.close()
+
+
+def gpu_used_mib() -> int | None:
+    """그래픽카드에서 지금 쓰는 메모리(MiB). nvidia-smi 가 없거나 실패하면 None."""
+    try:
+        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
+                             capture_output=True, text=True, timeout=10)
+        return int(out.stdout.strip().splitlines()[0])
+    except Exception:  # noqa: BLE001
+        return None
+
+
 def write_owner(job_dir: Path, lipsync: bool) -> None:
     pid = os.getpid()
     write_json_atomic(job_dir / OWNER_FILE, {"pid": pid, "start": process_start_time(pid),

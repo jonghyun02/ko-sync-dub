@@ -80,11 +80,6 @@ def stage_tts(work: Path, st: dict, device: str, prog: worker.Progress) -> None:
     worker.save_manifest(work, "tts", worker.load_manifest(work, "translate"))
 
 
-def stage_tts_qa(job_dir: Path, work: Path, st: dict, device: str, prog: worker.Progress) -> None:
-    _wait(prog, "개발 모드: 목소리 점검 건너뜀")
-    st["tts_qa"] = {"skipped": "dev"}
-
-
 def face_prep_launch(work: Path, st: dict) -> dict:
     return {"status": "off", "why": "개발 모드"}
 
@@ -145,7 +140,6 @@ def main() -> int:
     worker.stage_separate = stage_separate
     worker.stage_asr = stage_asr
     worker.stage_tts = stage_tts
-    worker.stage_tts_qa = stage_tts_qa
     worker.face_prep_launch = face_prep_launch
     worker.face_prep_wait = face_prep_wait
     worker.stage_mix = stage_mix

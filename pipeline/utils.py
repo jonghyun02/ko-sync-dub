@@ -20,6 +20,19 @@ if TYPE_CHECKING:
 _DLL_DIR_HANDLES: list[Any] = []
 
 
+def moss_source_key(vocals: Path, ref: Path, model: str, codec: str) -> str:
+    """MOSS 합성의 원본 지문(원본 목소리·참고 음성 파일의 경로·크기·수정 시각, 모델, 코덱).
+    pipeline/tts.py 가 캐시를 비울지 정하고 결과 기록 줄에 남기며, 서버 미리듣기가 옛 소리를 가릴 때 같은 값을 다시 계산한다."""
+    import hashlib
+    import json
+
+    ids = []
+    for p in (Path(vocals), Path(ref)):
+        st = p.stat()
+        ids.append([str(p.resolve()), st.st_size, st.st_mtime_ns])
+    return hashlib.sha1(json.dumps([*ids, model, codec], ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+
+
 def configure_windows_console() -> None:
     """한국어 Windows(CP949) 콘솔에서도 UTF-8 문자 및 이모지 출력 시 오류가 나지 않도록 설정"""
     for stream in (sys.stdout, sys.stderr):
