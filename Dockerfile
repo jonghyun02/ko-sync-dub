@@ -1,11 +1,11 @@
 # syntax=docker/dockerfile:1
-# 한국어 더빙 서버(dubapp) 실행 환경 이미지.
+# 한국어 더빙 서버(server/) 실행 환경 이미지.
 # conda 환경 두 개를 미리 만들어 둔다(torch·CUDA 판이 서로 달라 한 환경에 못 넣음).
 #   dub         파이썬 3.11, torch 2.11 cu128: 받기·분리·받아쓰기·번역·목소리·섞기, 서버와 에이전트
 #   latentsync  파이썬 3.10, torch 2.5.1 cu121: 입모양 합성(LatentSync 1.5)
 # 대상(target)
 #   full  GPU 로 더빙 전체(기본, compose 의 dub 서비스)
-#   dev   GPU 없이 채팅 에이전트만 개발(compose 의 dev 서비스, dubapp/devkit)
+#   dev   GPU 없이 채팅 에이전트만 개발(compose 의 dev 서비스, server/devkit)
 # 레이어 순서: 오래 걸리고 잘 안 바뀌는 것(시스템 패키지, conda 환경) 먼저, 자주 바뀌는 것은 뒤에.
 #   Claude Code·deno·LatentSync 코드는 따로 단계(tools, latentsync-src)에서 받아 두고 conda 환경 뒤에 복사한다.
 #   그래서 이 판들을 올려도 conda 환경은 다시 만들지 않고, 코드만 고치면 마지막 COPY 만 다시 한다.
@@ -96,8 +96,10 @@ COPY --from=latentsync-src /opt/LatentSync /opt/LatentSync
 RUN ln -sf /root/.local/bin/claude /usr/local/bin/claude
 
 # 4) 코드(가장 자주 바뀜). 필요한 폴더만 넣는다(.dockerignore 가 그 안의 비밀·작업 폴더를 한 번 더 뺀다)
-COPY dubapp /app/dubapp
-COPY dubpipe /app/dubpipe
+COPY server /app/server
+COPY pipeline /app/pipeline
+COPY extension /app/extension
+COPY tests /app/tests
 COPY docker /app/docker
 # 윈도에서 받은 저장소(줄 끝 CRLF)로 빌드해도 셸 스크립트가 돌게 줄 끝을 고친다
 RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/latentsync-python \
@@ -107,28 +109,30 @@ RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/latentsync-python \
 
 EXPOSE 8765
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/docker/entrypoint.sh"]
-CMD ["python", "-X", "utf8", "/app/dubapp/server.py"]
+CMD ["python", "-X", "utf8", "/app/server/server.py"]
 
 # ---------------------------------------------------------------- GPU 없이 채팅 에이전트 개발
 FROM base AS dev
 COPY docker/conda/dev.yml /build/docker/conda/
-COPY dubapp/requirements-agent.txt /build/dubapp/
+COPY server/requirements-agent.txt /build/server/
 RUN --mount=type=cache,target=/root/.cache/pip \
     conda env create -f /build/docker/conda/dev.yml \
  && conda clean -afy
 ENV PATH=/opt/conda/envs/dub/bin:$PATH \
     DUBAPP_CONTAINER=1 \
     DUBAPP_JOBS_DIR=/data/jobs \
-    DUBAPP_WORKER=/app/dubapp/devkit/dev_worker.py \
+    DUBAPP_WORKER=/app/server/devkit/dev_worker.py \
     DUB_FETCH_MODELS=none
 RUN conda init bash > /dev/null && echo "conda activate dub" >> /root/.bashrc
 COPY --from=tools /usr/local/bin/deno /usr/local/bin/deno
 COPY --from=tools /root/.local /root/.local
 RUN ln -sf /root/.local/bin/claude /usr/local/bin/claude
-COPY dubapp /app/dubapp
-COPY dubpipe /app/dubpipe
+COPY server /app/server
+COPY pipeline /app/pipeline
+COPY extension /app/extension
+COPY tests /app/tests
 COPY docker /app/docker
 RUN sed -i 's/\r$//' /app/docker/entrypoint.sh && chmod 755 /app/docker/entrypoint.sh && mkdir -p /data/jobs
 EXPOSE 8765
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/docker/entrypoint.sh"]
-CMD ["python", "-X", "utf8", "/app/dubapp/server.py"]
+CMD ["python", "-X", "utf8", "/app/server/server.py"]

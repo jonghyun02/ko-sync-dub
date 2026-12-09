@@ -1,0 +1,298 @@
+"""LatentSync 1.6 를 긴 영상에 12GB 그래픽카드로 돌리는 실행기.
+
+원본 scripts/inference.py 와 같은 모델·설정(stage2_512, 20단계, guidance 1.5, DeepCache)을 쓰되
+- 영상 전체를 메모리에 올리지 않고 프레임을 흘려 보내며 16프레임씩 처리해 바로 파일에 씀
+- 결과 얼굴을 GPU 에 쌓지 않음, VAE 는 한 장씩(slicing)
+- 얼굴이 안 잡힌 프레임(청중·슬라이드·작은 얼굴)은 원본 프레임을 그대로 씀(원본은 여기서 멈춤)
+- 얼굴이 끊겼다 다시 잡히면 얼굴 정렬 평활 상태를 초기화
+
+서버는 LatentSync 1.5 로 부른다(--config configs/unet/stage2.yaml --ckpt checkpoints_v15/latentsync_unet.pt).
+LatentSync 저장소 위치는 환경변수 LATENTSYNC_DIR(서버가 넘겨 줌), 없으면 이 저장소의 third_party\\LatentSync.
+"""
+
+import argparse
+import json
+import math
+import os
+import subprocess
+import sys
+import time
+
+REPO = os.environ.get("LATENTSYNC_DIR") or os.path.join(
+    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "third_party", "LatentSync")
+os.chdir(REPO)
+sys.path.insert(0, REPO)
+
+import cv2  # noqa: E402
+import numpy as np  # noqa: E402
+import torch  # noqa: E402
+import torchvision  # noqa: E402
+from torchvision import transforms  # noqa: E402
+from omegaconf import OmegaConf  # noqa: E402
+from diffusers import AutoencoderKL, DDIMScheduler  # noqa: E402
+from accelerate.utils import set_seed  # noqa: E402
+
+from latentsync.models.unet import UNet3DConditionModel  # noqa: E402
+from latentsync.pipelines.lipsync_pipeline import LipsyncPipeline  # noqa: E402
+from latentsync.whisper.audio2feature import Audio2Feature  # noqa: E402
+from latentsync.utils.image_processor import ImageProcessor, load_fixed_mask  # noqa: E402
+
+
+def patch_face_size(min_w, min_h):
+    """FaceDetector 의 고정 기준(너비 50·높이 80 픽셀)을 바꾼다. 나머지 판정은 원본과 같다."""
+    import latentsync.utils.face_detector as fdm
+
+    def __call__(self, frame, threshold=0.5):
+        best, max_size = None, 0
+        for face in self.app.get(frame):
+            x1, y1, x2, y2 = face.bbox.astype(np.int_).tolist()
+            w, h = x2 - x1, y2 - y1
+            if w < min_w or h < min_h:
+                continue
+            if w / h > 1.5 or w / h < 0.2:
+                continue
+            if face.det_score < threshold:
+                continue
+            if w * h > max_size:
+                max_size, best = w * h, face
+        if best is None:
+            return None, None
+        # affine_transform 은 bbox 가 None 인지만 보고 106점 랜드마크만 쓴다
+        return tuple(best.bbox.astype(np.int_).tolist()), np.round(best.landmark_2d_106).astype(np.int_)
+
+    fdm.FaceDetector.__call__ = __call__
+
+
+def run(cmd):
+    print(" ".join(str(c) for c in cmd), flush=True)
+    subprocess.run(cmd, check=True)
+
+
+def probe_frames(path):
+    out = subprocess.run(
+        ["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0",
+         "-show_entries", "stream=nb_read_packets,width,height", "-of", "json", path],
+        capture_output=True, text=True, check=True,
+    ).stdout
+    s = json.loads(out)["streams"][0]
+    return int(s["nb_read_packets"]), int(s["width"]), int(s["height"])
+
+
+def main():
+    ap = argparse.ArgumentParser()
+    ap.add_argument("--video", required=True)
+    ap.add_argument("--audio", required=True)
+    ap.add_argument("--out", required=True)
+    ap.add_argument("--work", required=True)
+    ap.add_argument("--start", type=float, default=0.0, help="시험용: 시작 초")
+    ap.add_argument("--duration", type=float, default=0.0, help="시험용: 길이 초(0=끝까지)")
+    ap.add_argument("--steps", type=int, default=20)
+    ap.add_argument("--guidance", type=float, default=1.5)
+    ap.add_argument("--seed", type=int, default=1247)
+    ap.add_argument("--no-deepcache", action="store_true")
+    ap.add_argument("--config", default="configs/unet/stage2_512.yaml")
+    ap.add_argument("--ckpt", default="checkpoints/latentsync_unet.pt")
+    ap.add_argument("--min-face-w", type=int, default=50, help="원본 기준 50")
+    ap.add_argument("--min-face-h", type=int, default=80, help="원본 기준 80")
+    ap.add_argument("--skip-frames", type=int, default=0, help="이어 하기: 앞 N 프레임은 이미 처리됨")
+    ap.add_argument("--prepend", default="", help="이어 하기: 앞부분 결과 영상(이 뒤에 이어 붙임)")
+    ap.add_argument("--synced-name", default="video_synced.mp4")
+    ap.add_argument("--frame-log", default="", help="분석용: 입을 합성한 프레임 번호를 json 으로 남김(비우면 안 남김)")
+    args = ap.parse_args()
+    if (args.min_face_w, args.min_face_h) != (50, 80):
+        patch_face_size(args.min_face_w, args.min_face_h)
+
+    os.makedirs(args.work, exist_ok=True)
+    progress_path = os.path.join(args.work, "progress.json")
+    t_start = time.time()
+
+    # 1. 25fps 영상·16kHz 소리 준비(원본 파이프라인도 25fps 로 바꿔 씀)
+    trim = []
+    if args.start > 0:
+        trim += ["-ss", f"{args.start}"]
+    if args.duration > 0:
+        trim += ["-t", f"{args.duration}"]
+    video25 = os.path.join(args.work, "video25.mp4")
+    audio16 = os.path.join(args.work, "audio16k.wav")
+    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.video,
+         "-an", "-r", "25", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", video25])
+    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.audio,
+         "-vn", "-ac", "1", "-ar", "16000", audio16])
+    n_video, W, H = probe_frames(video25)
+
+    # 2. 모델(scripts/inference.py 와 같음)
+    config = OmegaConf.load(args.config)
+    dtype = torch.float16
+    scheduler = DDIMScheduler.from_pretrained("configs")
+    audio_encoder = Audio2Feature(
+        model_path="checkpoints/whisper/tiny.pt", device="cuda",
+        num_frames=config.data.num_frames, audio_feat_length=config.data.audio_feat_length,
+    )
+    # setup 이 고정 커밋으로 받아 둔 VAE 가 있으면 그것을(HF 에 묻지 않음), 없으면 HF 의 stabilityai/sd-vae-ft-mse
+    vae_local = os.path.join(REPO, "checkpoints", "sd-vae-ft-mse")
+    vae_src = vae_local if os.path.isfile(os.path.join(vae_local, "config.json")) else "stabilityai/sd-vae-ft-mse"
+    print(f"VAE: {vae_src}", flush=True)
+    vae = AutoencoderKL.from_pretrained(vae_src, torch_dtype=dtype)
+    vae.config.scaling_factor = 0.18215
+    vae.config.shift_factor = 0
+    unet, _ = UNet3DConditionModel.from_pretrained(OmegaConf.to_container(config.model), args.ckpt, device="cpu")
+    unet = unet.to(dtype=dtype)
+    pipe = LipsyncPipeline(vae=vae, audio_encoder=audio_encoder, unet=unet, scheduler=scheduler).to("cuda")
+    pipe.enable_vae_slicing()
+    pipe.unet.eval()
+    helper = None
+    if not args.no_deepcache:
+        from DeepCache import DeepCacheSDHelper
+        helper = DeepCacheSDHelper(pipe=pipe)
+        helper.set_params(cache_interval=3, cache_branch_id=0)
+        helper.enable()
+
+    set_seed(args.seed)
+    device = torch.device("cuda")
+    res = config.data.resolution
+    num_frames = config.data.num_frames
+    mask_image = load_fixed_mask(res, config.data.mask_image_path)
+    ip = ImageProcessor(res, device="cuda", mask_image=mask_image)
+    restorer = ip.restorer
+
+    # 3. 소리 특징
+    print("whisper 특징 뽑는 중...", flush=True)
+    feat = audio_encoder.audio2feat(audio16)
+    chunks = audio_encoder.feature2chunks(feature_array=feat, fps=25)
+    n_total = min(n_video, len(chunks))
+    print(f"영상 프레임 {n_video}, 소리 조각 {len(chunks)}, 처리 {n_total}", flush=True)
+
+    scheduler.set_timesteps(args.steps, device=device)
+    timesteps = scheduler.timesteps
+    do_cfg = args.guidance > 1.0
+    extra = pipe.prepare_extra_step_kwargs(None, 0.0)
+    # 원본과 같이 노이즈 한 장을 모든 프레임에 되풀이
+    base_noise = torch.randn((1, vae.config.latent_channels, 1, res // 8, res // 8), device=device, dtype=dtype)
+
+    # 4. 출력 파이프
+    synced_video = os.path.join(args.work, args.synced_name)
+    if args.prepend and os.path.abspath(args.prepend) == os.path.abspath(synced_video):
+        raise SystemExit("--prepend 와 --synced-name 이 같은 파일")
+    writer = subprocess.Popen(
+        ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+         "-s", f"{W}x{H}", "-r", "25", "-i", "-", "-c:v", "libx264", "-crf", "18", "-preset", "medium",
+         "-pix_fmt", "yuv420p", synced_video],
+        stdin=subprocess.PIPE,
+    )
+
+    stats = {"frames_total": n_total, "frames_done": 0, "frames_synced": 0, "frames_passthrough": 0,
+             "runs": 0, "chunks": 0}
+    buf = []  # (global_idx, frame_rgb, face_uint8_chw, box, affine)
+    synced_idx = []  # --frame-log 용
+
+    def write_progress(final=False):
+        el = time.time() - t_start
+        d = stats["frames_done"]
+        eta = (el / d * (n_total - d)) if d else None
+        info = dict(stats, elapsed_s=round(el, 1), eta_s=round(eta, 1) if eta else None, done=final,
+                    max_vram_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2))
+        with open(progress_path, "w", encoding="utf-8") as f:
+            json.dump(info, f, ensure_ascii=False, indent=1)
+
+    @torch.no_grad()
+    def flush():
+        if not buf:
+            return
+        idxs = [b[0] for b in buf]
+        faces = torch.stack([b[2] for b in buf])
+        n = len(buf)
+        audio = torch.stack([chunks[min(i, len(chunks) - 1)] for i in idxs]).to(device, dtype=dtype)
+        if do_cfg:
+            audio = torch.cat([torch.zeros_like(audio), audio])
+        ref_pv, masked_pv, masks = ip.prepare_masks_and_masked_images(faces, affine_transform=False)
+        mask_lat, masked_lat = pipe.prepare_mask_latents(masks, masked_pv, res, res, dtype, device, None, do_cfg)
+        ref_lat = pipe.prepare_image_latents(ref_pv, device, dtype, None, do_cfg)
+        latents = base_noise.repeat(1, 1, n, 1, 1) * scheduler.init_noise_sigma
+        for t in timesteps:
+            x = torch.cat([latents] * 2) if do_cfg else latents
+            x = scheduler.scale_model_input(x, t)
+            x = torch.cat([x, mask_lat, masked_lat, ref_lat], dim=1)
+            noise = pipe.unet(x, t, encoder_hidden_states=audio).sample
+            if do_cfg:
+                u, a = noise.chunk(2)
+                noise = u + args.guidance * (a - u)
+            latents = scheduler.step(noise, t, latents, **extra).prev_sample
+        decoded = pipe.decode_latents(latents)
+        decoded = pipe.paste_surrounding_pixels_back(decoded, ref_pv, 1 - masks, device, dtype)
+        for k, (gi, frame, _face, box, aff) in enumerate(buf):
+            x1, y1, x2, y2 = box
+            face = torchvision.transforms.functional.resize(
+                decoded[k], size=(int(y2 - y1), int(x2 - x1)),
+                interpolation=transforms.InterpolationMode.BICUBIC, antialias=True)
+            out = restorer.restore_img(frame, face, aff)
+            writer.stdin.write(np.ascontiguousarray(out).tobytes())
+        synced_idx.extend(idxs)
+        stats["frames_synced"] += n
+        stats["frames_done"] += n
+        stats["chunks"] += 1
+        buf.clear()
+        write_progress()
+
+    cap = cv2.VideoCapture(video25)
+    in_run = False
+    for gi in range(n_total):
+        ok, bgr = cap.read()
+        if not ok:
+            print(f"프레임 {gi} 에서 읽기 끝", flush=True)
+            break
+        if gi < args.skip_frames:
+            stats["frames_done"] += 1
+            continue
+        frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        try:
+            face, box, aff = ip.affine_transform(frame)
+        except RuntimeError:
+            face = None
+        if face is None:
+            flush()
+            in_run = False
+            restorer.p_bias = None  # 얼굴이 다시 잡히면 평활을 새로 시작
+            writer.stdin.write(np.ascontiguousarray(frame).tobytes())
+            stats["frames_passthrough"] += 1
+            stats["frames_done"] += 1
+            continue
+        if not in_run:
+            in_run = True
+            stats["runs"] += 1
+        buf.append((gi, frame, face, box, aff))
+        if len(buf) == num_frames:
+            flush()
+        if gi % 200 == 0:
+            print(f"{gi}/{n_total} {json.dumps(stats, ensure_ascii=False)}", flush=True)
+    flush()
+    cap.release()
+    writer.stdin.close()
+    writer.wait()
+
+    # 5. 이어 하기면 앞부분과 붙임(같은 인코딩 설정이라 다시 인코딩 없이)
+    final_video = synced_video
+    if args.prepend:
+        lst = os.path.join(args.work, "concat.txt")
+        with open(lst, "w", encoding="utf-8") as f:
+            for p in (args.prepend, synced_video):
+                f.write("file '" + os.path.abspath(p).replace("\\", "/") + "'\n")
+        final_video = os.path.join(args.work, "video_synced_all.mp4")
+        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-f", "concat", "-safe", "0",
+             "-i", lst, "-c", "copy", final_video])
+
+    # 6. 소리 붙이기(원래 더빙 소리 그대로, 처리한 길이만큼)
+    seconds = stats["frames_done"] / 25.0
+    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-i", final_video,
+         *(["-ss", f"{args.start}"] if args.start > 0 else []), "-i", args.audio,
+         "-map", "0:v", "-map", "1:a", "-t", f"{seconds:.3f}", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+         "-metadata", "comment=AI-generated voice (dubfit) + AI lip sync (LatentSync " + ("1.5" if "v15" in args.ckpt else "1.6") + ")",
+         "-movflags", "+faststart", args.out])
+    if args.frame_log:
+        with open(args.frame_log, "w", encoding="utf-8") as f:
+            json.dump({"n_total": n_total, "skip_frames": args.skip_frames, "synced": synced_idx}, f)
+    write_progress(final=True)
+    print("끝", json.dumps(stats, ensure_ascii=False), flush=True)
+
+
+if __name__ == "__main__":
+    main()

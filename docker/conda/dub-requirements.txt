@@ -1,5 +1,5 @@
-# pip packages of the 'dub' conda env (dubpipe + dubapp agents), read by dub.yml.
-# Same versions as the dubpipe venv that ran the pipeline on the dev PC (Windows, 2026-12-09).
+# pip packages of the 'dub' conda env (pipeline + server agents), read by dub.yml.
+# Same versions as the venv that ran the pipeline on the dev PC (Windows, 2026-12-09).
 # Removed: pywin32 (Windows only) and nvidia-* CUDA wheels (torch for Linux pins its own).
 # Added: yt-dlp (on Windows it was a separate tool). Keep this file ASCII.
 --extra-index-url https://download.pytorch.org/whl/cu128

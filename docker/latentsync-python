@@ -1,5 +1,5 @@
 #!/bin/sh
-# latentsync conda 환경의 파이썬(dubapp 이 DUBAPP_LATENTSYNC_PY 로 부름).
+# latentsync conda 환경의 파이썬(서버가 DUBAPP_LATENTSYNC_PY 로 부름).
 # 컨테이너 전체에는 dub 환경(torch cu128)의 CUDA 라이브러리 경로가 LD_LIBRARY_PATH 로 잡혀 있어서,
 # 여기서 이 환경(torch cu121)이 받은 nvidia 라이브러리 폴더로 바꿔 끼운 뒤 실행한다.
 # onnxruntime-gpu(얼굴 검출)가 이 경로에서 cuBLAS·cuDNN 을 찾는다.

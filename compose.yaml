@@ -52,7 +52,7 @@ services:
   mcp:
     image: ${DUB_IMAGE:-ghcr.io/jonghyun02/ko-sync-dub:latest}
     profiles: [mcp]
-    command: ["python", "-X", "utf8", "/app/dubapp/mcp_server.py", "--http", "--host", "0.0.0.0", "--port", "8766"]
+    command: ["python", "-X", "utf8", "/app/server/mcp_server.py", "--http", "--host", "0.0.0.0", "--port", "8766"]
     environment:
       DUBAPP_URL: http://dub:8765   # 컨테이너끼리는 서비스 이름으로 부른다(localhost 는 자기 자신)
       DUB_FETCH_MODELS: none

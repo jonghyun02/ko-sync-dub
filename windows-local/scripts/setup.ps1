@@ -3,7 +3,7 @@ dubapp 설치(윈도 + NVIDIA GPU). 저장소를 받은 그대로 한 번 실행
 이미 된 것은 확인만 하고 건너뛰므로 중간에 끊겨도 다시 실행하면 이어서 한다. 다 끝나면 third_party\.setup_ok 를 쓴다.
 
   1. 파이썬 3.11 64비트(없으면 winget 으로 설치)
-  2. dubpipe 가상환경: torch cu128, VoxCPM2, Demucs, faster-whisper (dubpipe\Pipeline.py --setup-only,
+  2. 저장소 가상환경(.venv): torch cu128, Demucs, faster-whisper (pipeline\requirements.txt,
      constraints-dubpipe.txt 의 검증한 판으로 고정)
   3. 에이전트 패키지(LangChain, LangGraph, MCP, BM25, sentence-transformers), uv, deno, 최신 yt-dlp
   4. ffmpeg(PATH 에 없으면 third_party\ffmpeg 에 받음)
@@ -12,7 +12,7 @@ dubapp 설치(윈도 + NVIDIA GPU). 저장소를 받은 그대로 한 번 실행
 
 받는 양은 처음에 약 15GB(파이썬 패키지 약 8GB, LatentSync 가중치 약 5GB, ffmpeg 약 0.2GB).
 pip·uv 내려받기 캐시도 third_party 아래(.pip-cache, .uv-cache)에 두어 C: 가 아닌 저장소 드라이브를 쓴다.
-목소리·받아쓰기 모델(VoxCPM2, Whisper 등)은 첫 더빙 때 dubpipe 가 받는다(사용자 폴더의 HF 캐시).
+목소리·받아쓰기 모델(VoxCPM2, Whisper 등)은 첫 더빙 때 파이프라인이 받는다(사용자 폴더의 HF 캐시).
 LatentSync 를 이미 다른 곳에 설치했으면 DUBAPP_LATENTSYNC_DIR(와 DUBAPP_LATENTSYNC_PY)를 windows-local\local.cmd 에 적는다.
 저장소 경로에 공백·한글·( ) 는 되지만 [ ] 는 cuDNN 이 DLL 을 못 불러와 안 되므로 처음에 멈춘다(파일 다루기는 -LiteralPath).
 #>
@@ -27,15 +27,17 @@ $env:PYTHONIOENCODING = 'utf-8'
 $env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
 $env:HF_HUB_DISABLE_SYMLINKS_WARNING = '1'
 
-$SetupVersion = 2   # 설치 단계가 바뀌면 올린다(2_run_dub_server.cmd 의 SETUP_VER 도 같이). 옛 표시면 setup 을 다시 돈다
+$SetupVersion = 3   # 설치 단계가 바뀌면 올린다(2_run_dub_server.cmd 의 SETUP_VER 도 같이). 옛 표시면 setup 을 다시 돈다
 $Here = $PSScriptRoot                  # windows-local\scripts: 이 설치에만 쓰는 고정 목록·휠·마무리 스크립트
 $Win = Split-Path -Parent $Here       # windows-local: 실행 파일(.cmd)
 $Repo = Split-Path -Parent $Win
-$App = Join-Path $Repo 'dubapp'
+$App = Join-Path $Repo 'server'
 $Third = Join-Path $Repo 'third_party'
 $SetupOk = Join-Path $Third '.setup_ok'
-$DubPy = Join-Path $Repo 'dubpipe\.venv\Scripts\python.exe'
-$DubScripts = Join-Path $Repo 'dubpipe\.venv\Scripts'
+$Venv = Join-Path $Repo '.venv'
+$DubPy = Join-Path $Venv 'Scripts\python.exe'
+$DubScripts = Join-Path $Venv 'Scripts'
+$TorchCu128 = 'https://download.pytorch.org/whl/cu128'
 $DubConstraints = Join-Path $Here 'constraints-dubpipe.txt'
 $LsCommit = 'a229c3948406bc2cf6eaf4873e662e70c6a04746'   # bytedance/LatentSync, 2026-12-01 에 설치해 검증한 판
 $TorchCu121 = 'https://download.pytorch.org/whl/cu121'
@@ -159,14 +161,17 @@ try {
     }
     Ok $py311
 
-    # ------------------------------------------------------------------ dubpipe 가상환경
-    Step 'dubpipe 가상환경(torch cu128, VoxCPM2, Demucs, faster-whisper)'
-    # dubpipe 의 requirements.txt 는 버전이 열려 있어서, 검증한 판 목록으로 묶는다(pip 가 이 환경변수를 따름).
+    # ------------------------------------------------------------------ 저장소 가상환경(.venv)
+    Step '가상환경 .venv(torch cu128, Demucs, faster-whisper)'
+    # pipeline\requirements.txt 는 버전이 열려 있어서, 검증한 판 목록으로 묶는다(pip 가 이 환경변수를 따름).
     # pip 는 이 값을 공백으로 끊어 읽으므로 경로 대신 file:/// 주소로 준다(공백·한글은 %XX 로 바뀜)
     $env:PIP_CONSTRAINT = ([Uri]$DubConstraints).AbsoluteUri
-    Push-Location -LiteralPath (Join-Path $Repo 'dubpipe')
-    try { Invoke-Checked $py311 @('Pipeline.py', '--setup-only') } finally { Pop-Location }
-    if (-not (Test-File $DubPy)) { Fail "dubpipe 가상환경이 만들어지지 않았습니다: $DubPy" }
+    if (-not (Test-File $DubPy)) { Invoke-Checked $py311 @('-m', 'venv', $Venv) }
+    if (-not (Test-File $DubPy)) { Fail "가상환경이 만들어지지 않았습니다: $DubPy" }
+    # torch 는 CUDA 판 색인에서 먼저, faster-whisper 가 쓸 CUDA 12 런타임 DLL 도 같이 넣는다
+    Invoke-Checked $DubPy @('-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', $TorchCu128)
+    Invoke-Checked $DubPy @('-m', 'pip', 'install', 'nvidia-cublas-cu12', 'nvidia-cudnn-cu12', 'nvidia-cuda-runtime-cu12')
+    Invoke-Checked $DubPy @('-m', 'pip', 'install', '-r', (Join-Path $Repo 'pipeline\requirements.txt'), '--extra-index-url', $TorchCu128)
     Ok $DubPy
 
     # ------------------------------------------------------------------ 에이전트 패키지·도구
@@ -174,7 +179,7 @@ try {
     Invoke-Checked $DubPy @('-m', 'pip', 'install', '-r', (Join-Path $App 'requirements-agent.txt'),
         'sentence-transformers==6.3.0', "uv==$UvVersion", "deno==$DenoVersion")
     Remove-Item Env:PIP_CONSTRAINT -ErrorAction SilentlyContinue
-    # yt-dlp 는 유튜브 쪽이 자주 바뀌어서 늘 최신으로(dubapp 은 PATH 보다 이 가상환경의 yt-dlp 를 먼저 씀).
+    # yt-dlp 는 유튜브 쪽이 자주 바뀌어서 늘 최신으로(서버는 PATH 보다 이 가상환경의 yt-dlp 를 먼저 씀).
     # 유튜브를 풀 JS 런타임은 deno(위에서 넣음). PATH 의 node 는 22 이상일 때만 yt-dlp 가 쓴다
     Invoke-Checked $DubPy @('-m', 'pip', 'install', '-U', 'yt-dlp[default]')
     Ok "yt-dlp JS 런타임: deno $(Join-Path $DubScripts 'deno.exe')"
@@ -309,7 +314,7 @@ try {
         Ok "$($claude.Source) $ver"
         Note '로그인이 안 돼 있으면 새 창에서 claude 를 한 번 실행해 로그인하세요.'
     } else {
-        Warn 'claude 가 없습니다. PowerShell 에서  irm https://claude.ai/install.ps1 | iex  로 설치하고 claude 를 한 번 실행해 로그인하세요(대본 번역과 대화 에이전트가 씀). OpenAI 호환 서버를 쓰려면 dubapp\llm.json(llm.json.example 참고).'
+        Warn 'claude 가 없습니다. PowerShell 에서  irm https://claude.ai/install.ps1 | iex  로 설치하고 claude 를 한 번 실행해 로그인하세요(대본 번역과 대화 에이전트가 씀). OpenAI 호환 서버를 쓰려면 server\llm.json(llm.json.example 참고).'
     }
 
     # ------------------------------------------------------------------ 끝

@@ -1,7 +1,7 @@
 """윈도 직접 실행 설치(1_install_dubapp.cmd)와 맞물리는 설정 시험: LatentSync 위치·점검, PATH 덧붙이기, 실행 도구의 저장소 경로.
-GPU·네트워크 없이 돈다. windows-local 폴더에서 dubpipe 가상환경 파이썬으로:
+GPU·네트워크 없이 돈다. windows-local 폴더에서 저장소 가상환경(.venv) 파이썬으로:
 
-    ..\\dubpipe\\.venv\\Scripts\\python.exe -X utf8 scripts\\test_windows_setup.py
+    ..\\.venv\\Scripts\\python.exe -X utf8 scripts\\test_windows_setup.py
 """
 
 from __future__ import annotations
@@ -18,7 +18,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent   # windows-local/scripts
 WIN = HERE.parent                        # windows-local
 REPO = WIN.parent
-APP = REPO / "dubapp"
+APP = REPO / "server"
 sys.path.insert(0, str(APP))
 TMP = Path(tempfile.mkdtemp(prefix="dubapp_setup_"))
 
@@ -44,7 +44,7 @@ def test_latentsync_dir_default() -> None:
     cfg = load_config(DUBAPP_LATENTSYNC_DIR=None, DUBAPP_LATENTSYNC_PY=None)
     assert cfg.LATENTSYNC_DIR == REPO / "third_party" / "LatentSync", cfg.LATENTSYNC_DIR
     assert cfg.LATENTSYNC_PY == cfg.LATENTSYNC_DIR / ".venv" / "Scripts" / "python.exe"
-    assert cfg.LATENTSYNC_RUNNER == APP / "lipsync" / "run_long.py" and cfg.LATENTSYNC_RUNNER.is_file()
+    assert cfg.LATENTSYNC_RUNNER == REPO / "pipeline" / "lipsync" / "run_long.py" and cfg.LATENTSYNC_RUNNER.is_file()
     assert cfg.LATENTSYNC_PREP.is_file() and cfg.LATENTSYNC_RUNNER_CACHED.is_file()
 
 
@@ -90,27 +90,27 @@ def test_latentsync_missing() -> None:
 def test_extend_path_appends_once_and_keeps_order() -> None:
     import config
 
-    ff, venv = TMP / "ff" / "bin", TMP / "dp"
-    (venv / ".venv" / "Scripts").mkdir(parents=True)
+    ff, venv = TMP / "ff" / "bin", TMP / "dp" / ".venv"
+    (venv / "Scripts").mkdir(parents=True)
     ff.mkdir(parents=True)
-    saved = (os.environ.get("PATH", ""), config.FFMPEG_DIR, config.DUBPIPE_DIR)
+    saved = (os.environ.get("PATH", ""), config.FFMPEG_DIR, config.VENV_DIR)
     try:
-        config.FFMPEG_DIR, config.DUBPIPE_DIR = ff, venv
+        config.FFMPEG_DIR, config.VENV_DIR = ff, venv
         os.environ["PATH"] = os.pathsep.join([r"C:\first", r"C:\second"])
         config._extend_path()
         config._extend_path()
         parts = os.environ["PATH"].split(os.pathsep)
         assert parts[:2] == [r"C:\first", r"C:\second"], parts  # 이미 깔린 프로그램이 먼저
-        assert parts.count(str(ff)) == 1 and parts.count(str(venv / ".venv" / "Scripts")) == 1, parts
+        assert parts.count(str(ff)) == 1 and parts.count(str(venv / "Scripts")) == 1, parts
     finally:
-        os.environ["PATH"], config.FFMPEG_DIR, config.DUBPIPE_DIR = saved
+        os.environ["PATH"], config.FFMPEG_DIR, config.VENV_DIR = saved
 
 
 def test_ytdlp_choice() -> None:
     cfg = load_config(DUBAPP_YTDLP=r"D:\tools\yt-dlp.exe")
     assert cfg.YTDLP_CMD == [r"D:\tools\yt-dlp.exe"]
     cfg = load_config(DUBAPP_YTDLP=None)
-    venv = REPO / "dubpipe" / ".venv"
+    venv = REPO / ".venv"
     if (venv / "Lib" / "site-packages" / "yt_dlp").is_dir():
         # 실행기 exe 가 아니라 python -m 으로(저장소를 옮겨도 됨)
         assert cfg.YTDLP_CMD == [str(venv / "Scripts" / "python.exe"), "-m", "yt_dlp"], cfg.YTDLP_CMD
@@ -174,7 +174,7 @@ def _runner_repo(path: Path, env: dict[str, str]) -> str:
 
 def test_runner_repo_paths() -> None:
     for name in ("run_long.py", "prep_faces.py", "run_long_facecache.py"):
-        path = APP / "lipsync" / name
+        path = REPO / "pipeline" / "lipsync" / name
         assert _runner_repo(path, {}) == str(REPO / "third_party" / "LatentSync"), name
         assert _runner_repo(path, {"LATENTSYNC_DIR": r"E:\ls"}) == r"E:\ls", name
 

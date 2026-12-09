@@ -1,0 +1,144 @@
+"""더빙 서버 공통 경로와 설정. 환경변수로 바꿀 수 있다."""
+
+from __future__ import annotations
+
+import os
+import sys
+from pathlib import Path
+
+APP_DIR = Path(__file__).resolve().parent          # server/
+REPO_DIR = APP_DIR.parent
+AGENTS_DIR = APP_DIR / "agents"                      # 대화·스타일 에이전트
+PIPELINE_DIR = REPO_DIR / "pipeline"                 # 구조도 단계(import pipeline.xxx)
+EXTENSION_DIR = REPO_DIR / "extension"               # 크롬 확장(/extension.zip 으로 내려 줌)
+# 윈도 직접 실행(windows-local 설치)이 만드는 가상환경. 도커는 conda 환경이라 없음.
+VENV_DIR = REPO_DIR / ".venv"
+# 모델 가중치를 받아 두는 자리(MOSS-TTS 등). 도커는 볼륨을 DUBAPP_MODELS_DIR 로 준다.
+MODELS_DIR = Path(os.environ.get("DUBAPP_MODELS_DIR", REPO_DIR / "models"))
+
+# 서버 모듈은 서로를 이름으로 부른다(import chat_agent). 에이전트를 agents/ 에 나눠 두어도 같은 이름으로
+# 찾도록 server/agents 를, pipeline 패키지를 찾도록 저장소 루트를 sys.path 에 넣는다.
+for _p in (APP_DIR, AGENTS_DIR, REPO_DIR):
+    if str(_p) not in sys.path:
+        sys.path.insert(1, str(_p))
+JOBS_DIR = Path(os.environ.get("DUBAPP_JOBS_DIR", APP_DIR / "jobs"))
+WORKER_SCRIPT = Path(os.environ.get("DUBAPP_WORKER", APP_DIR / "worker.py"))  # 화면 시험 때만 바꿈
+
+HOST = "127.0.0.1"
+PORT = int(os.environ.get("DUBAPP_PORT", "8765"))
+
+# 도커 컨테이너 안에서 돌 때(compose.yaml 이 1 로 줌). 컨테이너의 0.0.0.0 에서 듣고, 바깥에는 compose 가
+# 호스트의 127.0.0.1 로만 포트를 연다. PUBLIC_PORT 는 호스트 쪽 포트(결과 주소·Host 검사에 씀),
+# EXTRA_HOSTS 는 같은 compose 안 다른 서비스가 부르는 이름(예: dub:8765, 쉼표로 여러 개).
+CONTAINER = os.environ.get("DUBAPP_CONTAINER", "0") == "1"
+BIND = os.environ.get("DUBAPP_BIND", "0.0.0.0" if CONTAINER else HOST)
+PUBLIC_PORT = int(os.environ.get("DUBAPP_PUBLIC_PORT", str(PORT)))
+EXTRA_HOSTS = {h.strip().lower() for h in os.environ.get("DUBAPP_EXTRA_HOSTS", "").split(",") if h.strip()}
+# compose.yaml 이 "포트를 호스트의 127.0.0.1 에만 열었다"는 표시로 1 을 준다. 없으면 컨테이너 밖 요청은 받지 않는다(remote.docker_client_ok).
+LOOPBACK_PUBLISHED = os.environ.get("DUBAPP_LOOPBACK_PUBLISHED", "0") == "1"
+
+# 번역은 claude CLI(구독 로그인)로. ANTHROPIC_API_KEY 가 있어도 같은 길로 간다.
+CLAUDE_MODEL = os.environ.get("DUBAPP_CLAUDE_MODEL", "sonnet")
+CLAUDE_CHUNK = 25          # claude 한 번에 넘기는 문장 수
+CLAUDE_PARALLEL = 3        # 동시에 띄우는 claude 수
+CLAUDE_TIMEOUT_S = 600
+
+# 영상 받기(yt-dlp). 립싱크 화질 때문에 1080p 까지, h264 우선.
+# 세로 영상(쇼츠 1080x1920, 릴스 720x1280)도 있어서 높이가 아니라 짧은 변(res)으로 1080 까지 고른다.
+# 윈도 직접 실행(windows-local 설치)이 가상환경(.venv)에 늘 최신으로 넣은 것을 먼저 쓴다(PATH 의 오래된 yt-dlp 가 가리지 않게).
+# 도커 이미지에는 그 가상환경이 없어서 PATH 의 yt-dlp(conda 환경 dub)를 쓴다.
+# 가상환경의 yt-dlp.exe 는 파이썬 절대 경로가 박힌 실행기라 저장소를 옮기면 깨지므로 python -m yt_dlp 로 부른다.
+# 명령 목록이라 부를 때는 [*YTDLP_CMD, 인자...].
+def _ytdlp_cmd() -> list[str]:
+    if os.environ.get("DUBAPP_YTDLP"):
+        return [os.environ["DUBAPP_YTDLP"]]
+    venv = VENV_DIR
+    if (venv / "Scripts" / "python.exe").is_file() and (venv / "Lib" / "site-packages" / "yt_dlp").is_dir():
+        return [str(venv / "Scripts" / "python.exe"), "-m", "yt_dlp"]
+    return ["yt-dlp"]
+
+
+YTDLP_CMD = _ytdlp_cmd()
+YTDLP_FORMAT = "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*+ba/b"
+YTDLP_SORT = "res:1080"
+# 인스타그램이 로그인을 요구할 때만: 브라우저에서 내보낸 cookies.txt 경로(비우면 로그인 없이 받음)
+IG_COOKIES = os.environ.get("DUBAPP_IG_COOKIES", "")
+
+# 받은 그대로 쓰는 외부 프로그램 자리(윈도 직접 실행 때 windows-local 설치가 채움, git 에는 안 올라감)
+THIRD_PARTY_DIR = REPO_DIR / "third_party"
+FFMPEG_DIR = THIRD_PARTY_DIR / "ffmpeg" / "bin"
+
+def _repo_path(value: str) -> Path:
+    """환경변수로 받은 경로. 상대 경로는 저장소 루트 기준."""
+    p = Path(value)
+    return p if p.is_absolute() else (REPO_DIR / p).resolve()
+
+
+# 립싱크: LatentSync 1.5 (팀 비교 보고서에서 채택, VRAM 약 3.6GB)
+# 도커 이미지는 /opt/LatentSync 와 conda 환경 latentsync 를 DUBAPP_LATENTSYNC_DIR·DUBAPP_LATENTSYNC_PY 로 준다.
+# 아래 기본값은 윈도 직접 실행 때 windows-local 설치가 third_party\LatentSync 에 넣는 자리.
+LATENTSYNC_DIR = _repo_path(os.environ.get("DUBAPP_LATENTSYNC_DIR") or str(THIRD_PARTY_DIR / "LatentSync"))
+LATENTSYNC_PY = _repo_path(os.environ.get("DUBAPP_LATENTSYNC_PY") or str(LATENTSYNC_DIR / ".venv" / "Scripts" / "python.exe"))
+LIPSYNC_TOOLS = PIPELINE_DIR / "lipsync"
+LATENTSYNC_RUNNER = Path(os.environ.get("DUBAPP_LATENTSYNC_RUNNER", LIPSYNC_TOOLS / "run_long.py"))
+# 얼굴 전처리만 따로(대본 확인 동안 미리) 하는 도구와, 그 캐시를 받아 쓰는 립싱크 실행기
+LATENTSYNC_PREP = Path(os.environ.get("DUBAPP_LATENTSYNC_PREP", LIPSYNC_TOOLS / "prep_faces.py"))
+LATENTSYNC_RUNNER_CACHED = Path(os.environ.get(
+    "DUBAPP_LATENTSYNC_RUNNER_CACHED", LIPSYNC_TOOLS / "run_long_facecache.py"))
+LATENTSYNC_CONFIG = "configs/unet/stage2.yaml"
+LATENTSYNC_CKPT = "checkpoints_v15/latentsync_unet.pt"
+# 립싱크 실행 도구(pipeline/lipsync)는 LatentSync 폴더로 옮겨 가서 도는데, 그 위치를 이 환경변수로 받는다.
+# worker·face_prep 가 띄우는 하위 프로세스가 물려받도록 여기서 정해 둔다(밖에서 준 LATENTSYNC_DIR 은 이 값으로 덮어씀,
+# 위치는 DUBAPP_LATENTSYNC_DIR 로만 바꾼다).
+os.environ["LATENTSYNC_DIR"] = str(LATENTSYNC_DIR)
+
+
+def latentsync_missing() -> list[str]:
+    """립싱크에 필요한데 없는 것(없으면 입모양 단계에서 멈춤). 도커는 컨테이너 시작 때 가중치를 받는다."""
+    need = {
+        "LatentSync 가상환경 파이썬": LATENTSYNC_PY,
+        "LatentSync 코드": LATENTSYNC_DIR / "latentsync",
+        "LatentSync 1.5 가중치": LATENTSYNC_DIR / LATENTSYNC_CKPT,
+        "Whisper tiny 가중치": LATENTSYNC_DIR / "checkpoints" / "whisper" / "tiny.pt",
+    }
+    return [f"{name}: {path}" for name, path in need.items() if not path.exists()]
+
+
+def _extend_path() -> None:
+    """윈도 직접 실행 때 받아 둔 ffmpeg 와 가상환경(.venv)의 yt-dlp·deno 를 PATH 맨 뒤에 붙인다(도커에는 그 폴더가 없어 아무것도 안 함).
+    이 PC 에 이미 깔린 것이 있으면 그것이 먼저다. 실행 파일(.cmd)을 거치지 않고 server.py 를 켜도 같게 하려고 여기서 한다."""
+    parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
+    seen = {os.path.normcase(os.path.normpath(p)) for p in parts}
+    add = [str(p) for p in (FFMPEG_DIR, VENV_DIR / "Scripts")
+           if p.is_dir() and os.path.normcase(os.path.normpath(str(p))) not in seen]
+    if add:
+        os.environ["PATH"] = os.pathsep.join([*parts, *add])
+
+
+_extend_path()
+
+# 다른 작업이 GPU 를 이만큼 넘게 쓰고 있으면 시작하지 않는다(MiB).
+GPU_BUSY_MIB = int(os.environ.get("DUBAPP_GPU_BUSY_MIB", "5000"))
+
+# 단계: (키, 화면 이름, 진행률 무게)
+STAGES = [
+    ("download", "영상 받기", 6),
+    ("separate", "목소리·배경음 분리", 8),
+    ("asr", "영어 받아쓰기", 10),
+    ("translate", "한국어 대사 만들기", 10),
+    ("tts", "한국어 목소리 합성", 26),
+    ("tts_qa", "목소리 점검", 6),
+    ("mix", "길이 맞추기·소리 섞기", 4),
+    ("lipsync", "입모양 맞추기", 30),
+    ("finish", "마무리", 2),
+]
+STAGE_KEYS = [k for k, _, _ in STAGES]
+
+
+def progress_name(lipsync: bool) -> str:
+    """립싱크 켬/끔 결과는 진행 파일과 결과 파일을 따로 둔다(앞 단계는 같이 씀)."""
+    return "progress_ls.json" if lipsync else "progress.json"
+
+
+def result_name(lipsync: bool) -> str:
+    return "result_ls.mp4" if lipsync else "result.mp4"
