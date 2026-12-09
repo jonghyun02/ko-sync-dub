@@ -524,7 +524,8 @@ def build_dub_vocals(work: Path, st: dict) -> Path:
 def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
     lack = latentsync_missing() + ([] if LATENTSYNC_RUNNER.is_file() else [f"립싱크 실행 도구: {LATENTSYNC_RUNNER}"])
     if lack:
-        raise StageError("입모양(LatentSync) 준비가 안 됐습니다(dubapp\\setup.cmd 를 실행하거나 입모양을 끄고 만드세요). "
+        raise StageError("입모양(LatentSync) 준비가 안 됐습니다(가중치를 받거나 입모양을 끄고 만드세요. "
+                         "도커는 docker compose logs dub 에서 모델 받기 오류를 봅니다). "
                          "없음: " + "; ".join(lack))
     # 대본 확인 동안(또는 목소리 합성과 나란히) 따로 돌던 얼굴 전처리가 아직이면 끝나기를 기다린다
     st["face_prep"] = face_prep_wait(work, st, prog)

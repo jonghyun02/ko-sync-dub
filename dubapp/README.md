@@ -2,11 +2,11 @@
 
 유튜브 영상, 유튜브 쇼츠, 인스타그램 릴스 오른쪽 아래 **한국어 더빙** 버튼을 누르면 크롬 오른쪽에 더빙 에이전트 대화창(사이드 패널)이 열린다. 요구사항(구간·말투·용어·입모양)을 채팅으로 말하면 대본까지 만들고 멈추며, 대본을 대화로 다듬은 뒤 "이대로 만들어"라고 하면 목소리·입모양을 만들고, 다 되면 서버의 결과 화면을 새 탭으로 연다.
 
-확장은 서버와 같은 PC 에서 써도 되고, Tailscale 로 이어진 다른 기기(노트북)에서 써도 된다(아래 "노트북에서 쓰기").
+서버는 도커 컨테이너로 띄운다([docker/README.md](../docker/README.md)). 크롬 확장은 같은 PC 의 `http://127.0.0.1:8765` 를 부른다.
 
 ```
-크롬 확장(버튼·대화창·결과 새 탭)          ← 이 PC 또는 노트북
-   └─ http://127.0.0.1:8765 또는 http://<데스크톱 Tailscale 이름>:8765
+크롬 확장(버튼·대화창·결과 새 탭)
+   └─ http://127.0.0.1:8765  (docker compose 의 dub 서비스)
         서버(server.py, 작업은 한 번에 하나씩, 결과 화면 /play/…)
         └─ worker.py  작업 하나(LangGraph 상태 그래프, job_graph.py)
              받기(yt-dlp) → 분리(Demucs) → 받아쓰기(Whisper) ─┬─ 번역(claude -p) ─┬─ [대본 확인: 멈춤]
@@ -37,30 +37,18 @@ LLM 이 판단하는 곳(분기, 바깥 증거, 여러 번 주고받기, 글 해
 - **얼굴 전처리**: 받아쓰기가 끝나면 LatentSync 가상환경으로 `dubapp\lipsync\prep_faces.py` 를 실행기와 따로 띄워, 번역·대본 확인 동안 얼굴 검출·정렬 캐시(`work\s6_lipsync\face_cache\`)를 만든다(VRAM 약 0.45GB). 만들기 때 전처리가 없거나 실패했으면 목소리 합성과 나란히 다시 띄우고, 립싱크 단계가 시작할 때 끝나기를 기다린 뒤 `run_long_facecache.py --face-cache` 로 그 부분을 건너뛴다. 캐시가 원본과 맞지 않으면 그 자리에서 계산하고, 결과는 캐시가 없을 때와 바이트 단위로 같다. 취소하면 전처리도 끈다.
 - **목소리 점검**: 합성한 줄을 Whisper(large-v3-turbo)로 다시 받아써서 글자 오류율이 0.35 를 넘으면 다시 합성하고, 1.25배 빠르게 해도 자리를 0.2초 넘게 넘치면 LLM 이 목표 음절로 줄여 다시 합성한다. 줄인 대사는 대본에도 들어가며 대화창 되돌리기로 돌릴 수 있다. 대화로 직접 고친 줄은 줄이지 않고, 영어·숫자가 든 줄은 발음을 보지 않으며, 다시 합성한 테이크가 더 나쁘면 앞 테이크를 되살린다. 점검이 실패해도 작업은 멈추지 않는다. 결과는 `state.json` 의 `tts_qa` 와 완료 알림. `DUBAPP_TTS_QA_ASR=0` 이면 길이만 본다.
 - **이름과 낱말이 같은 용어**(예: 캐릭터 이름 Knife 와 물건 knife): 용어표(`Knife → 나이프`)는 낱말이 나오기만 하면 그 한국어를 강요해서 물건도 '나이프'가 된다. 그래서 용어에 조건(`note`, 예: "캐릭터 이름일 때만. 물건 칼은 칼")을 붙일 수 있게 했다. 조건이 붙은 용어는 dubpipe 재순위·줄 검사의 글자 확인에서 빼고 번역 모델에만 준다. 대화로 고친 줄은 `work\examples.json` 에 예시로 쌓이고, 번역 묶음마다 그 줄에 가까운 예시 4개까지(그 묶음에 나오는 조건 용어가 든 예시 먼저)가 요청에 들어간다. 대화 되돌리기를 하면 그 변경으로 배운 예시·용어도 같이 빠진다. 고친 줄과 용어는 대본을 확정해 목소리를 만들 때 채널별로 `memory.sqlite` 에 남아 같은 채널의 다음 영상(다음 화) 번역에 이어진다(같은 작업이 다시 확정하면 그 작업 몫을 바꿈). 조건을 지우려면 note 를 `-` 로 준다. 실측(한 줄씩 따로 번역, 받아쓰기가 소문자로 적은 경우, 이름 5줄과 물건 2줄): 용어표 없음 5/7(이름이 '칼'), 용어표만 5/7(물건이 '나이프'), 조건과 예시 7/7(두 번 돌려 두 번 다).
-- **MCP**: `claude mcp add dubapp -- <dubpipe 파이썬> <dubapp\mcp_server.py>`. 서버(`start_server.cmd`)가 켜져 있어야 한다.
-- **시험**: `<dubpipe 파이썬> -X utf8 dubapp\tests\test_offline.py`(LLM·GPU 없이 23개, 가짜 모델로 도구 고리·상한·관문 멈춤과 이어 가기·점검 고리·LLM 계층을 봄).
+- **MCP**: compose 의 `mcp` 서비스(HTTP, [docker/README.md](../docker/README.md) 의 MCP 절)로 띄우거나 stdio 로 `claude mcp add dubapp -- <dub 환경 파이썬> dubapp/mcp_server.py`. 더빙 서버가 켜져 있어야 한다.
+- **시험**: `docker compose exec dub python -X utf8 dubapp/tests/test_offline.py`(LLM·GPU 없이 23개, 가짜 모델로 도구 고리·상한·관문 멈춤과 이어 가기·점검 고리·LLM 계층을 봄).
 
 ## 처음 한 번
 
-윈도와 NVIDIA GPU(VRAM 12GB 이상 권장) PC 한 대에서 받기부터 입모양까지 모두 돈다. 노트북 등 다른 기기는 필요 없다.
-
-0. **받을 자리**: `C:\dub` 처럼 짧은 로컬 경로에 저장소를 받는다. 설치물이 15GB 가 넘어서 OneDrive 폴더(바탕 화면·문서)는 피하고, LatentSync 가상환경 안 경로가 길어서 저장소 경로는 90자 안쪽이 안전하다. 경로에 한글·공백·`( )` 는 되지만 `[ ]` 는 안 된다(GPU 라이브러리 cuDNN 9 가 DLL 을 불러오지 못해 목소리 분리에서 멈춤, setup·start_server 가 처음에 알려 주고 멈춘다).
-1. **설치**: `dubapp\setup.cmd` 를 더블클릭한다(처음 약 15GB 받음). 이미 된 것은 건너뛰므로 끊기면 다시 실행하면 된다. 모든 단계가 끝나야 `third_party\.setup_ok` 에 설치 판 번호가 적히고, `start_server.cmd` 는 이 표시가 없거나 판 번호가 옛것이면(저장소를 새로 받아 설치 단계가 바뀐 경우) setup 부터 부른다. pip·uv 내려받기 캐시도 `third_party\.pip-cache`·`.uv-cache` 에 두어 저장소가 있는 드라이브를 쓴다(설치 뒤 지워도 됨).
-   - 파이썬 3.11 64비트(없으면 winget 으로 설치), dubpipe 가상환경(torch cu128·VoxCPM2·Demucs·faster-whisper). dubpipe 의 requirements.txt 는 버전이 열려 있어서 이 PC 에서 끝까지 돈 판을 `constraints-dubpipe.txt` 로 묶어 설치한다(pip `PIP_CONSTRAINT`)
-   - 에이전트 패키지(`requirements-agent.txt`, sentence-transformers), uv, deno(yt-dlp 가 유튜브를 풀 때 쓰는 JS 런타임, node 는 22 이상만 쓰여서 늘 넣음), 최신 yt-dlp(dubapp 은 PATH 의 yt-dlp 보다 이것을 `python -m yt_dlp` 로 먼저 씀)
-   - ffmpeg: PATH 에 없으면 `third_party\ffmpeg` 에 받는다(FFmpeg-Builds 의 n8.1 GPL 빌드, rubberband·libx264 포함, 그 가지가 내려가면 master 빌드). PATH 의 ffmpeg 에 libx264 가 없으면 PATH 에서 빼라는 안내와 함께 멈춘다
-   - LatentSync 1.5: `third_party\LatentSync` 에 코드(bytedance/LatentSync 고정 커밋 a229c39), 파이썬 3.10 가상환경(uv), torch 2.5.1 cu121(`lipsync\constraints-torch.txt` 로 묶어 둠), `lipsync\requirements-latentsync.txt`(실제로 돌던 가상환경 그대로), insightface, 가중치(HF `ByteDance/LatentSync-1.5` 의 `latentsync_unet.pt`·`whisper/tiny.pt`, VAE `stabilityai/sd-vae-ft-mse` 를 `checkpoints\sd-vae-ft-mse` 에, 둘 다 커밋 고정, InsightFace buffalo_l 다섯 파일 크기 확인)
-   - insightface 0.7.3 은 PyPI 에 소스만 있어 C++ 빌드 도구가 필요하다. 그래서 같은 소스를 `pip wheel insightface==0.7.3 --no-deps`(파이썬 3.10, VS 2022 C++ 도구)로 빌드한 휠을 `lipsync\wheels\` 에 넣었고, setup 이 sha256(`fe2fa6d5…c189`)을 확인한 뒤 설치한다.
-   - 립싱크 실행 도구는 저장소의 `dubapp\lipsync\`(run_long.py, prep_faces.py, run_long_facecache.py).
-   - LatentSync 를 이미 다른 곳에 설치했으면 `dubapp\local.cmd.example` 을 `local.cmd` 로 복사해 `DUBAPP_LATENTSYNC_DIR`(가상환경이 그 안 `.venv` 가 아니면 `DUBAPP_LATENTSYNC_PY` 도)을 적는다(cmd 가 읽는 파일이라 경로는 영문으로, 한글이면 메모장에서 ANSI 로 저장). setup 은 그 폴더에 빠진 것만 채운다(가중치 받기, 패키지를 고정 목록 판으로 맞추기). 그 폴더가 git 클론이면 코드는 건드리지 않고, 검증한 커밋과 다르면 경고만 한다.
-   - 새로 설치한 윈도에서 torch 가 DLL 을 못 찾는다고 하면 Microsoft Visual C++ 2015-2022 재배포 패키지(x64)를 설치한다.
-2. **claude 로그인**: 번역과 대화 에이전트가 `claude -p`(Claude Code 구독 로그인)를 쓴다. 없으면 PowerShell 에서 `irm https://claude.ai/install.ps1 | iex` 로 설치하고 `claude` 를 한 번 실행해 로그인한다. setup 이 끝에 있는지 알려 준다.
-3. **크롬 확장 올리기**(0.5.0): 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** → `dubapp\extension` 폴더 선택.
+1. **서버**: 도커로 띄운다. 로그인 토큰을 `.env` 에 넣고 `docker compose up -d`(자세한 순서는 [docker/README.md](../docker/README.md) 의 "처음 한 번"). 번역과 대화 에이전트는 컨테이너 안의 `claude -p`(Claude Code 구독 로그인)를 쓴다.
+2. **크롬 확장 올리기**(0.5.0): 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** → `dubapp\extension` 폴더 선택.
    확장 파일이 바뀌면 같은 화면에서 이 확장의 **새로고침(↻)** 을 누르고 유튜브·인스타그램 탭도 새로고침한다(누르지 않으면 옛 서비스 워커가 그대로 돌아 사이드 패널이 비어 보일 수 있다).
 
 ## 쓰는 법
 
-1. `dubapp\start_server.cmd` 를 실행한다(창을 닫으면 서버가 꺼짐).
+1. 저장소 폴더에서 `docker compose up -d` 로 서버를 켠다(`docker compose ps` 가 healthy 면 준비됨, 끌 때는 `docker compose down`).
 2. 유튜브 영상·쇼츠나 인스타그램 릴스를 열고 오른쪽 아래 **한국어 더빙** 버튼을 누르면 대화창이 열린다(크롬 툴바의 확장 아이콘으로도 열림).
    - 유튜브 일반 영상은 플레이어 안, 쇼츠는 쇼츠 플레이어 안(넘기면 다음 쇼츠로 따라감)에 버튼이 붙는다.
    - 인스타그램은 릴스 페이지(`/reel/…`), 릴스 탭(`/reels/…`), 영상 게시물(`/p/…`)에서 화면에 가장 크게 보이는 영상의 오른쪽 아래에 버튼이 떠서 따라다닌다. 사진 게시물에는 나오지 않는다.
@@ -73,42 +61,16 @@ LLM 이 판단하는 곳(분기, 바깥 증거, 여러 번 주고받기, 글 해
 - 대화창 위 **＋ 새 구간**은 같은 영상의 다른 구간을 새로 시작한다. 이 영상에서 만든 더빙 목록이 나오고, 누르면 그 작업으로 간다.
 - 실패하면 대화창에 이유가 나오고, **다시 시도**(대본 전) 또는 **이어서 만들기**(대본 뒤)가 끝난 단계는 건너뛰고 이어서 한다. 만드는 중에는 **취소**할 수 있다.
 - 분리와 받아쓰기도 그래픽카드를 짧게 쓴다(16초 구간에 수십 초). 오래 쓰는 목소리·입모양은 대본을 확인하고 만들 때만 쓴다.
-
-## 노트북에서 쓰기(Tailscale)
-
-노트북에서 버튼을 누르면 영상 주소가 데스크톱으로 가고, 받기부터 립싱크까지 데스크톱 GPU 가 돌린 뒤, 데스크톱 서버의 결과 화면이 노트북에 새 탭으로 열린다. 영상은 노트북이 Tailscale 로 데스크톱에서 바로 재생한다.
-
-**처음 한 번(데스크톱)**
-
-1. Tailscale 설치(`winget install Tailscale.Tailscale`) 후 작업 표시줄 Tailscale 아이콘에서 로그인.
-2. 서버를 켜기 **전에** `dubapp\tailscale_firewall.cmd` 실행(관리자 권한 한 번). dubpipe 가 쓰는 파이썬에 대해 Tailscale 주소(100.64.0.0/10, fd7a:115c:a1e0::/48)에서 오는 TCP 8765 만 여는 규칙 `dubapp (Tailscale 8765)` 을 만든다. 이 규칙이 있으면 보통 Windows 방화벽 창이 뜨지 않는다. 그래도 창이 뜨면 **허용**을 누른다. 허용은 그 파이썬을 개인 네트워크 전체에 여는 것이지만, 서버가 이 PC·Tailscale 대역이 아닌 연결은 받자마자 끊으므로 공유기 안 다른 기기는 쓸 수 없다. **취소**를 누르면 그 파이썬을 막는 규칙이 생겨 위 허용 규칙보다 앞서므로 노트북에서 닿지 않는다(그때는 `wf.msc` 에서 python.exe 차단 규칙을 지운다).
-3. `start_server.cmd` 를 켜면 창에 노트북에서 쓸 주소가 나온다(예: `http://desktop.tail1234.ts.net:8765`, `http://100.x.y.z:8765`). 이 PC 의 더빙 목록(`http://127.0.0.1:8765/`)에도 나온다.
-
-**처음 한 번(노트북)**
-
-1. Tailscale 설치 후 데스크톱과 **같은 계정**으로 로그인.
-2. 노트북 크롬에서 `http://<데스크톱 Tailscale 이름이나 주소>:8765/extension.zip` 을 받아 압축을 풀고, `chrome://extensions` → 개발자 모드 → **압축해제된 확장 프로그램을 로드합니다** → 풀린 `dub-extension` 폴더. 이 zip 에는 데스크톱 주소(`server.json`)와 그 주소를 부를 권한이 이미 들어 있어서 따로 설정할 것이 없다.
-   - 다른 방법: 저장소의 확장 폴더를 올리고, 대화창 오른쪽 위 **⚙**(확장 설정)에서 서버 주소에 데스크톱 이름을 넣고 **저장하고 연결 시험**(크롬이 그 주소 접근을 허용할지 한 번 묻는다).
-3. 확장을 새로 받으면(데스크톱 쪽 확장이 바뀌면) 같은 zip 을 다시 받아 같은 폴더에 덮어쓰고 `chrome://extensions` 에서 새로고침.
-
-**누가 쓸 수 있나**: Tailscale 이 깔려 있으면 서버는 모든 주소에서 듣지만(`::`, IPv4 포함), 이 PC·Tailscale 대역이 아닌 연결은 받자마자 끊고, 남은 요청도 보낸 기기를 본다(`remote.py`). 이 PC 자신, 그리고 `tailscale status` 에서 이 PC 와 같은 계정(UserID)이고 태그가 없는 기기만 받고, tailnet 에 공유받아 들어온 남의 기기는 403 으로 막는다(서버 창에 `[원격 막음]`). 이 PC 가 태그된 기기면 원격을 열지 않는다. `tailscale serve`/`funnel` 같은 프록시를 거친 요청(127.0.0.1 로 보임)은 계정 검사를 건너뛰게 되므로 막는다. Host 머리글도 127.0.0.1·localhost 와 이 PC 의 Tailscale 이름·주소만 받아서 다른 사이트의 DNS 리바인딩을 막는다. Tailscale 이 로그인 전이어도 서버를 켜 둘 수 있고, 로그인하면 1분 안에 원격이 열린다(서버 창에 주소가 다시 나옴). `DUBAPP_REMOTE=0` 이면 예전처럼 127.0.0.1 에서만 듣는다.
-
-**주의**
-
 - 끝나면 새 탭 열기는 영상 탭이나 대화창이 그 작업을 보고 있으면 바로, 그사이 다른 영상으로 넘어갔거나 대화창을 닫았으면 확장의 서비스 워커가 30초마다 확인해서 연다(최대 12시간 지켜봄). 크롬 정책상 처음 보는 사이트의 소리 있는 자동 재생은 막힐 수 있어서, 탭이 열린 뒤 재생 버튼을 한 번 눌러야 할 수 있다.
-- `/extension.zip` 은 **노트북용**이다. 이 PC 에서 받아도 Tailscale 이름이 들어가므로, 데스크톱 자신에는 `dubapp\extension` 폴더를 그대로 올린다(그렇지 않으면 Tailscale 이 꺼졌을 때 이 PC 에서도 안 됨. 이미 올렸다면 설정의 **이 PC(127.0.0.1)로 되돌리기**).
-- 이 포트(8765)에 `tailscale serve`/`funnel` 을 걸지 않는다. 특히 `serve --tcp` 는 머리글 없이 127.0.0.1 로 넘겨 계정 검사를 건너뛴다.
 - 결과 주소의 `?t=` 값은 서버를 켤 때마다 바뀐다. 서버를 다시 켰으면 열려 있던 결과 탭은 막히므로 더빙 목록(`/`)이나 대화창에서 다시 연다.
-- 서버를 바꾸면(설정 화면) 확장이 기억하던 탭별 작업은 지워진다. 열려 있는 영상 탭은 새로고침한다.
-- 노트북 확장의 대본 줄 누르기(영상 이동)는 노트북에서 열어 둔 영상 탭을 움직인다. 서버는 영상을 직접 받아(yt-dlp) 데스크톱에서 돌린다.
 
 ## 채팅 개발 모드(GPU 없이)
 
-노트북처럼 GPU·모델이 없는 PC 에서 대화 에이전트(`intake_agent.py`, `chat_agent.py`, `style_agent.py`)만 고치고 시험할 때는 `devkit\start_dev_server.cmd` 로 켠다. Python 3.11 과 Claude Code 로그인만 있으면 되고, 받기·분리·받아쓰기는 견본, 번역은 진짜, 목소리·입모양은 건너뛴다. 자세한 것은 [`devkit/README.md`](devkit/README.md).
+노트북처럼 GPU·모델이 없는 PC 에서 대화 에이전트(`intake_agent.py`, `chat_agent.py`, `style_agent.py`)만 고치고 시험할 때는 `docker compose --profile dev up dev` 로 켠다(GPU·모델 없는 가벼운 이미지). 받기·분리·받아쓰기는 견본, 번역은 진짜, 목소리·입모양은 건너뛴다. 자세한 것은 [`devkit/README.md`](devkit/README.md).
 
 ## 작업 폴더
 
-`dubapp\jobs\<영상id>_<시작초>-<끝초|end>\`
+도커 볼륨 `jobs` 의 `/data/jobs/<영상id>_<시작초>-<끝초|end>/`(꺼낼 때는 `docker compose cp`)
 
 영상 id 는 유튜브(일반·쇼츠)가 11자 id, 인스타그램이 `ig.<게시물 코드>`(예: `ig.DggP5SjBWxb_0-end`). 인스타 코드에는 `_` 가 들어갈 수 있어서 작업 id 에서 영상 id 를 얻을 때는 앞에서 자르지 않고 뒤의 `_<시작>-<끝>` 을 뗀다.
 
@@ -188,18 +150,19 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 
 ## 환경변수
 
+바꿀 값은 저장소 루트의 `.env` 에 적는다(`.env.example` 참고). '이미지가 정함'은 Dockerfile 이 넣어 둔 값이다.
+
 | 이름 | 기본값 |
 |---|---|
-| `DUBAPP_PORT` | 8765 (바꾸면 확장 설정 화면의 서버 주소에 포트를 적고, 이 PC 에서 쓰면 `manifest.json` 의 127.0.0.1 권한도 바꿀 것) |
-| `DUBAPP_REMOTE` | 1. Tailscale 이 깔려 있으면 같은 계정 기기에서도 받음. 0 이면 127.0.0.1 에서만 |
+| `DUB_PORT`(`.env`) | 8765. 호스트 쪽 포트(컨테이너 안 `DUBAPP_PORT` 는 8765 고정). 바꾸면 확장 설정 화면의 서버 주소에 포트를 적고 `manifest.json` 의 127.0.0.1 권한도 바꿀 것 |
 | `DUBAPP_CLAUDE_MODEL` | sonnet |
-| `DUBAPP_JOBS_DIR` | `dubapp\jobs` |
+| `DUBAPP_JOBS_DIR` | `/data/jobs`(이미지가 정함, 볼륨 `jobs`) |
 | `DUBAPP_IG_COOKIES` | 비움. 인스타그램이 로그인을 요구할 때만 브라우저에서 내보낸 cookies.txt 경로(넣으면 인스타 받기에 `--cookies` 로 씀) |
 | `DUBAPP_GPU_BUSY_MIB` | 5000 (다른 작업이 GPU 를 이보다 많이 쓰면 시작하지 않음) |
-| `DUBAPP_LATENTSYNC_DIR` | `third_party\LatentSync`(setup.cmd 가 설치하는 곳, 상대 경로는 저장소 루트 기준) |
-| `DUBAPP_YTDLP` | `dubpipe\.venv` 파이썬의 `-m yt_dlp`(없으면 PATH 의 `yt-dlp`) |
-| `DUBAPP_LATENTSYNC_PY` | `<LATENTSYNC_DIR>\.venv\Scripts\python.exe`(상대 경로는 저장소 루트 기준) |
-| `DUBAPP_LATENTSYNC_RUNNER`, `DUBAPP_LATENTSYNC_PREP`, `DUBAPP_LATENTSYNC_RUNNER_CACHED` | `dubapp\lipsync\` 의 실행 도구 |
+| `DUBAPP_LATENTSYNC_DIR` | `/opt/LatentSync`(이미지가 정함, 가중치는 볼륨 `latentsync`) |
+| `DUBAPP_YTDLP` | PATH 의 `yt-dlp`(conda 환경 dub) |
+| `DUBAPP_LATENTSYNC_PY` | `/usr/local/bin/latentsync-python`(conda 환경 latentsync 로 실행, 이미지가 정함) |
+| `DUBAPP_LATENTSYNC_RUNNER`, `DUBAPP_LATENTSYNC_PREP`, `DUBAPP_LATENTSYNC_RUNNER_CACHED` | `dubapp/lipsync/` 의 실행 도구 |
 
 ## 한계
 

@@ -32,8 +32,8 @@ async function test(server) {
     const ts = d.tailscale?.running ? `\nTailscale: ${d.tailscale.name || ''} (${d.tailscale.login || ''})` : '';
     show(`연결됐어요: ${d.name || server}\n${busy}, 기다리는 작업 ${(d.queue || []).length}개${ts}`, true);
   } catch (e) {
-    show(`${server} 에 닿지 않아요.\n· 데스크톱에서 start_server.cmd 가 켜져 있는지\n· 두 기기 모두 Tailscale 이 연결돼 있는지(같은 계정)\n`
-      + '· 데스크톱 방화벽이 막고 있지 않은지(dubapp\\tailscale_firewall.cmd)\n확인해 주세요.', false);
+    show(`${server} 에 닿지 않아요.\n· 데스크톱에서 더빙 서버가 켜져 있는지\n· 두 기기 모두 Tailscale 이 연결돼 있는지(같은 계정)\n`
+      + '· 데스크톱 방화벽이 막고 있지 않은지\n확인해 주세요.', false);
   }
 }
 

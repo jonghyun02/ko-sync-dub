@@ -1,10 +1,10 @@
 """더빙 도구를 MCP 서버로 내놓는다(stdio). Claude Code·Claude Desktop 같은 MCP 클라이언트가
 확장 프로그램 대신 더빙을 시작하고, 대본을 보고, 대본 대화를 할 수 있다.
 
-    dubpipe\\.venv\\Scripts\\python.exe dubapp\\mcp_server.py        (dubapp 서버 start_server.cmd 가 켜져 있어야 함)
+    python dubapp/mcp_server.py        (더빙 서버가 켜져 있어야 함, 도커면 docker compose up -d)
 
-Claude Code 에 붙이기:
-    claude mcp add dubapp -- D:\\project\\ko-sync-dub\\dubpipe\\.venv\\Scripts\\python.exe D:\\project\\ko-sync-dub\\dubapp\\mcp_server.py
+Claude Code 에 stdio 로 붙이기:
+    claude mcp add dubapp -- <dub 환경 파이썬> <저장소>/dubapp/mcp_server.py
 
 HTTP 로 띄우기(도커 compose 의 mcp 서비스, 더빙 서버와 다른 컨테이너):
     python mcp_server.py --http [--host 0.0.0.0] [--port 8766]      (더빙 서버 주소는 DUBAPP_URL, 예: http://dub:8765)
@@ -56,7 +56,7 @@ def _http(method: str, path: str, body: dict | None = None, timeout: float = 30)
         except Exception:  # noqa: BLE001
             return {"error": str(e), "http": e.code}
     except urllib.error.URLError as e:
-        return {"error": f"dubapp 서버({BASE})에 닿지 않습니다. start_server.cmd(도커면 docker compose up)로 켜 주세요. ({e.reason})"}
+        return {"error": f"dubapp 서버({BASE})에 닿지 않습니다. docker compose up -d 로 켜 주세요. ({e.reason})"}
 
 
 def _brief(st: dict) -> dict:

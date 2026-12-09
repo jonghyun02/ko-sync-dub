@@ -32,7 +32,8 @@ CLAUDE_TIMEOUT_S = 600
 
 # 영상 받기(yt-dlp). 립싱크 화질 때문에 1080p 까지, h264 우선.
 # 세로 영상(쇼츠 1080x1920, 릴스 720x1280)도 있어서 높이가 아니라 짧은 변(res)으로 1080 까지 고른다.
-# setup.cmd 가 dubpipe 가상환경에 늘 최신으로 넣은 것을 먼저 쓴다(PATH 의 오래된 yt-dlp 가 가리지 않게).
+# 윈도 직접 실행(windows-local 설치)이 dubpipe 가상환경에 늘 최신으로 넣은 것을 먼저 쓴다(PATH 의 오래된 yt-dlp 가 가리지 않게).
+# 도커 이미지에는 그 가상환경이 없어서 PATH 의 yt-dlp(conda 환경 dub)를 쓴다.
 # 가상환경의 yt-dlp.exe 는 파이썬 절대 경로가 박힌 실행기라 저장소를 옮기면 깨지므로 python -m yt_dlp 로 부른다.
 # 명령 목록이라 부를 때는 [*YTDLP_CMD, 인자...].
 def _ytdlp_cmd() -> list[str]:
@@ -50,7 +51,7 @@ YTDLP_SORT = "res:1080"
 # 인스타그램이 로그인을 요구할 때만: 브라우저에서 내보낸 cookies.txt 경로(비우면 로그인 없이 받음)
 IG_COOKIES = os.environ.get("DUBAPP_IG_COOKIES", "")
 
-# 받은 그대로 쓰는 외부 프로그램 자리(setup.cmd 가 채움, git 에는 안 올라감)
+# 받은 그대로 쓰는 외부 프로그램 자리(윈도 직접 실행 때 windows-local 설치가 채움, git 에는 안 올라감)
 THIRD_PARTY_DIR = REPO_DIR / "third_party"
 FFMPEG_DIR = THIRD_PARTY_DIR / "ffmpeg" / "bin"
 
@@ -61,9 +62,8 @@ def _repo_path(value: str) -> Path:
 
 
 # 립싱크: LatentSync 1.5 (팀 비교 보고서에서 채택, VRAM 약 3.6GB)
-# 저장소·가상환경·가중치는 setup.cmd 가 third_party\LatentSync 에 설치한다.
-# 이미 다른 곳에 설치해 두었으면 DUBAPP_LATENTSYNC_DIR 로 가리킨다(윈도는 dubapp\local.cmd 에 적어 두면
-# setup.cmd·start_server.cmd 가 읽음).
+# 도커 이미지는 /opt/LatentSync 와 conda 환경 latentsync 를 DUBAPP_LATENTSYNC_DIR·DUBAPP_LATENTSYNC_PY 로 준다.
+# 아래 기본값은 윈도 직접 실행 때 windows-local 설치가 third_party\LatentSync 에 넣는 자리.
 LATENTSYNC_DIR = _repo_path(os.environ.get("DUBAPP_LATENTSYNC_DIR") or str(THIRD_PARTY_DIR / "LatentSync"))
 LATENTSYNC_PY = _repo_path(os.environ.get("DUBAPP_LATENTSYNC_PY") or str(LATENTSYNC_DIR / ".venv" / "Scripts" / "python.exe"))
 LIPSYNC_TOOLS = APP_DIR / "lipsync"
@@ -81,7 +81,7 @@ os.environ["LATENTSYNC_DIR"] = str(LATENTSYNC_DIR)
 
 
 def latentsync_missing() -> list[str]:
-    """립싱크에 필요한데 없는 것(없으면 입모양 단계에서 멈춤). setup.cmd 가 모두 설치한다."""
+    """립싱크에 필요한데 없는 것(없으면 입모양 단계에서 멈춤). 도커는 컨테이너 시작 때 가중치를 받는다."""
     need = {
         "LatentSync 가상환경 파이썬": LATENTSYNC_PY,
         "LatentSync 코드": LATENTSYNC_DIR / "latentsync",
@@ -92,8 +92,8 @@ def latentsync_missing() -> list[str]:
 
 
 def _extend_path() -> None:
-    """setup.cmd 가 받아 둔 ffmpeg 와 dubpipe 가상환경의 yt-dlp·deno 를 PATH 맨 뒤에 붙인다.
-    이 PC 에 이미 깔린 것이 있으면 그것이 먼저다. start_server.cmd 를 거치지 않고 server.py 를 켜도 같게 하려고 여기서 한다."""
+    """윈도 직접 실행 때 받아 둔 ffmpeg 와 dubpipe 가상환경의 yt-dlp·deno 를 PATH 맨 뒤에 붙인다(도커에는 그 폴더가 없어 아무것도 안 함).
+    이 PC 에 이미 깔린 것이 있으면 그것이 먼저다. 실행 파일(.cmd)을 거치지 않고 server.py 를 켜도 같게 하려고 여기서 한다."""
     parts = [p for p in os.environ.get("PATH", "").split(os.pathsep) if p]
     seen = {os.path.normcase(os.path.normpath(p)) for p in parts}
     add = [str(p) for p in (FFMPEG_DIR, DUBPIPE_DIR / ".venv" / "Scripts")

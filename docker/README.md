@@ -75,7 +75,7 @@ conda activate latentsync             # 입모양 쪽 환경
 
 - `compose.yaml` 의 포트는 `"127.0.0.1:8765:8765"` 처럼 **호스트의 127.0.0.1 에만** 연다. 이 서버에는 로그인이 없어서, 앞의 `127.0.0.1:` 을 지우면 같은 망의 누구나 작업을 넣고 결과를 볼 수 있다.
 - 서버는 compose 가 주는 `DUBAPP_LOOPBACK_PUBLISHED=1` 이 있을 때만 컨테이너 밖 요청을 받는다. 그래서 `docker run -p 8765:8765 ...` 처럼 compose 없이 켜면 요청이 403 으로 막힌다. 꼭 compose 로 켠다.
-- 다른 기기(노트북)에서 쓰려면 도커판 대신 `start_server.cmd` 의 Tailscale 원격을 쓴다(같은 계정 기기만 받음).
+- 도커판은 이 PC 에서만 쓴다. 다른 기기(노트북)에서 부르는 Tailscale 원격은 컨테이너에서 꺼져 있다.
 
 ## MCP(HTTP)
 
@@ -99,10 +99,9 @@ docker compose --profile dev up dev
 
 ## 막힐 때
 
-- **포트가 이미 쓰임**: 이 PC 에서 `start_server.cmd` 서버가 켜져 있으면 8765 가 겹친다. 하나를 끄거나 `.env` 의 `DUB_PORT` 를 바꾸고 확장 설정(대화창 오른쪽 위 ⚙)의 서버 주소도 같이 바꾼다.
+- **포트가 이미 쓰임**: 이 PC 에서 다른 프로그램(도커 없이 켠 더빙 서버 등)이 8765 를 쓰고 있으면 겹친다. 하나를 끄거나 `.env` 의 `DUB_PORT` 를 바꾸고 확장 설정(대화창 오른쪽 위 ⚙)의 서버 주소도 같이 바꾼다.
 - **claude 로그인 오류**: `docker compose exec dub claude -p 안녕` 으로 확인한다. 안 되면 `.env` 의 토큰을 다시 받는다.
 - **유튜브 받기 403**: yt-dlp 가 낡은 것이다. `docker/conda/dub-requirements.txt` 의 `yt-dlp` 판을 올리고 다시 만든다.
-- **노트북 원격(Tailscale)**: 도커판은 이 PC 의 127.0.0.1 에만 열린다. 노트북에서 데스크톱 GPU 를 쓰려면 지금처럼 `start_server.cmd` 로 켠다.
 - **403 "docker compose 로 켜 주세요"**: compose 없이 `docker run` 으로 켠 것이다. 위 "접근 범위" 참고.
 - **이미지 공유**: 이미지 안에 Claude Code 프로그램이 들어 있으니 레지스트리(ghcr.io)에 올릴 때는 비공개 패키지로 두고 팀원에게만 권한을 준다.
 
