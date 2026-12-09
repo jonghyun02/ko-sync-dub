@@ -1,0 +1,10 @@
+# 목소리 합성(MOSS-TTS 4B, pipeline/tts.py) 전용 가상환경. torch·transformers 판이 저장소 가상환경과 달라서 따로 둔다.
+# 이 PC 에서 돌던 판(2026-12-09). 모델 코드는 가중치 폴더의 원격 코드(trust_remote_code)라 moss_tts 패키지는 필요 없음.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.9.1+cu128
+torchaudio==2.9.1+cu128
+transformers==5.0.0
+accelerate>=1.10.1
+safetensors==0.6.2
+numpy==2.1.0
+soundfile>=0.12

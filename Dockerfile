@@ -1,7 +1,8 @@
 # syntax=docker/dockerfile:1
 # 한국어 더빙 서버(server/) 실행 환경 이미지.
-# conda 환경 두 개를 미리 만들어 둔다(torch·CUDA 판이 서로 달라 한 환경에 못 넣음).
-#   dub         파이썬 3.11, torch 2.11 cu128: 받기·분리·받아쓰기·번역·목소리·섞기, 서버와 에이전트
+# conda 환경 세 개를 미리 만들어 둔다(torch·transformers 판이 서로 달라 한 환경에 못 넣음).
+#   dub         파이썬 3.11, torch 2.11 cu128: 받기·분리·받아쓰기·번역·섞기, 서버와 에이전트
+#   moss        파이썬 3.12, torch 2.9.1 cu128, transformers 5.0: 목소리 합성(MOSS-TTS 4B)
 #   latentsync  파이썬 3.10, torch 2.5.1 cu121: 입모양 합성(LatentSync 1.5)
 # 대상(target)
 #   full  GPU 로 더빙 전체(기본, compose 의 dub 서비스)
@@ -70,40 +71,49 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     conda env create -f /build/docker/conda/latentsync.yml \
  && conda clean -afy
 
-# 2) dub 환경
+# 2) moss 환경(목소리 합성)
+COPY docker/conda/moss.yml /build/docker/conda/
+COPY pipeline/requirements-moss.txt /build/pipeline/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    conda env create -f /build/docker/conda/moss.yml \
+ && conda clean -afy
+
+# 3) dub 환경
 COPY docker/conda/dub.yml docker/conda/dub-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
     conda env create -f /build/docker/conda/dub.yml \
  && conda clean -afy
 
 # 기본 파이썬은 dub 환경. faster-whisper(ctranslate2)가 torch 와 함께 받은 cuBLAS·cuDNN 을 찾게 한다.
-# latentsync 환경은 docker/latentsync-python 이 이 경로를 자기 것으로 바꿔 끼운 뒤 실행한다.
+# latentsync·moss 환경은 docker/latentsync-python·moss-python 이 이 경로를 자기 것으로 바꿔 끼운 뒤 실행한다.
 # 보낸 쪽 검사를 푸는 DUBAPP_LOOPBACK_PUBLISHED 는 여기 넣지 않는다(compose.yaml 에만, compose 없이 켜면 닫힌 채로 뜸).
 ENV PATH=/opt/conda/envs/dub/bin:$PATH \
     LD_LIBRARY_PATH=/opt/conda/envs/dub/lib/python3.11/site-packages/nvidia/cublas/lib:/opt/conda/envs/dub/lib/python3.11/site-packages/nvidia/cudnn/lib \
     DUBAPP_CONTAINER=1 \
     DUBAPP_JOBS_DIR=/data/jobs \
     DUBAPP_LATENTSYNC_DIR=/opt/LatentSync \
-    DUBAPP_LATENTSYNC_PY=/usr/local/bin/latentsync-python
+    DUBAPP_LATENTSYNC_PY=/usr/local/bin/latentsync-python \
+    DUBAPP_MOSS_PY=/usr/local/bin/moss-python
 
 # 대화형 셸(docker compose exec dub bash)은 dub 환경이 켜진 채로 시작
 RUN conda init bash > /dev/null && echo "conda activate dub" >> /root/.bashrc
 
-# 3) 받아 둔 도구와 LatentSync 코드
+# 4) 받아 둔 도구와 LatentSync 코드
 COPY --from=tools /usr/local/bin/deno /usr/local/bin/deno
 COPY --from=tools /root/.local /root/.local
 COPY --from=latentsync-src /opt/LatentSync /opt/LatentSync
 RUN ln -sf /root/.local/bin/claude /usr/local/bin/claude
 
-# 4) 코드(가장 자주 바뀜). 필요한 폴더만 넣는다(.dockerignore 가 그 안의 비밀·작업 폴더를 한 번 더 뺀다)
+# 5) 코드(가장 자주 바뀜). 필요한 폴더만 넣는다(.dockerignore 가 그 안의 비밀·작업 폴더를 한 번 더 뺀다)
 COPY server /app/server
 COPY pipeline /app/pipeline
 COPY extension /app/extension
 COPY tests /app/tests
 COPY docker /app/docker
 # 윈도에서 받은 저장소(줄 끝 CRLF)로 빌드해도 셸 스크립트가 돌게 줄 끝을 고친다
-RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/latentsync-python \
+RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/latentsync-python /app/docker/moss-python \
  && install -m 755 /app/docker/latentsync-python /usr/local/bin/latentsync-python \
+ && install -m 755 /app/docker/moss-python /usr/local/bin/moss-python \
  && chmod 755 /app/docker/entrypoint.sh \
  && mkdir -p /data/jobs
 

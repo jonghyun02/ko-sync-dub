@@ -200,7 +200,6 @@ umap-learn==0.6.0
 urllib3==2.8.0
 uuid_utils==0.20.0
 uvicorn==0.56.0
-voxcpm==2.0.3
 websockets==17.4
 wetext==0.2.1
 xxhash==4.1.0

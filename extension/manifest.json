@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "한국어 더빙 버튼 (ko-sync-dub)",
-  "version": "0.5.0",
+  "version": "0.6.0",
   "description": "유튜브 영상·쇼츠, 인스타그램 릴스 오른쪽 아래 버튼으로 이 PC(또는 Tailscale 로 이어진 데스크톱)의 더빙 파이프라인을 돌리고, 끝나면 결과 영상을 새 탭으로 엽니다. 사이드 패널에서 대본을 보며 에이전트와 대화해 고칠 수 있습니다.",
   "permissions": [
     "sidePanel",

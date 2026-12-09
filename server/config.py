@@ -93,6 +93,32 @@ LATENTSYNC_CKPT = "checkpoints_v15/latentsync_unet.pt"
 os.environ["LATENTSYNC_DIR"] = str(LATENTSYNC_DIR)
 
 
+# 목소리 합성: MOSS-TTS 4B(MOSS-TTS-Local-Transformer-v1.5, 12GB 카드에 들어가는 판). torch·transformers 판이
+# 저장소 가상환경과 달라서 따로 만든 MOSS 가상환경의 파이썬으로 pipeline/tts.py 를 띄운다.
+# 도커 이미지는 conda 환경 moss 를 DUBAPP_MOSS_PY 로 준다. 모델·코덱은 폴더 경로나 HuggingFace 이름(처음 쓸 때 받음).
+MOSS_PY = _repo_path(os.environ.get("DUBAPP_MOSS_PY") or str(THIRD_PARTY_DIR / "MOSS-TTS" / ".venv" / "Scripts" / "python.exe"))
+def _model_ref(value: str) -> str:
+    """모델 자리: HF 이름(조직/이름)은 그대로, 폴더 경로(절대·상대·. 으로 시작·있는 폴더)는 저장소 기준 절대 경로로."""
+    p = Path(value)
+    if p.is_absolute() or value.startswith(".") or "\\" in value or (REPO_DIR / p).exists():
+        return str(_repo_path(value))
+    return value
+
+
+MOSS_MODEL = _model_ref(os.environ.get("DUBAPP_MOSS_MODEL", "OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5"))
+MOSS_CODEC = _model_ref(os.environ.get("DUBAPP_MOSS_CODEC", "OpenMOSS-Team/MOSS-Audio-Tokenizer-v2"))
+TTS_SCRIPT = PIPELINE_DIR / "tts.py"
+
+
+def moss_missing() -> list[str]:
+    """목소리 합성에 필요한데 없는 것(없으면 목소리 단계와 미리듣기에서 멈춤)."""
+    need = {"MOSS-TTS 가상환경 파이썬": MOSS_PY, "합성 도구": TTS_SCRIPT}
+    for name, value in (("MOSS-TTS 모델", MOSS_MODEL), ("MOSS 소리 코덱", MOSS_CODEC)):
+        if Path(value).is_absolute():  # 폴더 경로로 준 것만 있는지 본다(HF 이름은 처음 쓸 때 받음)
+            need[name] = Path(value)
+    return [f"{name}: {path}" for name, path in need.items() if not Path(path).exists()]
+
+
 def latentsync_missing() -> list[str]:
     """립싱크에 필요한데 없는 것(없으면 입모양 단계에서 멈춤). 도커는 컨테이너 시작 때 가중치를 받는다."""
     need = {
@@ -126,8 +152,7 @@ STAGES = [
     ("separate", "목소리·배경음 분리", 8),
     ("asr", "영어 받아쓰기", 10),
     ("translate", "한국어 대사 만들기", 10),
-    ("tts", "한국어 목소리 합성", 26),
-    ("tts_qa", "목소리 점검", 6),
+    ("tts", "한국어 목소리 합성(MOSS-TTS)", 32),
     ("mix", "길이 맞추기·소리 섞기", 4),
     ("lipsync", "입모양 맞추기", 30),
     ("finish", "마무리", 2),

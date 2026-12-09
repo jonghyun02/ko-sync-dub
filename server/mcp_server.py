@@ -92,10 +92,10 @@ def search_transcript(video_id: str, query: str, k: int = 5) -> dict:
 
 @mcp.tool()
 def count_syllables(text: str) -> int:
-    """한국어 대사의 음절 수(공백·문장부호 제외 한글 글자 수). 더빙 길이 맞추기에 쓴다."""
-    import tts_qa
+    """한국어 대사를 소리 내어 읽을 때의 음절 수(영어 약어·숫자는 읽는 음절로). 더빙 길이 맞추기에 쓴다."""
+    from pipeline.translate import count_ko_syllables
 
-    return tts_qa.syllables(text)
+    return count_ko_syllables(text)
 
 
 @mcp.tool()

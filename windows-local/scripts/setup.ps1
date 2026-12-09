@@ -8,11 +8,13 @@ dubapp 설치(윈도 + NVIDIA GPU). 저장소를 받은 그대로 한 번 실행
   3. 에이전트 패키지(LangChain, LangGraph, MCP, BM25, sentence-transformers), uv, deno, 최신 yt-dlp
   4. ffmpeg(PATH 에 없으면 third_party\ffmpeg 에 받음)
   5. LatentSync 1.5(third_party\LatentSync): 코드(고정 커밋), 파이썬 3.10 가상환경, torch cu121, 패키지, 가중치
-  6. claude CLI 확인(설치·로그인은 사람이 함)
+  6. MOSS-TTS 4B 가상환경(third_party\MOSS-TTS\.venv): torch 2.9.1 cu128, transformers 5.0.0 (pipeline\requirements-moss.txt)
+  7. claude CLI 확인(설치·로그인은 사람이 함)
 
-받는 양은 처음에 약 15GB(파이썬 패키지 약 8GB, LatentSync 가중치 약 5GB, ffmpeg 약 0.2GB).
+받는 양은 처음에 약 20GB(파이썬 패키지 약 13GB, LatentSync 가중치 약 5GB, ffmpeg 약 0.2GB).
 pip·uv 내려받기 캐시도 third_party 아래(.pip-cache, .uv-cache)에 두어 C: 가 아닌 저장소 드라이브를 쓴다.
-목소리·받아쓰기 모델(VoxCPM2, Whisper 등)은 첫 더빙 때 파이프라인이 받는다(사용자 폴더의 HF 캐시).
+목소리·받아쓰기 모델(MOSS-TTS 약 16GB, Whisper 등)은 첫 더빙 때 받는다(사용자 폴더의 HF 캐시). 이미 받아 둔
+MOSS 가중치·가상환경이 있으면 DUBAPP_MOSS_MODEL·DUBAPP_MOSS_CODEC·DUBAPP_MOSS_PY 를 windows-local\local.cmd 에 적는다.
 LatentSync 를 이미 다른 곳에 설치했으면 DUBAPP_LATENTSYNC_DIR(와 DUBAPP_LATENTSYNC_PY)를 windows-local\local.cmd 에 적는다.
 저장소 경로에 공백·한글·( ) 는 되지만 [ ] 는 cuDNN 이 DLL 을 못 불러와 안 되므로 처음에 멈춘다(파일 다루기는 -LiteralPath).
 #>
@@ -27,7 +29,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 $env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
 $env:HF_HUB_DISABLE_SYMLINKS_WARNING = '1'
 
-$SetupVersion = 3   # 설치 단계가 바뀌면 올린다(2_run_dub_server.cmd 의 SETUP_VER 도 같이). 옛 표시면 setup 을 다시 돈다
+$SetupVersion = 4   # 설치 단계가 바뀌면 올린다(2_run_dub_server.cmd 의 SETUP_VER 도 같이). 옛 표시면 setup 을 다시 돈다
 $Here = $PSScriptRoot                  # windows-local\scripts: 이 설치에만 쓰는 고정 목록·휠·마무리 스크립트
 $Win = Split-Path -Parent $Here       # windows-local: 실행 파일(.cmd)
 $Repo = Split-Path -Parent $Win
@@ -306,6 +308,26 @@ try {
     Note '가중치 확인(처음이면 약 5GB 받음)'
     Invoke-Checked $LsPy @((Join-Path $Here 'setup_latentsync.py'), $LsDir)
 
+    # ------------------------------------------------------------------ MOSS-TTS 4B
+    Step 'MOSS-TTS 4B(목소리 합성)'
+    $MossPyGiven = [bool]$env:DUBAPP_MOSS_PY
+    $MossPy = if ($MossPyGiven) { Resolve-RepoPath $env:DUBAPP_MOSS_PY } else { Join-Path $Third 'MOSS-TTS\.venv\Scripts\python.exe' }
+    if (-not (Test-File $MossPy)) {
+        if ($MossPyGiven) { Fail "DUBAPP_MOSS_PY 가 가리키는 파이썬이 없습니다: $MossPy" }
+        Note '파이썬 3.12 가상환경 만드는 중(uv 가 파이썬 3.12 도 받음)'
+        Invoke-Checked $Uv @('venv', '--clear', '--managed-python', '--python', '3.12', (Join-Path $Third 'MOSS-TTS\.venv'))
+    }
+    if (-not (Test-Quiet $MossPy @('-c', 'import sys'))) { Fail "MOSS-TTS 파이썬이 실행되지 않습니다: $MossPy" }
+    # 따로 만들어 둔 환경(DUBAPP_MOSS_PY)은 돌기만 하면 판을 건드리지 않는다. 없는 패키지가 있을 때만 고정 판으로 채운다
+    $mossOk = "import sys, torch, transformers, soundfile, numpy; sys.exit(0 if torch.cuda.is_available() and transformers.__version__.startswith('5.') else 1)"
+    if ($MossPyGiven -and (Test-Quiet $MossPy @('-c', $mossOk))) {
+        Ok "이미 있는 MOSS 환경 그대로 씀: $MossPy"
+    } else {
+        Invoke-Checked $Uv @('pip', 'install', '--python', $MossPy, '--index-strategy', 'unsafe-best-match',
+            '-r', (Join-Path $Repo 'pipeline\requirements-moss.txt'))
+        Ok $MossPy
+    }
+
     # ------------------------------------------------------------------ claude
     Step 'claude CLI(번역·대화 에이전트)'
     $claude = Get-Command claude -ErrorAction SilentlyContinue
@@ -326,7 +348,7 @@ try {
     }
     if (-not $FromServer) {
         Write-Host '  다음:'
-        Write-Host "   1. 크롬 chrome://extensions, 개발자 모드 켜기, '압축해제된 확장 프로그램을 로드합니다', 폴더 $App\extension"
+        Write-Host "   1. 크롬 chrome://extensions, 개발자 모드 켜기, '압축해제된 확장 프로그램을 로드합니다', 폴더 $Repo\extension"
         Write-Host "   2. $Win\2_run_dub_server.cmd 실행"
         Write-Host '   3. 유튜브 영상 오른쪽 아래 한국어 더빙 버튼'
     }

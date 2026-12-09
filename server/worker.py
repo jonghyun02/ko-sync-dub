@@ -45,14 +45,14 @@ from config import (  # noqa: E402
     result_name,
 )
 
-from jsonio import write_json_atomic  # noqa: E402
-from winproc import clear_owner, write_owner  # noqa: E402
+from jsonio import read_json, write_json_atomic  # noqa: E402
+from winproc import clear_owner, gpu_used_mib, write_owner  # noqa: E402,F401  (dev_worker 가 worker.gpu_used_mib 를 바꿔 끼움)
 
 
 # 전사 단계(pipeline/transcribe.py)가 PATH 앞에 자기 CUDA DLL 폴더를 끼워 넣는다. LatentSync(다른 torch·CUDA)에는
 # 그 PATH 를 물려주지 않으려고 시작할 때의 환경을 따로 둔다.
 BASE_ENV = dict(os.environ)
-GPU_STAGES = {"separate", "asr", "tts", "tts_qa", "lipsync"}
+GPU_STAGES = {"separate", "asr", "tts", "lipsync"}
 EXIT_LOCKED = 3
 
 
@@ -198,15 +198,6 @@ def ffprobe_json(path: Path) -> dict:
     return json.loads(out.stdout or "{}")
 
 
-def gpu_used_mib() -> int | None:
-    try:
-        out = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"],
-                             capture_output=True, text=True, timeout=10)
-        return int(out.stdout.strip().splitlines()[0])
-    except Exception:
-        return None
-
-
 # ---------------------------------------------------------------- 단계
 
 def fetch_full_video(job: dict, prog: Progress) -> Path:
@@ -336,6 +327,13 @@ def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
     prog.update(0.1, "Whisper 로 받아쓰는 중")
     manifest, ref = stage2_transcribe_and_select_ref(Path(st["vocals_wav"]), work, device)
     save_manifest(work, "asr", manifest)
+    # 받아쓰기를 다시 하면 줄 구간이 바뀌므로 대본 확인 때 미리 들은 소리는 버린다
+    # (MOSS 합성 캐시는 pipeline/tts.py 가 원본 소리·구간 지문으로 스스로 가린다)
+    import preview
+
+    preview.kill(work)
+    shutil.rmtree(preview.preview_dir(work), ignore_errors=True)
+    (work / preview.INFO_FILE).unlink(missing_ok=True)
     st["ref_wav"] = str(ref)
     st["segments"] = len(manifest)
 
@@ -392,74 +390,58 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
 
 
 def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
-    import pipeline.tts_voxcpm as s4
+    """MOSS-TTS 4B 로 대본 전체를 합성한다(pipeline/tts.py 를 MOSS 가상환경에서 띄움).
 
+    미리 들은 줄은 같은 합성 캐시(work/s4_moss)를 써서 다시 생성하지 않는다. device 는 다른 단계와 맞춘 자리(MOSS 는 GPU 만)."""
+    from config import MOSS_CODEC, MOSS_MODEL, MOSS_PY, TTS_SCRIPT, moss_missing
+
+    import preview
+
+    lack = moss_missing()
+    if lack:
+        raise StageError("목소리 합성(MOSS-TTS)이 준비되지 않았습니다. 없음: " + "; ".join(lack))
+    if preview.kill(work):  # 대본 확인 중 띄운 미리듣기가 남아 있으면 그래픽카드를 비운다
+        print("[목소리] 돌던 미리듣기를 멈춤", flush=True)
     manifest = load_manifest(work, "translate")
-    total = len(manifest)
-    count = {"n": 0}
-    orig_select = s4.select_segment_reference
+    out = work / "s4_tts"
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "progress.json").unlink(missing_ok=True)
+    cmd = [str(MOSS_PY), "-X", "utf8", "-u", str(TTS_SCRIPT), "--work", str(work.resolve()),
+           "--vocals", str(Path(st["vocals_wav"]).resolve()), "--ref", str(Path(st["ref_wav"]).resolve()),
+           "--model", MOSS_MODEL, "--codec", MOSS_CODEC]
+    env = dict(BASE_ENV, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
+    env.pop("VIRTUAL_ENV", None)
+    label = {"encode": "참고 목소리 준비", "generate": "대사 생성", "decode": "소리로 바꾸는 중"}
+    stop = threading.Event()
 
-    def counting_select(*a, **kw):  # 문장마다 한 번 불리므로 진행률로 쓴다
-        count["n"] += 1
-        prog.update((count["n"] - 1) / total, f"문장 {count['n']}/{total}")
-        return orig_select(*a, **kw)
+    def watch() -> None:
+        while not stop.wait(2.0):
+            d = read_json(out / "progress.json")
+            if d:
+                prog.update(float(d.get("fraction") or 0.0),
+                            f"{label.get(d.get('phase'), '')} {d.get('done', 0)}/{d.get('total', 0)}".strip())
 
-    s4.select_segment_reference = counting_select
-    prog.update(0.0, "VoxCPM2 불러오는 중")
+    t = threading.Thread(target=watch, daemon=True)
+    t.start()
+    prog.update(0.0, "MOSS-TTS 불러오는 중")
     try:
-        s4.stage4_synthesize_tts(manifest, Path(st["vocals_wav"]), Path(st["ref_wav"]),
-                                 models_dir=MODELS_DIR, work_dir=work, device_str=device)
+        rc = run_streaming(cmd, env=env)
     finally:
-        s4.select_segment_reference = orig_select
+        stop.set()
+        t.join(timeout=5)
+    res = read_json(out / "result.json") or {}
+    rows = {int(r["segment_id"]): r for r in res.get("lines") or []}
+    if rc != 0 or any(s["segment_id"] not in rows for s in manifest):
+        raise StageError(f"MOSS-TTS 합성이 실패했습니다(exit {rc}). 로그를 확인하세요.")
+    for seg in manifest:
+        r = rows[seg["segment_id"]]
+        seg.update(raw_tts_path=r["path"], raw_tts_duration_sec=r["duration_sec"], duration_ratio=r["duration_ratio"],
+                   ref_mode=r.get("ref_mode"), seg_snr_db=r.get("seg_snr_db"), tts_engine=res.get("engine"))
+    failed = [sid for sid, r in rows.items() if r.get("failed") and sid in {s["segment_id"] for s in manifest}]
+    if manifest and len(failed) == len(manifest):
+        raise StageError("MOSS-TTS 가 모든 줄에서 빈 소리를 냈습니다.")
+    st["tts_failed"] = failed  # 세 번 다 빈 소리가 나온 줄(짧은 무음으로 채움)
     save_manifest(work, "tts", manifest)
-
-
-def stage_tts_qa(job_dir: Path, work: Path, st: dict, device: str, prog: Progress) -> None:
-    """목소리 점검 고리(tts_qa.py): 다시 받아써서 재고, 길거나 흐린 줄만 줄이기·다시 합성.
-
-    점검은 덤이라 여기서 실패해도 작업을 멈추지 않는다(그때까지 고친 것은 기록하고 다음 단계로)."""
-    import pipeline.tts_voxcpm as s4
-    from pipeline.config import DEFAULT_WHISPER_MODEL
-
-    import tts_qa
-
-    manifest = load_manifest(work, "tts")
-    asr: dict = {"fn": None, "close": None}
-
-    def drop_asr() -> None:  # 다시 합성할 때는 받아쓰기 모델을 내려 그래픽카드 자리를 비운다
-        if asr["fn"] is not None:
-            asr["close"]()
-            asr["fn"] = asr["close"] = None
-
-    def transcribe(segs: list) -> dict:
-        if asr["fn"] is None:
-            prog.update(None, "받아쓰기 모델 불러오는 중")
-            asr["fn"], asr["close"] = tts_qa.make_whisper_transcriber(device, DEFAULT_WHISPER_MODEL)
-        return asr["fn"](segs)
-
-    def synthesize(segs: list) -> None:
-        drop_asr()
-        try:
-            s4.stage4_synthesize_tts(segs, Path(st["vocals_wav"]), Path(st["ref_wav"]),
-                                     models_dir=MODELS_DIR, work_dir=work, device_str=device)
-        finally:
-            save_manifest(work, "tts", manifest)  # 다시 합성한 줄(seg 값이 바로 바뀜)은 곧바로 기록
-
-    use_asr = os.environ.get("DUBAPP_TTS_QA_ASR", "1") != "0"
-    try:
-        rep = tts_qa.run(manifest, transcribe=transcribe if use_asr else None, synthesize=synthesize,
-                         shorten=tts_qa.make_llm_shortener(st.get("title", "")),
-                         on_progress=lambda f, d: prog.update(f, d))
-    except Exception as e:  # noqa: BLE001
-        traceback.print_exc()
-        rep = {"checked": len(manifest), "error": f"{type(e).__name__}: {e}"[:300], "shortened": []}
-    finally:
-        drop_asr()
-    save_manifest(work, "tts", manifest)
-    if rep.get("shortened"):
-        tts_qa.save_shortened_to_script(work, st, rep["shortened"])
-    st["tts_qa"] = rep
-    print(f"[점검] {tts_qa.summary_text(rep) or rep.get('error', '')}", flush=True)
 
 
 def face_prep_launch(work: Path, st: dict) -> dict:

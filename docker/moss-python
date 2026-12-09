@@ -1,0 +1,11 @@
+#!/bin/sh
+# moss conda 환경의 파이썬(서버가 DUBAPP_MOSS_PY 로 부름). 컨테이너에는 dub 환경의 CUDA 라이브러리 경로가
+# LD_LIBRARY_PATH 로 잡혀 있어서, 이 환경(torch 2.9.1 cu128)이 받은 nvidia 라이브러리 폴더로 바꿔 끼운 뒤 실행한다.
+ENV_DIR=/opt/conda/envs/moss
+LIBS=""
+for d in "$ENV_DIR"/lib/python3.12/site-packages/nvidia/*/lib; do
+  [ -d "$d" ] && LIBS="${LIBS:+$LIBS:}$d"
+done
+export LD_LIBRARY_PATH="$LIBS"
+export PATH="$ENV_DIR/bin:$PATH"
+exec "$ENV_DIR/bin/python" "$@"

@@ -27,6 +27,7 @@ const P = {
   followed: '',        // 진행 중인 작업을 유튜브 버튼에도 붙였는지
   server: KSD_LOCAL_SERVER,
   lastState: {},       // 작업·입모양별 마지막으로 본 상태: 진행 중 → 완료로 바뀌는 순간 새 탭을 연다
+  audio: null,         // 지금 재생 중인 줄 미리듣기
 };
 
 const h = (tag, props = {}, ...kids) => {
@@ -153,7 +154,8 @@ async function load() {
   if (!P.view.in_use && P.followed === runKey) P.followed = '';
   renderJob();
   const st = P.view.job?.state;
-  const active = P.view.busy || P.view.in_use || st === 'running' || st === 'queued';
+  const active = P.view.busy || P.view.in_use || st === 'running' || st === 'queued' || P.view.preview?.status === 'running'
+    || (P.view.preview?.waiting || []).length > 0;
   P.timer = setTimeout(load, active ? 1500 : 8000);
 }
 
@@ -284,7 +286,9 @@ function lastChangedIds(v) {
 function renderScript(v) {
   const el = $('script');
   const recent = lastChangedIds(v);
-  const key = JSON.stringify([v.script, [...recent], v.job?.stage_label]);
+  const pv = v.preview || {};
+  const key = JSON.stringify([v.script, [...recent], v.job?.stage_label, pv.status, pv.ids, pv.waiting, v.in_use,
+    v.preview_available]);
   if (key === P.scriptKey) return;  // 그대로면 다시 그리지 않음(스크롤 유지)
   P.scriptKey = key;
   if (!v.script) {
@@ -293,6 +297,10 @@ function renderScript(v) {
     el.replaceChildren(h('li', { class: 'chat-intro', text: `번역이 끝나면 대본이 여기에 나와요.${doing}` }));
     return;
   }
+  const making = new Set(pv.status === 'running' ? pv.ids || [] : []);
+  const waiting = new Set(pv.waiting || []);
+  const stopped = new Set(pv.status === 'failed' ? pv.ids || [] : []);
+  const canMake = v.preview_available !== false && !v.in_use;
   el.replaceChildren(...v.script.map((line) => {
     const far = line.target && (line.syllables < line.target * 0.5 || line.syllables > line.target * 1.5);
     return h('li', {
@@ -302,8 +310,45 @@ function renderScript(v) {
     },
     h('span', { class: 'n', text: String(line.n) }),
     h('div', { class: 'en' }, h('span', { class: 't', text: fmt(line.t) }), line.en),
-    h('div', { class: 'ko' }, line.ko, h('span', { class: `syl${far ? ' far' : ''}`, text: `${line.syllables}/${line.target ?? '?'}` })));
+    h('div', { class: 'ko' }, line.ko, h('span', { class: `syl${far ? ' far' : ''}`, text: `${line.syllables}/${line.target ?? '?'}` }),
+      voiceBtn(line, { making, waiting, stopped, canMake })));
   }));
+}
+
+// 줄 미리듣기: 고친 줄은 서버가 그 줄만 MOSS-TTS 로 합성해 둔다(▶). 없으면 ♪ 로 만들어 달라고 한다(모델을 올리느라 1분쯤).
+function voiceBtn(line, st) {
+  const stop = (fn) => (e) => { e.stopPropagation(); fn(); };
+  if (line.audio) return h('button', { class: 'say', title: '이 줄 목소리 듣기', text: '▶', onclick: stop(() => playLine(line.audio)) });
+  if (st.making.has(line.n)) return h('span', { class: 'say busy', text: '목소리 만드는 중…' });
+  if (st.waiting.has(line.n)) return h('span', { class: 'say busy', title: '그래픽카드가 비면 만들어요', text: '목소리 기다리는 중' });
+  if (line.audio_failed) {
+    return h('span', { class: 'say fail', title: '이 대사로는 목소리가 나오지 않았어요. 대사를 조금 바꿔 달라고 말해 주세요.', text: '목소리 실패' });
+  }
+  if (!st.canMake) return null;
+  const again = st.stopped.has(line.n);
+  return h('button', { class: `say${again ? ' fail' : ''}`, title: again ? '목소리를 만들다 멈췄어요. 다시 만들기' : '이 줄 목소리 만들어 듣기(1분쯤)',
+    text: again ? '♪ 다시' : '♪', onclick: stop(() => previewLine(line.n)) });
+}
+
+// 노트북(Tailscale)에서는 서버가 http 라 확장 페이지의 <audio> 가 막힐 수 있어서, 받아서 Blob 으로 재생한다
+async function playLine(url) {
+  if (P.audio) { P.audio.pause(); URL.revokeObjectURL(P.audio.src); }
+  try {
+    const r = await fetch(url, { cache: 'no-store' });
+    if (!r.ok) throw new Error(String(r.status));
+    P.audio = new Audio(URL.createObjectURL(await r.blob()));
+    await P.audio.play();
+  } catch (e) {
+    P.err = '소리를 재생하지 못했어요.'; P.chatKey = ''; load();
+  }
+}
+
+async function previewLine(n) {
+  if (!P.job) return;
+  const r = await api('POST', `/api/jobs/${P.job.id}/preview`, { ids: [n] });
+  if (!r.ok) { P.err = errText(r); P.chatKey = ''; }
+  P.scriptKey = '';
+  load();
 }
 
 function msgNode(m) {
