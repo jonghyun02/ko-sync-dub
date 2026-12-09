@@ -7,7 +7,7 @@
   목소리·점검·섞기·입모양  대본만 다음 단계로 넘기고 건너뛴다(얼굴 전처리도 띄우지 않음).
   마무리                  시험 화면 영상을 결과 자리에 둔다(ffmpeg 가 있으면 구간 길이, 없으면 placeholder.mp4).
 
-서버는 start_dev_server.cmd 가 DUBAPP_WORKER 로 이 파일을 가리키게 해서 켠다. 사용법은 README.md.
+서버는 DUBAPP_WORKER 로 이 파일을 가리키게 해서 켠다(Dockerfile 의 dev 대상이 그렇게 함). 사용법은 README.md.
 """
 
 from __future__ import annotations

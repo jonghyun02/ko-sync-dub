@@ -3,7 +3,7 @@
 // 2) 대본: 받기·분리·받아쓰기·번역까지 하고 멈추면, 대본을 보며 대화로 다듬는다.
 // 3) 만들기: '이대로 만들어'(또는 버튼)로 목소리·입모양을 만들고, 결과를 본 뒤에도 계속 고칠 수 있다.
 // 서버는 이 PC(127.0.0.1) 또는 Tailscale 로 이어진 데스크톱(settings.js). 끝나면 결과 재생 화면을 새 탭으로 연다.
-const START_HINT = 'D:\\project\\ko-sync-dub\\dubapp\\start_server.cmd';
+const START_HINT = 'docker compose up -d';
 const $ = (id) => document.getElementById(id);
 // 작업 id(<영상 id>_<시작>-<끝>)에서 영상 id. 인스타 영상 id('ig.<코드>')는 길이가 다르고 '_' 도 들어간다
 const vidOf = (jobId) => String(jobId).replace(/_\d+-(?:\d+|end)$/, '');
@@ -65,8 +65,8 @@ async function api(method, path, body) {
 }
 const errText = (r) => {
   if (r.status !== 0) return r.data?.error || `서버 오류 (${r.status})`;
-  if (ksdIsLocal(P.server)) return `더빙 서버가 꺼져 있어요. ${START_HINT} 를 켜 주세요.`;
-  return `데스크톱 더빙 서버(${P.server})에 닿지 않아요. 데스크톱에서 start_server.cmd 가 켜져 있는지, `
+  if (ksdIsLocal(P.server)) return `더빙 서버가 꺼져 있어요. 저장소 폴더에서 ${START_HINT} 로 켜 주세요.`;
+  return `데스크톱 더빙 서버(${P.server})에 닿지 않아요. 데스크톱에서 더빙 서버가 켜져 있는지, `
     + '두 기기 모두 Tailscale 이 연결돼 있는지 확인해 주세요. 주소는 오른쪽 위 ⚙ 에서 바꿀 수 있어요.';
 };
 

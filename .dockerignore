@@ -14,7 +14,6 @@
 .pytest_cache
 dubapp/jobs
 dubapp/devkit/jobs
-dubapp/lipsync/wheels
 dubpipe/models
 dubpipe/dubbing_interactive_workspace
 third_party
@@ -26,5 +25,6 @@ musetalk-colab
 dub-extension
 front
 test
+windows-local
 *.mp4
 !dubapp/devkit/placeholder.mp4

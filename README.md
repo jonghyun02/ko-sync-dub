@@ -5,4 +5,3 @@
 ## 실행 방법
 
 - 도커(팀원 배포용, 이미지 받고 `docker compose up -d`): [docker/README.md](docker/README.md)
-- 윈도에서 직접 설치해 실행: [dubapp/README.md](dubapp/README.md)

@@ -4,17 +4,22 @@
 
 ## 필요한 것
 
-- Windows, Python 3.11 권장(`py -3.11`, 없으면 `py -3`·`python` 으로 시도)
-- Claude Code 설치·로그인 (`claude` 명령). 에이전트와 번역이 `claude -p` 를 부릅니다.
+- Docker(GPU 없어도 됨)
+- 저장소 루트 `.env` 의 Claude Code 로그인 토큰(`CLAUDE_CODE_OAUTH_TOKEN`, [docker/README.md](../../docker/README.md) 의 "처음 한 번" 2번). 에이전트와 번역이 컨테이너 안에서 `claude -p` 를 부릅니다.
 - 크롬
 
-torch, CUDA, 모델, `dubpipe` 가상환경은 필요 없습니다. 처음 켤 때 `devkit\.venv` 를 만들고 numpy 만 설치합니다(대본 재순위가 씀). 이 PC 에 `dubpipe\.venv` 가 이미 있으면 그것을 씁니다. 켤 때마다 numpy 가 있는지 보고 없으면 다시 설치합니다.
+torch, CUDA, 모델은 필요 없습니다. Dockerfile 의 `dev` 대상(numpy 와 에이전트 패키지만 든 가벼운 이미지)으로 켜고, compose 의 `dev` 서비스가 `DUBAPP_WORKER` 로 이 폴더의 `dev_worker.py` 를 가리킵니다.
 
 ## 켜기
 
-1. `dubapp\devkit\start_dev_server.cmd` 를 실행합니다. 창에 `더빙 서버 준비: http://127.0.0.1:8765` 가 나오면 됩니다. `[경고] PATH 에서 찾지 못한 도구: ffmpeg, ffprobe, yt-dlp` 는 개발 모드에선 정상입니다(쓰지 않음).
+1. 저장소 폴더에서 켭니다. 로그에 `더빙 서버 준비: http://127.0.0.1:8765` 가 나오면 됩니다. `[경고] PATH 에서 찾지 못한 도구: …` 는 개발 모드에선 정상입니다(쓰지 않음).
+
+   ```bash
+   docker compose stop dub                       # 진짜 서버가 켜져 있으면 같은 8765 라 먼저 끕니다
+   docker compose --profile dev up --build dev
+   ```
+
 2. 크롬 `chrome://extensions` → 개발자 모드 → 압축해제된 확장 프로그램 로드 → `dubapp\extension` 폴더.
-   - 데스크톱 서버용 확장(`/extension.zip` 으로 받은 것)이 이미 있으면 개발하는 동안 꺼 둡니다(버튼이 두 개 생김).
    - 대화창 오른쪽 위 ⚙ 의 서버 주소가 `http://127.0.0.1:8765` 인지 확인합니다.
 3. 유튜브 https://www.youtube.com/watch?v=fcfQkxwz4Oo 에서 더빙 버튼 → 대화창에 예를 들어 `14초부터 44초까지, 차분한 다큐 말투로`.
 4. 받기·분리·받아쓰기는 몇 초 만에 지나가고, 번역(진짜)이 끝나면 대본에서 멈춥니다. 대화로 고치고 `이대로 만들어` 하면 시험 화면 영상이 결과로 열립니다.
@@ -32,24 +37,23 @@ torch, CUDA, 모델, `dubpipe` 가상환경은 필요 없습니다. 처음 켤 �
 
 ## 고치고 다시 보기
 
-- 파이썬(`*_agent.py`, `server.py`, `claude_translate.py`)을 고치면 서버 창을 닫고 다시 켭니다.
+- 파이썬(`*_agent.py`, `server.py`, `claude_translate.py`)을 고치면 `docker compose --profile dev up --build dev` 로 다시 만들어 켭니다(코드는 이미지의 마지막 층이라 그 층만 다시 만듦).
 - 확장(`extension\sidepanel.*` 등)을 고치면 `chrome://extensions` 에서 새로고침하고, 열려 있는 유튜브 탭도 새로고침합니다.
-- 작업 기록은 `devkit\jobs\` 에 쌓입니다(git 에 안 올라감). 처음부터 다시 하려면 그 폴더를 지웁니다.
-- 서버 로그는 서버 창, 작업별 실행 로그는 `devkit\jobs\<작업>\log.txt`.
+- 작업 기록은 볼륨 `jobs-dev`(컨테이너 안 `/data/jobs`)에 쌓여 진짜 작업(`jobs`)과 섞이지 않습니다. 처음부터 다시 하려면 `docker compose --profile dev down` 뒤 `docker volume rm ko-sync-dub_jobs-dev`.
+- 서버 로그는 `docker compose logs -f dev`, 작업별 실행 로그는 `docker compose exec dev cat /data/jobs/<작업>/log.txt`.
 
 ## 환경변수
+
+저장소 루트 `.env` 에 적습니다.
 
 | 이름 | 기본 | 뜻 |
 |---|---|---|
 | `DUBAPP_DEV_TRANSLATE` | `real` | `sample` 이면 견본 번역 복사 |
 | `DUBAPP_DEV_STAGE_S` | `0.6` | 가짜 단계마다 쉬는 초 |
-| `DUBAPP_DEV_JOBS_DIR` | `devkit\jobs` | 개발 모드 작업 폴더. `DUBAPP_JOBS_DIR` 는 무시합니다(진짜 작업과 섞이지 않게) |
-| `DUBAPP_PORT` | `8765` | 포트. 같은 PC 에서 진짜 서버가 켜져 있으면 바꿈(확장 ⚙ 주소도 같이) |
-| `DUBAPP_REMOTE` | `0` | 개발 모드는 이 PC 에서만 받음 |
+| `DUB_PORT` | `8765` | 호스트 쪽 포트. `dub` 서비스와 같은 값을 써서 둘 중 하나만 켭니다. 바꾸면 확장 ⚙ 주소도 같이 |
 
 ## 파일
 
-- `start_dev_server.cmd`: 개발 모드 서버 켜기
 - `dev_worker.py`: 진짜 `worker.py` 를 그대로 돌리고 GPU 단계 함수만 바꿔 끼운 실행기
 - `sample/`: 견본 받아쓰기·번역·영상 정보
 - `placeholder.mp4`: ffmpeg 가 없을 때 쓰는 결과 자리 영상
