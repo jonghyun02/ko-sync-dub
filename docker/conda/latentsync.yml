@@ -1,0 +1,12 @@
+# 'latentsync' conda 환경: 입모양 합성(LatentSync 1.5). dub 과 torch·CUDA 판이 달라 환경을 나눈다.
+# 판은 latentsync-requirements.txt 에 전부 고정했다(개발 PC 의 LatentSync 가상환경과 같은 판).
+# insightface 0.7.3 은 휠이 없어 설치할 때 C++ 컴파일러가 필요하다(이미지에는 build-essential 이 있음).
+#   conda env create -f docker/conda/latentsync.yml
+name: latentsync
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - -r latentsync-requirements.txt

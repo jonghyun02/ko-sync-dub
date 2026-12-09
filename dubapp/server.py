@@ -5,6 +5,9 @@
 이 PC 에 Tailscale 이 없으면 127.0.0.1 에서만 듣는다. 있으면 모든 주소에서 듣되, 이 PC 자신과
 같은 Tailscale 계정의 기기(노트북 등)가 보낸 요청만 받는다(remote.py). 노트북의 확장은 이 PC 의 Tailscale 이름으로 부른다.
 DUBAPP_REMOTE=0 이면 Tailscale 이 있어도 127.0.0.1 에서만 듣는다.
+도커 컨테이너(DUBAPP_CONTAINER=1)에서는 컨테이너의 0.0.0.0 에서 듣고, 바깥으로는 compose.yaml 이 호스트의
+127.0.0.1 포트로만 연다. 요청은 도커 게이트웨이 주소로 보이므로 보낸 기기는 '도커 망 안에서 왔는지'만 보고
+(compose 가 준 DUBAPP_LOOPBACK_PUBLISHED=1 이 없으면 컨테이너 안에서 온 것만), Host 검사는 그대로 한다(remote.docker_client_ok).
 
 GPU 가 하나라 작업은 한 번에 하나씩 차례로 돌린다. 작업 하나 = worker.py 하위 프로세스 하나.
 
@@ -54,10 +57,11 @@ APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 
 from config import (  # noqa: E402
-    HOST, JOBS_DIR, PORT, STAGE_KEYS, WORKER_SCRIPT, progress_name, result_name)
+    BIND, CONTAINER, EXTRA_HOSTS, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, WORKER_SCRIPT, latentsync_missing,
+    progress_name, result_name)
 from jsonio import read_json, write_json_atomic  # noqa: E402
-from winproc import live_owner  # noqa: E402
-from remote import Tailnet, in_tailnet_or_local  # noqa: E402
+from winproc import kill_tree, live_owner, new_group_kwargs  # noqa: E402
+from remote import DockerGate, Tailnet, in_tailnet_or_local  # noqa: E402
 import chat_agent  # noqa: E402
 import face_prep  # noqa: E402
 import intake_agent  # noqa: E402
@@ -74,7 +78,8 @@ IG_KINDS = ("reel", "reels", "p", "tv")
 IG_ACCOUNT_KINDS = ("reel", "p", "tv")
 IG_RESERVED = {"stories", "explore", "accounts", "direct", "about", "legal", "developer", "web", "api"}
 RESULT_FILES = {"result.mp4", "result_ls.mp4"}
-LOCAL_HOSTS = {f"127.0.0.1:{PORT}", f"localhost:{PORT}", f"[::1]:{PORT}"}
+# 이 PC 를 가리키는 Host 머리글. 컨테이너면 호스트 쪽 포트(PUBLIC_PORT)와 같은 compose 안 서비스 이름(EXTRA_HOSTS)도
+LOCAL_HOSTS = {f"{h}:{p}" for h in ("127.0.0.1", "localhost", "[::1]") for p in {PORT, PUBLIC_PORT}} | EXTRA_HOSTS
 EXIT_LOCKED = 3  # worker: 같은 작업 폴더를 다른 worker 가 잡고 있음
 # 결과 영상 주소에 붙이는 비밀 값. status JSON 은 다른 사이트가 읽을 수 없으므로,
 # 다른 사이트가 <video> 로 "이 영상을 더빙했는지" 떠보지 못한다. 서버를 켤 때마다 바뀐다.
@@ -82,6 +87,7 @@ MEDIA_TOKEN = secrets.token_urlsafe(16)
 MAX_STYLE_CHARS = 300
 EXTENSION_DIR = APP_DIR / "extension"
 TAILNET = Tailnet(PORT)
+DOCKER_GATE = DockerGate(LOOPBACK_PUBLISHED)
 PROXY_HEADERS = ("Tailscale-User-Login", "Tailscale-Funnel-Request", "X-Forwarded-For", "Forwarded")
 
 
@@ -93,7 +99,7 @@ REQ = threading.local()
 
 
 def request_base() -> str:
-    return getattr(REQ, "base", None) or f"http://{HOST}:{PORT}"
+    return getattr(REQ, "base", None) or f"http://{HOST}:{PUBLIC_PORT}"
 
 
 def youtube_id(url: str) -> str | None:
@@ -160,10 +166,6 @@ def orphan_owner(job_dir: Path, lipsync: bool | None = None) -> dict | None:
     if d is None or (lipsync is not None and bool(d.get("lipsync")) != lipsync):
         return None
     return d
-
-
-def kill_tree(pid: int) -> None:
-    subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
 
 
 def remove_result(path: Path) -> bool:
@@ -544,7 +546,9 @@ class JobRunner:
         with open(log_path, "a", encoding="utf-8") as log:
             log.write(f"\n\n######## {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(cmd)}\n")
             log.flush()
-            proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(APP_DIR), env=env)
+            # 리눅스(컨테이너)는 worker 를 따로 프로세스 그룹으로 띄워 취소 때 립싱크 하위 프로세스까지 같이 끈다
+            proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(APP_DIR), env=env,
+                                    **new_group_kwargs())
             with self.lock:
                 self.proc = proc
                 if self.canceled:
@@ -872,7 +876,9 @@ class Handler(BaseHTTPRequestHandler):
 
     def _allowed(self) -> bool:
         """보낸 기기(이 PC·같은 Tailscale 계정의 기기)와 Host 를 본다. 통과하면 이 요청의 서버 주소를 기억한다."""
-        ok, why = TAILNET.client_ok(self.client_address[0])
+        # 컨테이너: 호스트에서 온 요청이 도커 게이트웨이 주소로 들어온다(remote.docker_client_ok)
+        gate = DOCKER_GATE if CONTAINER else TAILNET
+        ok, why = gate.client_ok(self.client_address[0])
         if ok and any(self.headers.get(k) for k in PROXY_HEADERS):
             # 이 PC 안의 프록시(tailscale serve·funnel 등)를 거친 요청은 127.0.0.1 로 보여 계정 검사를 건너뛰게 되므로 받지 않는다
             ok, why = False, "프록시를 거친 요청은 받지 않습니다(tailscale serve/funnel 대신 Tailscale 주소로 직접 부르세요)."
@@ -884,7 +890,8 @@ class Handler(BaseHTTPRequestHandler):
         if not TAILNET.host_ok(host, LOCAL_HOSTS):
             self._send_json(403, {"error": "허용하지 않는 Host"})
             return False
-        REQ.base = f"http://{host.lower()}"
+        # 같은 compose 안 mcp 가 서비스 이름(dub:8765)으로 부르면, 돌려줄 결과 주소는 사람이 여는 호스트 주소로
+        REQ.base = f"http://{HOST}:{PUBLIC_PORT}" if host.lower() in EXTRA_HOSTS else f"http://{host.lower()}"
         return True
 
     def _from_extension_or_local(self, header: str) -> bool:
@@ -1078,11 +1085,18 @@ def main() -> None:
             pass
     missing = check_tools()
     if missing:
-        print(f"[경고] PATH 에서 찾지 못한 도구: {', '.join(missing)}")
+        print(f"[경고] PATH 에서 찾지 못한 도구: {', '.join(missing)}"
+              + ("" if CONTAINER else " (dubapp\\setup.cmd 가 ffmpeg·yt-dlp 를 설치합니다. claude 는 README '처음 한 번')"))
+    ls_missing = latentsync_missing()
+    if ls_missing:
+        print("[경고] 입모양(LatentSync) 준비가 안 됐습니다. 입모양 없는 더빙은 됩니다."
+              + ("" if CONTAINER else " 입모양까지 하려면 dubapp\\setup.cmd 를 실행하세요."))
+        for m in ls_missing:
+            print(f"    없음: {m}")
     RUNNER = JobRunner()
     # Tailscale 이 깔려 있으면 모든 주소에서 듣는다(누가 보냈는지는 요청마다 Handler._allowed 가 본다).
     # 아직 로그인 전이어도 이렇게 열어 두면 로그인한 뒤 서버를 다시 켜지 않아도 된다.
-    remote = bool(TAILNET.exe) and os.environ.get("DUBAPP_REMOTE", "1") != "0"
+    remote = bool(TAILNET.exe) and os.environ.get("DUBAPP_REMOTE", "1") != "0" and not CONTAINER
     if remote:
         TAILNET.refresh(min_gap=0)
         TAILNET.on_change = remote_notice
@@ -1095,11 +1109,15 @@ def main() -> None:
             print(f"[경고] IPv6 로 듣지 못해 IPv4 로만 듣습니다: {e}")
             httpd = RemoteServer(("0.0.0.0", PORT), Handler)
     else:
-        httpd = ThreadingHTTPServer((HOST, PORT), Handler)
+        httpd = ThreadingHTTPServer((BIND, PORT), Handler)
     httpd.daemon_threads = True
-    print(f"더빙 서버 준비: http://{HOST}:{PORT}  (작업 폴더 {JOBS_DIR})")
+    print(f"더빙 서버 준비: http://{HOST}:{PUBLIC_PORT}  (작업 폴더 {JOBS_DIR})")
     if remote:
         remote_notice()
+    elif CONTAINER and LOOPBACK_PUBLISHED:
+        print(f"[도커] 컨테이너 안 {BIND}:{PORT} 에서 듣고, 이 컨테이너를 띄운 PC 의 http://127.0.0.1:{PUBLIC_PORT} 로만 열려 있습니다.")
+    elif CONTAINER:
+        print("[도커] compose.yaml 없이 켜져서 컨테이너 안에서 온 요청만 받습니다. 크롬 확장으로 쓰려면 docker compose up 으로 켜 주세요.")
     else:
         print("[Tailscale] 이 PC 에서만 씁니다(" + ("DUBAPP_REMOTE=0" if TAILNET.exe else "Tailscale 이 깔려 있지 않음") + ").")
     print("유튜브 영상·쇼츠, 인스타그램 릴스 오른쪽 아래 '한국어 더빙' 버튼을 누르면 여기서 작업이 돌아갑니다. 끄려면 이 창을 닫으세요.")

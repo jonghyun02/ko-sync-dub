@@ -1,19 +1,92 @@
-# docker compose run --rm dub videos/talk.mp4
-# 이 폴더 전체를 /app 에 붙인다: 영상은 videos/, 결과는 work/, 분리 모델은 models/ 에 남는다.
+# 한국어 더빙 서버를 도커로 띄우기. 순서와 설명은 README.md 의 "도커로 실행" 절.
+#   docker compose pull && docker compose up -d     만들어 둔 이미지를 받아서 켜기
+#   docker compose up -d --build                    이 PC 에서 이미지를 만들어 켜기
+#   docker compose logs -f dub                      서버 로그(첫 실행은 가중치 받는 데 몇 분)
+#   docker compose exec dub bash                    컨테이너 안 셸(conda 환경 dub 이 켜져 있음)
+#   docker compose --profile mcp up -d              MCP 서버(HTTP)도 같이
+#   docker compose --profile dev up dev             GPU 없이 채팅 에이전트 개발(dub 과 같이 켜지 않음)
+#   docker compose down                             끄기(볼륨의 결과·모델은 남음, down -v 는 전부 지움)
+# 값은 .env 에서 바꾼다(.env.example 참고). 로그인 토큰은 .env 에만 두고 이미지에 넣지 않는다.
+name: ko-sync-dub
+
 services:
   dub:
-    build: .
-    image: dubpipe
-    gpus: all
-    volumes:
-      - .:/app
-      - cache:/root/.cache               # whisperX·정렬 모델(Hugging Face, torch hub)
-      - insightface:/root/.insightface   # InsightFace buffalo_l
+    image: ${DUB_IMAGE:-ghcr.io/jonghyun02/ko-sync-dub:latest}
+    build:
+      context: .
+      target: full
+    hostname: ko-sync-dub
+    env_file:
+      - path: .env
+        required: false
     environment:
-      # claude CLI 인증. 호스트에서 `claude setup-token` 으로 받은 값을 .env 에 적는다(둘 중 하나).
-      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
-      ANTHROPIC_API_KEY: ${ANTHROPIC_API_KEY:-}
+      DUBAPP_PORT: "8765"                     # 컨테이너 안 포트는 고정(.env 로 바꾸면 포트 연결·healthcheck 가 어긋남)
+      DUBAPP_PUBLIC_PORT: ${DUB_PORT:-8765}   # 결과 주소·Host 검사에 쓰는 호스트 쪽 포트
+      DUBAPP_EXTRA_HOSTS: dub:8765            # 같은 compose 안 mcp 서비스가 부르는 이름
+      DUBAPP_LOOPBACK_PUBLISHED: "1"          # 아래 ports 가 호스트 127.0.0.1 에만 열었다는 표시(지우면 컨테이너 밖 요청을 안 받음)
+    ports:
+      # 호스트의 127.0.0.1 에만 연다(같은 공유기의 다른 기기는 못 들어옴). 크롬 확장은 http://127.0.0.1:8765 로 부른다.
+      # 주의: 앞의 127.0.0.1: 을 지우면 이 서버는 로그인 없이 같은 망 모두에게 열린다(작업 넣기·결과 보기). 지우지 말 것.
+      - "127.0.0.1:${DUB_PORT:-8765}:8765"
+    volumes:
+      - jobs:/data/jobs                        # 작업 폴더(결과 영상·대본·대화·기억)
+      - cache:/root/.cache                     # Hugging Face·torch 모델 캐시(VoxCPM2, Whisper, Demucs, VAE)
+      - latentsync:/opt/LatentSync/checkpoints # LatentSync 1.5 가중치·얼굴 검출 모델
+    shm_size: 2gb
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
+    healthcheck:
+      # 시작 = 준비가 아니다. 서버가 실제로 응답해야 healthy(mcp 는 그 뒤에 뜬다)
+      test: ["CMD", "python", "-c", "import urllib.request as u; u.urlopen('http://127.0.0.1:8765/api/health', timeout=5)"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+      start_period: 30m   # 첫 실행은 가중치(약 5.5GB)를 받은 뒤에 서버가 뜬다
+    restart: unless-stopped
+
+  mcp:
+    image: ${DUB_IMAGE:-ghcr.io/jonghyun02/ko-sync-dub:latest}
+    profiles: [mcp]
+    command: ["python", "-X", "utf8", "/app/dubapp/mcp_server.py", "--http", "--host", "0.0.0.0", "--port", "8766"]
+    environment:
+      DUBAPP_URL: http://dub:8765   # 컨테이너끼리는 서비스 이름으로 부른다(localhost 는 자기 자신)
+      DUB_FETCH_MODELS: none
+    ports:
+      - "127.0.0.1:${DUB_MCP_PORT:-8766}:8766"   # 이것도 127.0.0.1: 을 지우지 말 것
+    volumes:
+      - cache:/root/.cache   # 자막 검색 모델(e5)을 dub 과 같이 쓴다
+    depends_on:
+      dub:
+        condition: service_healthy
+    restart: unless-stopped
+
+  dev:
+    image: ${DUB_DEV_IMAGE:-ghcr.io/jonghyun02/ko-sync-dub:dev}
+    build:
+      context: .
+      target: dev
+    profiles: [dev]
+    hostname: ko-sync-dub-dev
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      DUBAPP_PORT: "8765"
+      DUBAPP_PUBLIC_PORT: ${DUB_PORT:-8765}
+      DUBAPP_LOOPBACK_PUBLISHED: "1"
+      DUB_FETCH_MODELS: none   # .env 의 값과 상관없이 개발 모드는 모델을 받지 않음
+    ports:
+      - "127.0.0.1:${DUB_PORT:-8765}:8765"
+    volumes:
+      - jobs-dev:/data/jobs   # 진짜 작업과 섞이지 않게 따로
 
 volumes:
+  jobs:
   cache:
-  insightface:
+  latentsync:
+  jobs-dev:

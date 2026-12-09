@@ -20,7 +20,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from config import IG_COOKIES, JOBS_DIR, YTDLP
+from config import IG_COOKIES, JOBS_DIR, YTDLP_CMD
 from jsonio import read_json, write_json_atomic
 
 SRC_DIR = JOBS_DIR / "_src"
@@ -47,7 +47,7 @@ def _url(vid: str) -> str:
 
 
 def _ytdlp_base() -> list[str]:
-    cmd = [YTDLP, "--no-playlist", "--no-warnings"]
+    cmd = [*YTDLP_CMD, "--no-playlist", "--no-warnings"]
     if shutil.which("node"):
         cmd += ["--js-runtimes", "node"]
     if IG_COOKIES and Path(IG_COOKIES).is_file():

@@ -4,3 +4,5 @@ __pycache__/
 llm.json
 # 채팅 개발 모드 결과 자리 영상(저장소 루트의 *.mp4 무시를 이 파일만 풂)
 !devkit/placeholder.mp4
+# PC 마다 다른 설정(local.cmd.example 참고)
+local.cmd

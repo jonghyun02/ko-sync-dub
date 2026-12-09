@@ -12,3 +12,5 @@ musetalk-colab/MuseTalk/
 dubpipe/.env
 dubpipe/dubbing_interactive_workspace/*
 dubpipe/models/*
+# dubapp/setup.cmd 가 받는 외부 프로그램(LatentSync, ffmpeg)
+/third_party/
