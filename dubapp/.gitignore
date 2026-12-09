@@ -1,6 +1,0 @@
-jobs/
-__pycache__/
-# Colab LLM 접속 정보(API 키가 들어감). 본보기는 llm.json.example
-llm.json
-# 채팅 개발 모드 결과 자리 영상(저장소 루트의 *.mp4 무시를 이 파일만 풂)
-!devkit/placeholder.mp4
