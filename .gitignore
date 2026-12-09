@@ -13,6 +13,6 @@ dubpipe/.env
 dubpipe/dubbing_interactive_workspace/*
 dubpipe/models/*
 # 윈도 PC 에서 도커 없이 직접 돌리는 설치·실행 파일(제출본에 넣지 않음, 저장소 루트의 windows-local)
-/windows-local/
+#/windows-local/
 # 그 설치(windows-local\1_install_dubapp.cmd)가 받는 외부 프로그램(LatentSync, ffmpeg)
 /third_party/
