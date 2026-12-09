@@ -1,2 +1,6 @@
 # 배치 파일은 라벨·goto 가 안정적이도록 늘 CRLF 로 받는다
 *.cmd text eol=crlf
+local.cmd.example text eol=crlf
+# setup.ps1 은 윈도 PowerShell 5.1 이 한글을 읽도록 UTF-8 BOM 과 CRLF 로 둔다
+*.ps1 text eol=crlf
+*.whl binary

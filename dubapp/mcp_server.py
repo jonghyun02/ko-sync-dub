@@ -6,14 +6,20 @@
 Claude Code 에 붙이기:
     claude mcp add dubapp -- D:\\project\\ko-sync-dub\\dubpipe\\.venv\\Scripts\\python.exe D:\\project\\ko-sync-dub\\dubapp\\mcp_server.py
 
-도구는 로컬 서버(127.0.0.1:PORT)의 HTTP API 를 부르는 얇은 겉이라, 대본 확인 관문·잠금·차례 같은 규칙은
+HTTP 로 띄우기(도커 compose 의 mcp 서비스, 더빙 서버와 다른 컨테이너):
+    python mcp_server.py --http [--host 0.0.0.0] [--port 8766]      (더빙 서버 주소는 DUBAPP_URL, 예: http://dub:8765)
+    claude mcp add --transport http dubapp http://127.0.0.1:8766/mcp
+
+도구는 더빙 서버(기본 127.0.0.1:PORT)의 HTTP API 를 부르는 얇은 겉이라, 대본 확인 관문·잠금·차례 같은 규칙은
 확장에서 쓸 때와 똑같이 서버가 지킨다. 자막 검색·음절 세기는 서버 없이 바로 한다.
 """
 
 from __future__ import annotations
 
+import argparse
 import contextlib
 import json
+import os
 import sys
 import time
 import urllib.error
@@ -26,7 +32,8 @@ from mcp.server.mcpserver import MCPServer  # noqa: E402
 
 from config import PORT  # noqa: E402
 
-BASE = f"http://127.0.0.1:{PORT}"
+# 더빙 서버 주소. 같은 PC 면 127.0.0.1, compose 안 다른 컨테이너에서는 서비스 이름(http://dub:8765)
+BASE = os.environ.get("DUBAPP_URL", f"http://127.0.0.1:{PORT}").rstrip("/")
 
 mcp = MCPServer(
     "dubapp",
@@ -49,7 +56,7 @@ def _http(method: str, path: str, body: dict | None = None, timeout: float = 30)
         except Exception:  # noqa: BLE001
             return {"error": str(e), "http": e.code}
     except urllib.error.URLError as e:
-        return {"error": f"dubapp 서버({BASE})에 닿지 않습니다. start_server.cmd 를 켜 주세요. ({e.reason})"}
+        return {"error": f"dubapp 서버({BASE})에 닿지 않습니다. start_server.cmd(도커면 docker compose up)로 켜 주세요. ({e.reason})"}
 
 
 def _brief(st: dict) -> dict:
@@ -137,5 +144,28 @@ def script_chat(job_id: str, message: str, lipsync: bool = True, wait_s: int = 2
     return {"error": f"{wait_s}초 안에 답이 오지 않았습니다. get_script 로 나중에 확인하세요."}
 
 
+def main() -> None:
+    ap = argparse.ArgumentParser(description="dubapp MCP 서버(기본 stdio)")
+    ap.add_argument("--http", action="store_true", help="streamable HTTP 로 띄움(경로 /mcp)")
+    ap.add_argument("--host", default=os.environ.get("DUBAPP_MCP_HOST", "127.0.0.1"))
+    ap.add_argument("--port", type=int, default=int(os.environ.get("DUBAPP_MCP_PORT", "8766")))
+    args = ap.parse_args()
+    if not args.http:
+        mcp.run(transport="stdio")
+        return
+    from mcp.server.transport_security import TransportSecuritySettings
+
+    # 0.0.0.0 에서 들으면 SDK 가 Host 검사를 끄므로 직접 켠다(다른 사이트가 DNS 리바인딩으로 부르지 못하게).
+    # 바깥에는 compose 가 호스트의 127.0.0.1 로만 연다.
+    local = ("127.0.0.1", "localhost", "[::1]")
+    security = TransportSecuritySettings(
+        enable_dns_rebinding_protection=True,
+        allowed_hosts=[f"{h}:*" for h in local],
+        allowed_origins=[f"http://{h}:*" for h in local],
+    )
+    print(f"[mcp] http://{args.host}:{args.port}/mcp  (더빙 서버 {BASE})", file=sys.stderr, flush=True)
+    mcp.run(transport="streamable-http", host=args.host, port=args.port, transport_security=security)
+
+
 if __name__ == "__main__":
-    mcp.run(transport="stdio")
+    main()

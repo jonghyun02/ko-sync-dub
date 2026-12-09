@@ -20,7 +20,7 @@ from typing import Callable
 
 from config import LATENTSYNC_CONFIG, LATENTSYNC_PREP, LATENTSYNC_PY
 from jsonio import read_json, write_json_atomic
-from winproc import process_start_time
+from winproc import kill_tree, new_group_kwargs, process_start_time
 
 INFO_FILE = "face_prep.json"
 CACHE_SUB = Path("s6_lipsync") / "face_cache"
@@ -94,14 +94,18 @@ def launch(work: Path, st: dict, env: dict | None = None) -> dict:
     env = dict(env or os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     env.pop("VIRTUAL_ENV", None)
     log = open(cdir / "prep.log", "ab")
-    flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
     try:
-        try:
+        if os.name != "nt":  # 리눅스(컨테이너): 따로 세션을 만들어 실행기가 끝나거나 꺼져도 살게 하고, kill 은 그룹째
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    env=env, creationflags=flags | CREATE_BREAKAWAY_FROM_JOB, close_fds=True)
-        except OSError:  # 부모가 작업 개체 밖으로 나가는 것을 막아 두었으면 그냥 띄운다
-            proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
-                                    env=env, creationflags=flags, close_fds=True)
+                                    env=env, close_fds=True, **new_group_kwargs())
+        else:
+            flags = DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_NO_WINDOW
+            try:
+                proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                        env=env, creationflags=flags | CREATE_BREAKAWAY_FROM_JOB, close_fds=True)
+            except OSError:  # 부모가 작업 개체 밖으로 나가는 것을 막아 두었으면 그냥 띄운다
+                proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL,
+                                        env=env, creationflags=flags, close_fds=True)
     finally:
         log.close()
     info = {"pid": proc.pid, "start": process_start_time(proc.pid), "since": time.time(), "video": video,
@@ -132,5 +136,5 @@ def kill(work: Path) -> bool:
     info = read_json(work / INFO_FILE)
     if not _live(info):
         return False
-    subprocess.run(["taskkill", "/T", "/F", "/PID", str(info["pid"])], capture_output=True)
+    kill_tree(int(info["pid"]))
     return True

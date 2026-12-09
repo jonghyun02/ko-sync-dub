@@ -34,7 +34,7 @@ LLM 이 판단하는 곳(분기, 바깥 증거, 여러 번 주고받기, 글 해
 
 - **LLM**: 기본은 `claude -p`(구독 로그인, API 키 없음). 도구 고리에서는 Claude 답을 JSON 스키마로 받아 도구 호출로 바꾼다(`llm.ClaudeCLIChat`). `dubapp\llm.json` 을 두면 OpenAI 호환 서버(예: Colab 의 Gemma 4 vLLM, `colab\gemma4_server.ipynb`)를 먼저 쓰고 안 되면 claude 로 넘어간다. 점검은 `check_llm.py`.
 - **대본 확인 관문**: 대본까지만 하는 실행은 그래프를 `script_gate` 에서 멈추고 실행기가 끝난다. "이대로 만들어"로 실행기가 다시 뜨면 `graph.sqlite` 의 체크포인트에서 관문 뒤부터 이어 간다. 번역부터 다시 하는 실행은 처음부터 돌되 끝난 단계는 `state.json` 의 `done` 으로 건너뛴다.
-- **얼굴 전처리**: 받아쓰기가 끝나면 LatentSync 가상환경의 `D:\latensync\tools\prep_faces.py` 를 실행기와 따로 띄워, 번역·대본 확인 동안 얼굴 검출·정렬 캐시(`work\s6_lipsync\face_cache\`)를 만든다(VRAM 약 0.45GB). 만들기 때 전처리가 없거나 실패했으면 목소리 합성과 나란히 다시 띄우고, 립싱크 단계가 시작할 때 끝나기를 기다린 뒤 `run_long_facecache.py --face-cache` 로 그 부분을 건너뛴다. 캐시가 원본과 맞지 않으면 그 자리에서 계산하고, 결과는 캐시가 없을 때와 바이트 단위로 같다. 취소하면 전처리도 끈다.
+- **얼굴 전처리**: 받아쓰기가 끝나면 LatentSync 가상환경으로 `dubapp\lipsync\prep_faces.py` 를 실행기와 따로 띄워, 번역·대본 확인 동안 얼굴 검출·정렬 캐시(`work\s6_lipsync\face_cache\`)를 만든다(VRAM 약 0.45GB). 만들기 때 전처리가 없거나 실패했으면 목소리 합성과 나란히 다시 띄우고, 립싱크 단계가 시작할 때 끝나기를 기다린 뒤 `run_long_facecache.py --face-cache` 로 그 부분을 건너뛴다. 캐시가 원본과 맞지 않으면 그 자리에서 계산하고, 결과는 캐시가 없을 때와 바이트 단위로 같다. 취소하면 전처리도 끈다.
 - **목소리 점검**: 합성한 줄을 Whisper(large-v3-turbo)로 다시 받아써서 글자 오류율이 0.35 를 넘으면 다시 합성하고, 1.25배 빠르게 해도 자리를 0.2초 넘게 넘치면 LLM 이 목표 음절로 줄여 다시 합성한다. 줄인 대사는 대본에도 들어가며 대화창 되돌리기로 돌릴 수 있다. 대화로 직접 고친 줄은 줄이지 않고, 영어·숫자가 든 줄은 발음을 보지 않으며, 다시 합성한 테이크가 더 나쁘면 앞 테이크를 되살린다. 점검이 실패해도 작업은 멈추지 않는다. 결과는 `state.json` 의 `tts_qa` 와 완료 알림. `DUBAPP_TTS_QA_ASR=0` 이면 길이만 본다.
 - **이름과 낱말이 같은 용어**(예: 캐릭터 이름 Knife 와 물건 knife): 용어표(`Knife → 나이프`)는 낱말이 나오기만 하면 그 한국어를 강요해서 물건도 '나이프'가 된다. 그래서 용어에 조건(`note`, 예: "캐릭터 이름일 때만. 물건 칼은 칼")을 붙일 수 있게 했다. 조건이 붙은 용어는 dubpipe 재순위·줄 검사의 글자 확인에서 빼고 번역 모델에만 준다. 대화로 고친 줄은 `work\examples.json` 에 예시로 쌓이고, 번역 묶음마다 그 줄에 가까운 예시 4개까지(그 묶음에 나오는 조건 용어가 든 예시 먼저)가 요청에 들어간다. 대화 되돌리기를 하면 그 변경으로 배운 예시·용어도 같이 빠진다. 고친 줄과 용어는 대본을 확정해 목소리를 만들 때 채널별로 `memory.sqlite` 에 남아 같은 채널의 다음 영상(다음 화) 번역에 이어진다(같은 작업이 다시 확정하면 그 작업 몫을 바꿈). 조건을 지우려면 note 를 `-` 로 준다. 실측(한 줄씩 따로 번역, 받아쓰기가 소문자로 적은 경우, 이름 5줄과 물건 2줄): 용어표 없음 5/7(이름이 '칼'), 용어표만 5/7(물건이 '나이프'), 조건과 예시 7/7(두 번 돌려 두 번 다).
 - **MCP**: `claude mcp add dubapp -- <dubpipe 파이썬> <dubapp\mcp_server.py>`. 서버(`start_server.cmd`)가 켜져 있어야 한다.
@@ -42,12 +42,20 @@ LLM 이 판단하는 곳(분기, 바깥 증거, 여러 번 주고받기, 글 해
 
 ## 처음 한 번
 
-1. **파이프라인 가상환경**: `py -3.11 dubpipe\Pipeline.py --setup-only`
-   (torch cu128·VoxCPM2·Demucs·faster-whisper 설치, 수 GB)
-2. **에이전트 패키지**: `dubpipe\.venv\Scripts\python.exe -m pip install -r dubapp\requirements-agent.txt sentence-transformers`
-3. **필요한 프로그램**: `ffmpeg`, `yt-dlp`, `claude`(Claude Code 로그인)가 PATH 에 있어야 한다.
-   립싱크는 `D:\latensync\LatentSync\.venv` 와 1.5 가중치 `checkpoints_v15\latentsync_unet.pt` 를 쓴다(경로는 `config.py` 또는 환경변수로 바꿈).
-4. **크롬 확장 올리기**(0.5.0): 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** → `dubapp\extension` 폴더 선택.
+윈도와 NVIDIA GPU(VRAM 12GB 이상 권장) PC 한 대에서 받기부터 입모양까지 모두 돈다. 노트북 등 다른 기기는 필요 없다.
+
+0. **받을 자리**: `C:\dub` 처럼 짧은 로컬 경로에 저장소를 받는다. 설치물이 15GB 가 넘어서 OneDrive 폴더(바탕 화면·문서)는 피하고, LatentSync 가상환경 안 경로가 길어서 저장소 경로는 90자 안쪽이 안전하다. 경로에 한글·공백·`( )` 는 되지만 `[ ]` 는 안 된다(GPU 라이브러리 cuDNN 9 가 DLL 을 불러오지 못해 목소리 분리에서 멈춤, setup·start_server 가 처음에 알려 주고 멈춘다).
+1. **설치**: `dubapp\setup.cmd` 를 더블클릭한다(처음 약 15GB 받음). 이미 된 것은 건너뛰므로 끊기면 다시 실행하면 된다. 모든 단계가 끝나야 `third_party\.setup_ok` 에 설치 판 번호가 적히고, `start_server.cmd` 는 이 표시가 없거나 판 번호가 옛것이면(저장소를 새로 받아 설치 단계가 바뀐 경우) setup 부터 부른다. pip·uv 내려받기 캐시도 `third_party\.pip-cache`·`.uv-cache` 에 두어 저장소가 있는 드라이브를 쓴다(설치 뒤 지워도 됨).
+   - 파이썬 3.11 64비트(없으면 winget 으로 설치), dubpipe 가상환경(torch cu128·VoxCPM2·Demucs·faster-whisper). dubpipe 의 requirements.txt 는 버전이 열려 있어서 이 PC 에서 끝까지 돈 판을 `constraints-dubpipe.txt` 로 묶어 설치한다(pip `PIP_CONSTRAINT`)
+   - 에이전트 패키지(`requirements-agent.txt`, sentence-transformers), uv, deno(yt-dlp 가 유튜브를 풀 때 쓰는 JS 런타임, node 는 22 이상만 쓰여서 늘 넣음), 최신 yt-dlp(dubapp 은 PATH 의 yt-dlp 보다 이것을 `python -m yt_dlp` 로 먼저 씀)
+   - ffmpeg: PATH 에 없으면 `third_party\ffmpeg` 에 받는다(FFmpeg-Builds 의 n8.1 GPL 빌드, rubberband·libx264 포함, 그 가지가 내려가면 master 빌드). PATH 의 ffmpeg 에 libx264 가 없으면 PATH 에서 빼라는 안내와 함께 멈춘다
+   - LatentSync 1.5: `third_party\LatentSync` 에 코드(bytedance/LatentSync 고정 커밋 a229c39), 파이썬 3.10 가상환경(uv), torch 2.5.1 cu121(`lipsync\constraints-torch.txt` 로 묶어 둠), `lipsync\requirements-latentsync.txt`(실제로 돌던 가상환경 그대로), insightface, 가중치(HF `ByteDance/LatentSync-1.5` 의 `latentsync_unet.pt`·`whisper/tiny.pt`, VAE `stabilityai/sd-vae-ft-mse` 를 `checkpoints\sd-vae-ft-mse` 에, 둘 다 커밋 고정, InsightFace buffalo_l 다섯 파일 크기 확인)
+   - insightface 0.7.3 은 PyPI 에 소스만 있어 C++ 빌드 도구가 필요하다. 그래서 같은 소스를 `pip wheel insightface==0.7.3 --no-deps`(파이썬 3.10, VS 2022 C++ 도구)로 빌드한 휠을 `lipsync\wheels\` 에 넣었고, setup 이 sha256(`fe2fa6d5…c189`)을 확인한 뒤 설치한다.
+   - 립싱크 실행 도구는 저장소의 `dubapp\lipsync\`(run_long.py, prep_faces.py, run_long_facecache.py).
+   - LatentSync 를 이미 다른 곳에 설치했으면 `dubapp\local.cmd.example` 을 `local.cmd` 로 복사해 `DUBAPP_LATENTSYNC_DIR`(가상환경이 그 안 `.venv` 가 아니면 `DUBAPP_LATENTSYNC_PY` 도)을 적는다(cmd 가 읽는 파일이라 경로는 영문으로, 한글이면 메모장에서 ANSI 로 저장). setup 은 그 폴더에 빠진 것만 채운다(가중치 받기, 패키지를 고정 목록 판으로 맞추기). 그 폴더가 git 클론이면 코드는 건드리지 않고, 검증한 커밋과 다르면 경고만 한다.
+   - 새로 설치한 윈도에서 torch 가 DLL 을 못 찾는다고 하면 Microsoft Visual C++ 2015-2022 재배포 패키지(x64)를 설치한다.
+2. **claude 로그인**: 번역과 대화 에이전트가 `claude -p`(Claude Code 구독 로그인)를 쓴다. 없으면 PowerShell 에서 `irm https://claude.ai/install.ps1 | iex` 로 설치하고 `claude` 를 한 번 실행해 로그인한다. setup 이 끝에 있는지 알려 준다.
+3. **크롬 확장 올리기**(0.5.0): 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** → `dubapp\extension` 폴더 선택.
    확장 파일이 바뀌면 같은 화면에서 이 확장의 **새로고침(↻)** 을 누르고 유튜브·인스타그램 탭도 새로고침한다(누르지 않으면 옛 서비스 워커가 그대로 돌아 사이드 패널이 비어 보일 수 있다).
 
 ## 쓰는 법
@@ -188,7 +196,10 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 | `DUBAPP_JOBS_DIR` | `dubapp\jobs` |
 | `DUBAPP_IG_COOKIES` | 비움. 인스타그램이 로그인을 요구할 때만 브라우저에서 내보낸 cookies.txt 경로(넣으면 인스타 받기에 `--cookies` 로 씀) |
 | `DUBAPP_GPU_BUSY_MIB` | 5000 (다른 작업이 GPU 를 이보다 많이 쓰면 시작하지 않음) |
-| `DUBAPP_LATENTSYNC_PY`, `DUBAPP_LATENTSYNC_RUNNER` | `D:\latensync\...` |
+| `DUBAPP_LATENTSYNC_DIR` | `third_party\LatentSync`(setup.cmd 가 설치하는 곳, 상대 경로는 저장소 루트 기준) |
+| `DUBAPP_YTDLP` | `dubpipe\.venv` 파이썬의 `-m yt_dlp`(없으면 PATH 의 `yt-dlp`) |
+| `DUBAPP_LATENTSYNC_PY` | `<LATENTSYNC_DIR>\.venv\Scripts\python.exe`(상대 경로는 저장소 루트 기준) |
+| `DUBAPP_LATENTSYNC_RUNNER`, `DUBAPP_LATENTSYNC_PREP`, `DUBAPP_LATENTSYNC_RUNNER_CACHED` | `dubapp\lipsync\` 의 실행 도구 |
 
 ## 한계
 

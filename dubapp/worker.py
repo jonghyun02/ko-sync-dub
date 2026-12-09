@@ -37,9 +37,10 @@ from config import (  # noqa: E402
     STAGE_KEYS,
     STAGES,
     IG_COOKIES,
-    YTDLP,
+    YTDLP_CMD,
     YTDLP_FORMAT,
     YTDLP_SORT,
+    latentsync_missing,
     progress_name,
     result_name,
 )
@@ -62,15 +63,28 @@ class StageError(RuntimeError):
 
 def lock_job_dir(job_dir: Path):
     """작업 폴더를 잠근다. 다른 worker 가 잡고 있으면 None. 잡은 파일은 프로세스가 끝날 때까지 쥐고 있는다."""
-    import msvcrt
-
     f = open(job_dir / ".lock", "a+b")
+    if os.name == "nt":
+        import msvcrt
+
+        try:
+            f.seek(0)
+            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
+        except OSError:
+            f.close()
+            return None
+        return f
+    import fcntl  # 도커 컨테이너(리눅스)
+
     try:
-        f.seek(0)
-        msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-    except OSError:
+        fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except BlockingIOError:
         f.close()
         return None
+    except OSError:
+        # 잠금을 못 쓰는 파일시스템(윈도 폴더를 그대로 붙인 경우 등)은 '다른 실행기가 씀'으로 숨기지 않고 원인을 그대로 올린다
+        f.close()
+        raise
     return f
 
 
@@ -210,7 +224,7 @@ def fetch_full_video(job: dict, prog: Progress) -> Path:
         return full
     src_dir.mkdir(parents=True, exist_ok=True)
     instagram = str(job["video_id"]).startswith("ig.")
-    cmd = [YTDLP, "--no-playlist", "--newline", "-f", YTDLP_FORMAT, "-S", YTDLP_SORT,
+    cmd = [*YTDLP_CMD, "--no-playlist", "--newline", "-f", YTDLP_FORMAT, "-S", YTDLP_SORT,
            "--merge-output-format", "mp4", "--remux-video", "mp4", "--match-filter", "!is_live",
            "--write-info-json", "-o", str(src_dir / "source.%(ext)s")]
     cookie_note = ""
@@ -508,8 +522,10 @@ def build_dub_vocals(work: Path, st: dict) -> Path:
 
 
 def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
-    if not LATENTSYNC_PY.is_file() or not LATENTSYNC_RUNNER.is_file():
-        raise StageError(f"LatentSync 실행 파일이 없습니다: {LATENTSYNC_PY} / {LATENTSYNC_RUNNER}")
+    lack = latentsync_missing() + ([] if LATENTSYNC_RUNNER.is_file() else [f"립싱크 실행 도구: {LATENTSYNC_RUNNER}"])
+    if lack:
+        raise StageError("입모양(LatentSync) 준비가 안 됐습니다(dubapp\\setup.cmd 를 실행하거나 입모양을 끄고 만드세요). "
+                         "없음: " + "; ".join(lack))
     # 대본 확인 동안(또는 목소리 합성과 나란히) 따로 돌던 얼굴 전처리가 아직이면 끝나기를 기다린다
     st["face_prep"] = face_prep_wait(work, st, prog)
     print(f"[얼굴 전처리] {st['face_prep']}", flush=True)

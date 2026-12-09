@@ -17,6 +17,7 @@ import ipaddress
 import json
 import re
 import shutil
+import struct
 import subprocess
 import threading
 import time
@@ -63,6 +64,69 @@ def in_tailnet_or_local(addr: str) -> bool:
     """이 PC 자신이거나 Tailscale 대역 주소인지(계정 검사 전, 연결을 받자마자 거르는 가벼운 검사)."""
     ip = norm_ip(addr)
     return ip is not None and (ip.is_loopback or ip in TS_V4 or ip in TS_V6)
+
+
+def parse_route_table(text: str) -> list:
+    """/proc/net/route 내용 → 직접 붙어 있는 IPv4 망 대역들(기본 경로 0.0.0.0/0 은 뺀다)."""
+    nets = []
+    for line in text.splitlines()[1:]:
+        c = line.split()
+        if len(c) < 8:
+            continue
+        try:
+            dest, mask = int(c[1], 16), int(c[7], 16)
+        except ValueError:
+            continue
+        if mask == 0:
+            continue  # 기본 경로(바깥 전체)
+        # 이 표의 16진수는 리눅스 호스트 바이트 순서(x86 은 작은 끝)라 그 순서로 풀어야 192.168.0.0 꼴이 된다
+        addr = ipaddress.IPv4Address(struct.pack("<I", dest))
+        netmask = ipaddress.IPv4Address(struct.pack("<I", mask))
+        nets.append(ipaddress.ip_network(f"{addr}/{netmask}", strict=False))
+    return nets
+
+
+def own_networks() -> list:
+    try:
+        with open("/proc/net/route", encoding="ascii") as f:
+            return parse_route_table(f.read())
+    except OSError:
+        return []
+
+
+def docker_client_ok(addr: str, loopback_published: bool, nets: list) -> tuple[bool, str]:
+    """도커 컨테이너 안에서 보낸 쪽 검사.
+
+    compose.yaml 은 포트를 호스트의 127.0.0.1 에만 열고 그 표시로 DUBAPP_LOOPBACK_PUBLISHED=1 을 준다.
+    호스트에서 온 요청은 도커 게이트웨이 주소로, 같은 compose 의 mcp 는 그 컨테이너 주소로 보이는데 둘 다
+    이 컨테이너가 붙은 도커 망 대역 안이다. 표시가 없으면(docker run -p 8765:8765 처럼 compose 없이 켬)
+    컨테이너 안(127.0.0.1)에서 온 것만 받는다. 리눅스 도커에서 바깥 기기가 보낸 요청은 원래 주소가
+    남아 있으므로 표시가 있어도 도커 망 밖 주소는 막힌다.
+    """
+    ip = norm_ip(addr)
+    if ip is None:
+        return False, "보낸 주소를 알 수 없습니다."
+    if ip.is_loopback:
+        return True, ""
+    if not loopback_published:
+        return False, ("docker compose 로 켜 주세요. 포트가 호스트의 127.0.0.1 에만 열렸다는 표시"
+                       "(DUBAPP_LOOPBACK_PUBLISHED=1)가 없어서 컨테이너 밖에서 온 요청은 받지 않습니다.")
+    if any(ip in n for n in nets):
+        return True, ""
+    return False, f"도커 망 밖({ip})에서 온 요청은 받지 않습니다."
+
+
+class DockerGate:
+    def __init__(self, loopback_published: bool) -> None:
+        self.loopback_published = loopback_published
+        self._warned: set[str] = set()
+
+    def client_ok(self, addr: str) -> tuple[bool, str]:
+        ok, why = docker_client_ok(addr, self.loopback_published, own_networks())
+        if not ok and addr not in self._warned:
+            self._warned.add(addr)
+            print(f"[도커 막음] {addr}: {why}", flush=True)
+        return ok, why
 
 
 class Tailnet:

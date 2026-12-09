@@ -1,0 +1,7 @@
+# 컨테이너(리눅스)에서 도는 글 파일은 윈도에서 받아도 줄 끝을 LF 로 둔다(바이너리는 건드리지 않게 종류를 정해 둠)
+*.sh text eol=lf
+*.py text eol=lf
+*.yml text eol=lf
+*.txt text eol=lf
+*.md text eol=lf
+latentsync-python text eol=lf
