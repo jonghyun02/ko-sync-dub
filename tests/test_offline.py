@@ -773,6 +773,8 @@ def test_length_fit_after_user_edit() -> None:
     msg = chat_agent.run_turn(job_dir, "6번 더 친근하게", lambda d: None, dub_state="script", model_override=m,
                               fitter=fitter)
     assert [x["id"] for x in asked] == [6] and asked[0]["ko"] == long_ko, asked
+    # 다시 쓰는 쪽이 사용자 의도(이번 말)와 고치기 전 대사를 받는다
+    assert asked[0]["request"] == "6번 더 친근하게" and asked[0]["before"] == seg6["translated_ko"], asked[0]
     lo, hi = length_fit.window(target)
     assert asked[0]["min"] == lo and asked[0]["max"] == hi, asked[0]
     assert msg["changes"][0]["after"] == fitted_ko and "길이를 맞췄어요" in msg["note"], msg

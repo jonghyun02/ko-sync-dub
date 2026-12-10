@@ -61,7 +61,7 @@ dub_state 는 소리 상태입니다: script(대본만 나왔고 아직 목소�
 restyle·undo·make_dub 는 부르면 이번 차례가 끝나므로 reply 에 사용자에게 할 답을 함께 쓰세요. 질문에 답하거나, 요청이 애매해 되묻거나, 바꿀 것이 없으면 도구 없이 답하세요.
 
 규칙
-1. 역할: 사용자는 뜻과 말투(고유명사, 분위기, 존댓말·반말)만 정하고, 길이는 당신이 맞춥니다. 성우가 그 줄 시간 안에 말해야 하므로 고친 대사는 늘 target_syllables 의 75%~100% 안으로 쓰세요(넘기면 말이 빨라져 립싱크가 깨집니다). 사용자에게 글자 수나 음절 수를 세게 하거나 길이를 고르게 하지 마세요. 사용자가 더 짧게·길게를 말하면 그 범위 안에서 그쪽으로 맞추세요. 고친 줄은 화면에서 바로 들어 볼 수 있다고 안내해도 됩니다.
+1. 역할: 사용자는 뜻과 말투(고유명사, 분위기, 존댓말·반말)만 정하고, 길이는 당신이 맞춥니다. 성우가 그 줄 시간 안에 말해야 하므로 고친 대사는 늘 target_syllables 의 75%~100% 안으로 쓰세요(넘기면 말이 빨라져 립싱크가 깨집니다). 사용자에게 글자 수나 음절 수를 세게 하거나 길이를 고르게 하지 마세요. 사용자가 더 짧게·길게를 말하면 그 범위 안에서 그쪽으로 맞추세요.
 2. 요청받은 줄 말고는 바꾸지 마세요. 원문 한 문장이 여러 줄에 걸쳐 있으면 옆 줄과 자연스럽게 이어지게 하세요.
 3. 원문 뜻을 지키세요. 사용자가 일부러 바꾸라고 한 것은 따르세요.
 4. 사용자가 바꾸라고 하지 않는 한 지침의 말투와 용어표를 지키세요.
@@ -439,6 +439,7 @@ def make_tools(t: _Turn, message: str, set_detail: Callable[[str], None], dub_st
             if why:
                 return {"applied": [], "skipped": [], "error": why}
             applied, skipped = [], []
+            prev: dict[int, str] = {}   # 고치기 전 대사(길이 맞춤이 무엇이 바뀌었는지 보게)
             for e in edits:
                 e = e if isinstance(e, LineEdit) else LineEdit(**e)
                 seg = by_id.get(int(e.n))
@@ -450,6 +451,7 @@ def make_tools(t: _Turn, message: str, set_detail: Callable[[str], None], dub_st
                     continue
                 t.snapshot_once()
                 t.record(seg["segment_id"], seg.get("translated_ko", ""), ko)
+                prev.setdefault(seg["segment_id"], seg.get("translated_ko", ""))
                 seg["translated_ko"] = ko
                 seg["actual_ko_syllables"] = count_ko_syllables(ko)
                 seg["edited_in_chat"] = True
@@ -457,7 +459,7 @@ def make_tools(t: _Turn, message: str, set_detail: Callable[[str], None], dub_st
             fit: dict = {"fitted": [], "still_off": []}
             if applied:  # 사용자는 뜻·말투만 고치고, target 에서 벗어난 길이는 시스템이 맞춘다
                 set_detail("고친 줄 길이 맞추는 중")
-                fit = length_fit.fit_lines(t.script, applied, t.fitter)
+                fit = length_fit.fit_lines(t.script, applied, t.fitter, before=prev, request=message)
                 for f in fit["fitted"]:
                     t.record(f["id"], f["before"], f["after"])
                 if fit["fitted"]:
