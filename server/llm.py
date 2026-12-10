@@ -1,7 +1,7 @@
 """LLM 백엔드를 한 곳에 모은다.
 
-우선: Colab 에서 vLLM 으로 띄운 Gemma 4 (OpenAI 호환 API). 주소·키·모델은 llm.json
-      (colab/gemma4_server.ipynb 가 붙여 넣을 내용을 출력한다. 견본은 llm.json.example)
+우선: OpenAI 호환 서버(예: Colab 에서 vLLM 으로 띄운 Gemma 4). 주소·키·모델은 server/llm.json
+      ({"backend": "openai", "base_url": ".../v1", "api_key": "...", "model": "..."})
 대체: claude -p (구독 로그인). llm.json 이 없거나, Gemma 서버가 꺼져 있거나, 호출이 실패하면 여기로 넘어간다.
 
 쓰는 곳

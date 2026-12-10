@@ -34,7 +34,7 @@ LLM 이 판단하는 곳(분기, 바깥 증거, 여러 번 주고받기, 글 해
 | 공통 | 미들웨어(모델 호출·도구 호출 상한, 오래된 도구 결과 지우기, 매번 다시 만드는 시스템 프롬프트, 대체 모델), JSONL 추적 | `agents/agent_kit.py`, `tracing.py`, `llm.py` |
 | 바깥 연결 | MCP 서버(stdio): 시작·상태·대본 보기·대본 대화·자막 검색·음절 세기 | `mcp_server.py` |
 
-- **LLM**: 기본은 `claude -p`(구독 로그인, API 키 없음). 도구 고리에서는 Claude 답을 JSON 스키마로 받아 도구 호출로 바꾼다(`llm.ClaudeCLIChat`). `server\llm.json` 을 두면 OpenAI 호환 서버(예: Colab 의 Gemma 4 vLLM, `colab\gemma4_server.ipynb`)를 먼저 쓰고 안 되면 claude 로 넘어간다. 점검은 `check_llm.py`.
+- **LLM**: 기본은 `claude -p`(구독 로그인, API 키 없음). 도구 고리에서는 Claude 답을 JSON 스키마로 받아 도구 호출로 바꾼다(`llm.ClaudeCLIChat`). `server\llm.json`(`{"backend": "openai", "base_url", "api_key", "model"}`)을 두면 OpenAI 호환 서버(예: Colab 의 Gemma 4 vLLM)를 먼저 쓰고 안 되면 claude 로 넘어간다.
 - **대본 확인 관문**: 대본까지만 하는 실행은 그래프를 `script_gate` 에서 멈추고 실행기가 끝난다. "이대로 만들어"로 실행기가 다시 뜨면 `graph.sqlite` 의 체크포인트에서 관문 뒤부터 이어 간다. 번역부터 다시 하는 실행은 처음부터 돌되 끝난 단계는 `state.json` 의 `done` 으로 건너뛴다.
 - **얼굴 전처리**: 받아쓰기가 끝나면 LatentSync 가상환경으로 `pipeline\lipsync\prep_faces.py` 를 실행기와 따로 띄워, 번역·대본 확인 동안 얼굴 검출·정렬 캐시(`work\s6_lipsync\face_cache\`)를 만든다(VRAM 약 0.45GB). 만들기 때 전처리가 없거나 실패했으면 목소리 합성과 나란히 다시 띄우고, 립싱크 단계가 시작할 때 끝나기를 기다린 뒤 `run_long_facecache.py --face-cache` 로 그 부분을 건너뛴다. 캐시가 원본과 맞지 않으면 그 자리에서 계산하고, 결과는 캐시가 없을 때와 바이트 단위로 같다. 취소하면 전처리도 끈다.
 - **분리·받아쓰기(앞단 환경)**: `pipeline/separate.py`(Mel-Band RoFormer, audio-separator)와 `pipeline/transcribe.py`(WhisperX large-v3 float16, 이어서 wav2vec2 낱말 정렬)를 앞단 환경 파이썬(`DUBAPP_FRONT_PY`, torch 2.8)으로 띄운다. 받아쓰기는 분리 전 원본 소리로 한다(공식 자막 기준 측정을 원본 소리로 했음). 정렬된 문장 시각으로 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과 목표 음절 수(x 4.9)를 정하고, 분리한 목소리에서 SNR 이 가장 높은 문장을 참고 목소리로 자른다. 받아쓰기를 다시 하면 줄 구간이 바뀌므로 미리듣기 소리를 버린다.
