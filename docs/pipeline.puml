@@ -6,21 +6,23 @@ skinparam ArrowThickness 1.5
 skinparam NoteBackgroundColor #FFF8DC
 skinparam NoteBorderColor #C8B88A
 
-|#EEF5FF|크롬 확장|
+|#EEF5FF|노트북 (크롬 확장)|
 start
 :사이드 패널
 영상 링크 + 요구사항 대화
 ("30초만, 반말로");
 note left
-  확장과 서버는 같은 PC
-  http://127.0.0.1:8765
+  시연용: 노트북 → 데스크탑
+  같은 계정 Tailscale 로 연결
 end note
-|#F2FFF0|더빙 서버 (도커 컨테이너)|
+-> Tailscale;
+|#F2FFF0|데스크탑 더빙 서버 (윈도, 도커 없이)|
 :시작 전 대화 에이전트
 영상 정보 · 자막 검색
 → 구간 · 입모양 · 번역 요구 결정;
 note right
-  도커 compose 로 실행
+  윈도에서 server.py 직접 실행
+  (도커 안에서는 Tailscale 원격이 꺼짐)
   LLM API 는 .env 의 키로 선택
   Claude 키 → Claude (Sonnet 5.5 · Haiku 5.5)
   OpenAI 키만 → OpenAI (GPT-6.2 Sol · GPT-6 Luna)
@@ -40,19 +42,23 @@ fork
   (LLM 단계: 구조화 출력, 원본 구간 길이 → 허용 음절 수);
   :대본 확인에서 멈춤
   (LangGraph interrupt · 체크포인트);
-  |크롬 확장|
+  -> Tailscale;
+  |노트북 (크롬 확장)|
   :사용자는 뜻 · 말투만 고침
   (고유명사, "이 줄은 더 화난 느낌으로")
   길이는 신경 쓰지 않음;
-  |더빙 서버 (도커 컨테이너)|
+  -> Tailscale;
+  |데스크탑 더빙 서버 (윈도, 도커 없이)|
   :대본 대화 에이전트가 고친 줄 반영
   허용 음절 수(±15%)를 벗어나면 길이 맞춤 단계가
   고친 뜻 · 말투를 지키며 다시 씀
   + 그 줄만 MOSS-TTS 미리듣기;
-  |크롬 확장|
+  -> Tailscale;
+  |노트북 (크롬 확장)|
   :다듬은 줄 듣고 확인
   → "이대로 만들어";
-  |더빙 서버 (도커 컨테이너)|
+  -> Tailscale;
+  |데스크탑 더빙 서버 (윈도, 도커 없이)|
   :체크포인트에서 이어 하기;
   :MOSS-TTS 4B
   (확정 대본 + 원본 목소리 복제);
@@ -66,7 +72,8 @@ end fork
 (얼굴 캐시 재사용);
 :25fps 결과 영상
 시청 링크 만들기;
-|크롬 확장|
+-> Tailscale;
+|노트북 (크롬 확장)|
 :새 탭 웹플레이어로 보기;
 stop
 @enduml
