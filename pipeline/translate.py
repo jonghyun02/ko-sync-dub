@@ -124,7 +124,7 @@ async def translate_all_segments_with_claude(
     from anthropic import AsyncAnthropic
 
     glossary_map = glossary or {}
-    sampling_plan = [(-2, 0.35), (0, 0.55), (+2, 0.75)][:k_candidates]
+    sampling_plan = [(-4, 0.35), (-2, 0.55), (0, 0.75)][:k_candidates]
     sem = asyncio.Semaphore(max_concurrency)
     errors: list[Exception] = []
     success_count = 0
@@ -206,7 +206,9 @@ def stage3_translate_and_rerank(
         ]
         for idx, ko_c in enumerate(cands, 1):
             syl = count_ko_syllables(ko_c)
-            rel_err = abs(syl - seg["target_ko_syllables"]) / max(1, seg["target_ko_syllables"])
+            tgt = max(1, seg["target_ko_syllables"])
+            # 목표보다 길면 말이 빨라져 립싱크가 깨지므로 3배로 벌점, 짧은 쪽은 그대로(무음이 남을 뿐)
+            rel_err = (syl - tgt) * 3 / tgt if syl > tgt else (tgt - syl) / tgt
             s_iso = round(max(0.0, 1.0 - rel_err), 4)
             s_ps = compute_dtw_ps_score(seg["source_en"], ko_c)
             term_hit = (

@@ -12,7 +12,7 @@ import json
 import math
 from typing import Callable
 
-LOW, HIGH = 0.85, 1.15      # target 대비 이 안이면 맞음(번역 단계의 음절 허용 폭과 같음)
+LOW, HIGH = 0.75, 1.0       # target 대비 이 안이면 맞음. 위쪽은 1.0: 넘기면 말이 빨라져 립싱크가 깨지므로 짧은 쪽만 허용
 FIT_SYSTEM = """당신은 한국어 더빙 대사를 다듬는 작가입니다. 사용자가 뜻과 말투를 정해 고친 대사를, 성우가 그 줄 시간 안에
 자연스럽게 말할 수 있는 길이로 맞춥니다.
 규칙

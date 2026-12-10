@@ -4,7 +4,7 @@ MOSS 전용 가상환경(torch 2.9.1 cu128, transformers 5.0.0)의 파이썬으�
 띄우고, 진행은 <out>/progress.json 으로 알린다.
 
     <MOSS 파이썬> -X utf8 pipeline/tts.py --work <작업>/work --vocals 목소리.wav --ref 참고.wav \
-        [--model 모델 폴더|HF id] [--codec 코덱 폴더|HF id] [--only 3,7 --out 미리듣기 폴더]
+        [--model 모델 폴더|HF id] [--codec 코덱 폴더|HF id]
 
 12GB 카드에 언어 모델(bf16 약 7.8GiB)과 소리 코덱(bf16)을 같이 올리지 않도록 세 번에 나눈다.
   1) 코덱만 GPU: 문장마다 참고 음성을 코드로 바꿔 둔다(ref_<줄>_<구간 지문>.pt)
@@ -13,9 +13,8 @@ MOSS 전용 가상환경(torch 2.9.1 cu128, transformers 5.0.0)의 파이썬으�
 참고 음성: 그 문장 원래 목소리가 1.5초 이상이고 SNR 12dB 이상이면 그 구간, 아니면 전체 참고 음성(ref).
 길이: 번역이 음절 수를 맞춘 자리(allowed_duration_sec)를 MOSS 길이 지정(토큰 = 초 x 12.5)으로 준다.
       다만 초당 8음절보다 빠르게는 만들지 않는다(그보다 짧은 칸은 섞기 단계의 배속으로 넘김).
---only 를 주면 그 줄만 합성해 --out 에 line_XXXX.wav 로 쓴다(대본 확인 중 줄별 미리듣기). 대본 파일은 건드리지 않는다.
 
-캐시(work/s4_moss)는 원본 목소리·참고 음성·모델·코덱 지문(source.json)이 바뀌면 통째로 비운다. 미리듣기는 언제든
+캐시(work/s4_moss)는 원본 목소리·참고 음성·모델·코덱 지문(source.json)이 바뀌면 통째로 비운다. 작업은 언제든
 강제로 꺼질 수 있으므로 캐시·소리·기록은 모두 임시 파일에 쓴 뒤 바꿔 넣고, 줄마다 결과 기록(result.json)을 바로 고친다
 (기록의 gen 이 그 소리를 만든 생성 파일, text 가 그때의 대사).
 """
@@ -340,8 +339,6 @@ def main() -> int:
     ap.add_argument("--ref", required=True, type=Path, help="전체 참고 음성(문장 구간이 짧거나 시끄러울 때)")
     ap.add_argument("--model", default=f"OpenMOSS-Team/{ENGINE}")
     ap.add_argument("--codec", default="OpenMOSS-Team/MOSS-Audio-Tokenizer-v2")
-    ap.add_argument("--only", default="", help="이 줄만(쉼표로 줄 번호), 미리듣기")
-    ap.add_argument("--out", type=Path, help="--only 결과 폴더(기본 work/preview)")
     ap.add_argument("--no-duration", action="store_true", help="길이 지정 끔")
     ap.add_argument("--seed", type=int, default=1234)
     args = ap.parse_args()
@@ -349,21 +346,14 @@ def main() -> int:
     work = args.work.resolve()
     segs = json.loads((work / "manifest_translate.json").read_text(encoding="utf-8"))["segments"]
     all_ids = {s["segment_id"] for s in segs}
-    preview = bool(args.only.strip())
-    if preview:
-        want = {int(x) for x in args.only.split(",") if x.strip()}
-        segs = [s for s in segs if s["segment_id"] in want]
-        out_dir, name = (args.out or work / "preview").resolve(), "line_{:04d}.wav"
-    else:
-        out_dir, name = work / "s4_tts", "seg_{:04d}_raw.wav"
+    out_dir, name = work / "s4_tts", "seg_{:04d}_raw.wav"
     cache = work / "s4_moss"
     cache.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
     prog = Progress(out_dir / "progress.json")
-    rec = Record(out_dir / "result.json")  # 미리듣기는 앞서 들은 줄도 남긴다(이번 줄만 새로)
-    log(f"MOSS-TTS | 문장 {len(segs)} | {'미리듣기' if preview else '전체'} | 길이 지정 {'끔' if args.no_duration else '켬'}")
-    if not preview:
-        rec.only(all_ids)  # 대본에서 없어진 줄의 기록은 버린다
+    rec = Record(out_dir / "result.json")
+    log(f"MOSS-TTS | 문장 {len(segs)} | 길이 지정 {'끔' if args.no_duration else '켬'}")
+    rec.only(all_ids)  # 대본에서 없어진 줄의 기록은 버린다
     if not segs:
         return 0
 

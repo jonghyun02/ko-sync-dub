@@ -9,7 +9,7 @@
 1. **시작 전 대화**(`server/agents/intake_agent.py`): 영상 정보와 자막을 찾아 보고 구간·입모양 여부·번역 요구를 정한다.
 2. **받기·분리·전사**(`pipeline/media.py`, `separate.py`, `transcribe.py`): yt-dlp 로 받고, Mel-Band RoFormer 로 목소리와 배경음을 나누고, WhisperX large-v3-turbo 받아쓰기와 낱말 단위 정렬로 영어 문장과 그 시각을 얻는다. 목소리는 MOSS-TTS 의 참고 음성에, 배경음은 섞기에 쓴다.
 3. **번역**(`pipeline/translate.py`, `server/agents/style_agent.py`): 원본 구간 길이로 줄마다 알맞은 음절 수를 정하고, 후보 중 음절 수·입모양 모음이 맞는 것을 고른다.
-4. **대본 확인**(LangGraph `interrupt`, `server/agents/chat_agent.py`): 사용자는 대본 대화 에이전트에게 뜻과 말투(고유명사, 존댓말·반말, 감정)만 말한다. 고친 줄이 알맞은 음절 수의 ±15% 를 벗어나면 길이 맞춤 단계(`server/agents/length_fit.py`)가 고친 뜻을 지키며 다시 쓰고, 그 줄만 MOSS-TTS 로 미리 합성해 들려준다(`server/preview.py`).
+4. **대본 확인**(LangGraph `interrupt`, `server/agents/chat_agent.py`): 사용자는 대본 대화 에이전트에게 뜻과 말투(고유명사, 존댓말·반말, 감정)만 말한다. 고친 줄이 알맞은 음절 수의 75~100% 를 벗어나면(넘기면 말이 빨라져 립싱크가 깨지므로 위쪽은 막음) 길이 맞춤 단계(`server/agents/length_fit.py`)가 고친 뜻을 지키며 다시 쓴다.
 5. **목소리**(`pipeline/tts.py`): MOSS-TTS 4B 로 원래 화자 목소리를 복제해 확정 대본을 합성한다. 줄마다 허용 길이를 합성 길이로 준다.
 6. **섞기**(`pipeline/mix.py`): 줄 자리에 맞춰 놓고 배경음과 섞는다.
 7. **립싱크**(`pipeline/lipsync/`): LatentSync 1.5. 얼굴 전처리는 번역·대본 확인 동안 그래픽카드가 쉬는 틈에 미리 해 둔다.
@@ -22,8 +22,8 @@
 
 | 폴더 | 내용 |
 |---|---|
-| `extension/` | 크롬 확장: 영상 위 더빙 버튼, 사이드 패널 대화창(대본 보기, 줄 미리듣기), 결과 새 탭 |
-| `server/` | 더빙 서버(`server.py`)와 작업 실행기(`worker.py`, `job_graph.py`), 미리듣기, LLM 연결 |
+| `extension/` | 크롬 확장: 영상 위 더빙 버튼, 사이드 패널 대화창(대본 보기), 결과 새 탭 |
+| `server/` | 더빙 서버(`server.py`)와 작업 실행기(`worker.py`, `job_graph.py`), LLM 연결 |
 | `server/agents/` | 대화 에이전트 2개(시작 전 대화, 대본 대화)와 LLM 단계 3개(번역, 번역 스타일, 길이 맞춤), 도우미(번역 예시, 자막 검색) |
 | `pipeline/` | 더빙 단계: 받기, 분리(RoFormer), 전사(WhisperX), 번역, 목소리(MOSS-TTS), 섞기 |
 | `pipeline/lipsync/` | LatentSync 1.5 얼굴 전처리와 립싱크 실행 도구 |

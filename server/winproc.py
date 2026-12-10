@@ -111,7 +111,7 @@ _CREATE_NO_WINDOW = 0x08000000
 
 
 def spawn_detached(cmd: list[str], log_path: Path, env: dict) -> subprocess.Popen:
-    """실행기·서버와 따로 사는 하위 프로세스(얼굴 전처리, 줄 미리듣기). 출력은 log_path 에 덧붙인다.
+    """실행기·서버와 따로 사는 하위 프로세스(얼굴 전처리). 출력은 log_path 에 덧붙인다.
     리눅스(컨테이너)는 새 세션으로 띄워 kill_tree 가 그룹째 끄고, 윈도는 창 없이 작업 개체 밖으로 띄운다."""
     log = open(log_path, "ab")
     try:

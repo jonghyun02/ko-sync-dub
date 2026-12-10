@@ -22,7 +22,7 @@ _DLL_DIR_HANDLES: list[Any] = []
 
 def moss_source_key(vocals: Path, ref: Path, model: str, codec: str) -> str:
     """MOSS 합성의 원본 지문(원본 목소리·참고 음성 파일의 경로·크기·수정 시각, 모델, 코덱).
-    pipeline/tts.py 가 캐시를 비울지 정하고 결과 기록 줄에 남기며, 서버 미리듣기가 옛 소리를 가릴 때 같은 값을 다시 계산한다."""
+    pipeline/tts.py 가 캐시를 비울지 정하고 결과 기록 줄에 남긴다."""
     import hashlib
     import json
 
