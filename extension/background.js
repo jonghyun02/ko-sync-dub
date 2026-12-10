@@ -1,6 +1,6 @@
 // 유튜브 페이지(공개 사이트)에서 바로 더빙 서버를 부르면 CORS·로컬 네트워크 접근 제한에 걸린다.
 // 확장 서비스 워커가 대신 불러 준다(host_permissions 로 허용된 주소만).
-// 서버는 이 PC(127.0.0.1)이거나, Tailscale 로 이어진 데스크톱(설정 화면 또는 server.json)이다.
+// 서버는 이 PC 의 더빙 서버(기본 127.0.0.1:8765, 설정 화면에서 포트를 바꿀 수 있음)다.
 // 그리고 사이드 패널(더빙 에이전트 대화창)을 열고, 탭마다 지금 보고 있는 영상·더빙 작업을 기억해 패널에 알려 준다.
 // 더빙이 끝나면 서버의 결과 재생 화면(/play/…)을 새 탭으로 연다.
 importScripts('settings.js');
@@ -16,7 +16,7 @@ async function rawApi(msg) {
       headers: { 'Content-Type': 'application/json', 'X-Dubapp': '1' },
       body: msg.body ? JSON.stringify(msg.body) : undefined,
       cache: 'no-store',
-      // 노트북이 잠들었다 깨거나 와이파이가 바뀌는 순간 연결이 오래 매달리면 차례(serial)가 막히므로
+      // 서버가 바빠 연결이 오래 매달리면 차례(serial)가 막히므로
       signal: AbortSignal.timeout(15000),
     });
     const data = await r.json().catch(() => ({}));

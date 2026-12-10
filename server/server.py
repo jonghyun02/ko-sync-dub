@@ -2,12 +2,10 @@
 
     .venv\\Scripts\\python.exe -X utf8 server.py
 
-이 PC 에 Tailscale 이 없으면 127.0.0.1 에서만 듣는다. 있으면 모든 주소에서 듣되, 이 PC 자신과
-같은 Tailscale 계정의 기기(노트북 등)가 보낸 요청만 받는다(remote.py). 노트북의 확장은 이 PC 의 Tailscale 이름으로 부른다.
-DUBAPP_REMOTE=0 이면 Tailscale 이 있어도 127.0.0.1 에서만 듣는다.
+같은 PC 의 크롬 확장만 부른다. 도커 없이 켜면 127.0.0.1 에서만 듣는다.
 도커 컨테이너(DUBAPP_CONTAINER=1)에서는 컨테이너의 0.0.0.0 에서 듣고, 바깥으로는 compose.yaml 이 호스트의
 127.0.0.1 포트로만 연다. 요청은 도커 게이트웨이 주소로 보이므로 보낸 기기는 '도커 망 안에서 왔는지'만 보고
-(compose 가 준 DUBAPP_LOOPBACK_PUBLISHED=1 이 없으면 컨테이너 안에서 온 것만), Host 검사는 그대로 한다(remote.docker_client_ok).
+(compose 가 준 DUBAPP_LOOPBACK_PUBLISHED=1 이 없으면 컨테이너 안에서 온 것만), Host 검사는 그대로 한다(access.py).
 
 GPU 가 하나라 작업은 한 번에 하나씩 차례로 돌린다. 작업 하나 = worker.py 하위 프로세스 하나.
 
@@ -30,13 +28,11 @@ API (POST 는 머리글 X-Dubapp: 1 이 있어야 받는다. 다른 사이트가
   GET  /media/<id>/preview/line_XXXX.wav?t=        줄 미리듣기 소리
   GET  /play/<id>/<file>?t=      새 탭용 재생 화면(확장이 작업이 끝나면 이 주소를 새 탭으로 연다)
   GET  /                         다 만든 더빙 목록(재생 화면으로 가는 링크)
-  GET  /extension.zip            이 서버 주소가 미리 들어간 크롬 확장(노트북에 올릴 때)
 """
 
 from __future__ import annotations
 
 import html
-import io
 import json
 import os
 import re
@@ -48,7 +44,6 @@ import sys
 import threading
 import time
 import traceback
-import zipfile
 from collections import deque
 from http import HTTPStatus
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -59,11 +54,11 @@ APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 
 from config import (  # noqa: E402
-    BIND, CONTAINER, EXTENSION_DIR, GPU_BUSY_MIB, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, WORKER_SCRIPT, latentsync_missing,
+    BIND, CONTAINER, GPU_BUSY_MIB, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, WORKER_SCRIPT, latentsync_missing,
     progress_name, result_name)
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import gpu_used_mib, kill_tree, live_owner, new_group_kwargs  # noqa: E402
-from remote import DockerGate, Tailnet, in_tailnet_or_local  # noqa: E402
+from access import DockerGate, LocalGate  # noqa: E402
 import chat_agent  # noqa: E402
 import face_prep  # noqa: E402
 import intake_agent  # noqa: E402
@@ -83,9 +78,8 @@ EXIT_LOCKED = 3  # worker: 같은 작업 폴더를 다른 worker 가 잡고 있�
 # 다른 사이트가 <video> 로 "이 영상을 더빙했는지" 떠보지 못한다. 서버를 켤 때마다 바뀐다.
 MEDIA_TOKEN = secrets.token_urlsafe(16)
 MAX_STYLE_CHARS = 300
-TAILNET = Tailnet(PORT)
-DOCKER_GATE = DockerGate(LOOPBACK_PUBLISHED)
-PROXY_HEADERS = ("Tailscale-User-Login", "Tailscale-Funnel-Request", "X-Forwarded-For", "Forwarded")
+GATE = DockerGate(LOOPBACK_PUBLISHED) if CONTAINER else LocalGate()
+PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "Tailscale-User-Login", "Tailscale-Funnel-Request")
 
 
 def token_ok(q: dict) -> bool:
@@ -221,7 +215,7 @@ class JobRunner:
         d["end"] = job.get("end")
         if d.get("state") == "done":
             name = result_name(lipsync)
-            base = request_base()  # 노트북이 Tailscale 이름으로 불렀으면 그 이름으로
+            base = request_base()
             d["result_url"] = f"{base}/media/{job_id}/{name}?t={MEDIA_TOKEN}"
             d["play_url"] = f"{base}/play/{job_id}/{name}?t={MEDIA_TOKEN}"
             try:  # 이 결과가 만들어진 때: 확장이 '끝나면 새 탭으로 열기'를 한 결과에 한 번만 하려고 쓴다
@@ -850,41 +844,8 @@ def index_page() -> bytes:
         rows.append(f'<li><a class="t" href="{html.escape(href)}">{html.escape(info["title"])}</a>'
                     f'<div class="m">{html.escape(info["range"])} · 입모양 {"O" if lipsync else "X"} · {made}</div></li>')
     listing = f'<ul class="list">{"".join(rows)}</ul>' if rows else '<div class="empty">아직 다 만든 더빙이 없습니다.</div>'
-    laptop = laptop_base()
-    where = (f'<div class="meta">노트북(같은 Tailscale 계정)에서는 {html.escape(laptop)} 로 엽니다.</div>' if laptop else "")
-    body = (f'<div class="top"><h1>한국어 더빙 결과 · {html.escape(socket.gethostname())}</h1>'
-            f'<a href="/extension.zip">크롬 확장 받기(이 서버 주소가 들어 있음)</a></div>{where}{listing}')
+    body = f'<div class="top"><h1>한국어 더빙 결과 · {html.escape(socket.gethostname())}</h1></div>{listing}'
     return page("한국어 더빙 결과", body)
-
-
-def laptop_base() -> str | None:
-    """다른 기기가 이 PC 를 부를 주소(Tailscale 이 연결돼 있을 때만). MagicDNS 이름이 없으면 Tailscale IP."""
-    ts = TAILNET.summary()
-    name = ts["name"] or next(iter(ts["ips"]), "") if ts["running"] else ""
-    if not name:
-        return None
-    return f"http://{f'[{name}]' if ':' in name else name}:{PORT}"
-
-
-def extension_zip(base: str) -> bytes:
-    """확장 폴더를 zip 으로. 노트북이 이 서버를 부른 주소(base)를 기본 서버로 넣고, 그 주소를 부를 권한도 매니페스트에 넣는다
-    (그래서 노트북에서는 압축을 풀어 올리기만 하면 설정 없이 이 PC 로 간다)."""
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
-        for f in sorted(EXTENSION_DIR.rglob("*")):
-            if not f.is_file() or f.name == "server.json":
-                continue
-            rel = f.relative_to(EXTENSION_DIR).as_posix()
-            data = f.read_bytes()
-            if rel == "manifest.json":
-                m = json.loads(data.decode("utf-8"))
-                perm = f"{base}/*"
-                if perm not in m.setdefault("host_permissions", []):
-                    m["host_permissions"].append(perm)
-                data = json.dumps(m, ensure_ascii=False, indent=2).encode("utf-8")
-            z.writestr(f"extension/{rel}", data)
-        z.writestr("extension/server.json", json.dumps({"server": base}, ensure_ascii=False))
-    return buf.getvalue()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -936,19 +897,18 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _allowed(self) -> bool:
-        """보낸 기기(이 PC·같은 Tailscale 계정의 기기)와 Host 를 본다. 통과하면 이 요청의 서버 주소를 기억한다."""
-        # 컨테이너: 호스트에서 온 요청이 도커 게이트웨이 주소로 들어온다(remote.docker_client_ok)
-        gate = DOCKER_GATE if CONTAINER else TAILNET
-        ok, why = gate.client_ok(self.client_address[0])
+        """보낸 기기(이 PC)와 Host 를 본다. 통과하면 이 요청의 서버 주소를 기억한다."""
+        # 컨테이너: 호스트에서 온 요청이 도커 게이트웨이 주소로 들어온다(access.docker_client_ok)
+        ok, why = GATE.client_ok(self.client_address[0])
         if ok and any(self.headers.get(k) for k in PROXY_HEADERS):
-            # 이 PC 안의 프록시(tailscale serve·funnel 등)를 거친 요청은 127.0.0.1 로 보여 계정 검사를 건너뛰게 되므로 받지 않는다
-            ok, why = False, "프록시를 거친 요청은 받지 않습니다(tailscale serve/funnel 대신 Tailscale 주소로 직접 부르세요)."
+            # 이 PC 안의 프록시를 거친 요청은 127.0.0.1 로 보여 바깥 기기도 들어오게 되므로 받지 않는다
+            ok, why = False, "프록시를 거친 요청은 받지 않습니다."
         if not ok:
             self._send_json(403, {"error": why})
             return False
         host = self.headers.get("Host", "")
         # DNS 리바인딩(남의 도메인이 이 PC 주소로 풀리게 하는 수법) 막기
-        if not TAILNET.host_ok(host, LOCAL_HOSTS):
+        if host.lower() not in LOCAL_HOSTS:
             self._send_json(403, {"error": "허용하지 않는 Host"})
             return False
         REQ.base = f"http://{host.lower()}"
@@ -972,25 +932,10 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         assert RUNNER is not None
         if parts == ["api", "health"]:
-            return self._send_json(200, {"ok": True, "name": socket.gethostname(), "tailscale": TAILNET.summary(),
+            return self._send_json(200, {"ok": True, "name": socket.gethostname(),
                                          "llm": llm.describe(), **RUNNER.snapshot()})
         if not parts:
             return self._send_html(index_page(), head)
-        if parts == ["extension.zip"]:
-            base = request_base()
-            if base in {f"http://{h}" for h in LOCAL_HOSTS}:
-                # 이 PC 에서 받은 zip 을 노트북에 옮겨 쓰는 경우: 127.0.0.1 은 노트북 자신이 되므로 Tailscale 주소를 넣는다
-                base = laptop_base() or base
-            body = extension_zip(base)
-            self.send_response(200)
-            self.send_header("Content-Type", "application/zip")
-            self.send_header("Content-Disposition", 'attachment; filename="extension.zip"')
-            self.send_header("Content-Length", str(len(body)))
-            self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            if not head:
-                self.wfile.write(body)
-            return
         if len(parts) == 3 and parts[:2] == ["api", "jobs"] and JOB_ID_RE.match(parts[2]):
             lipsync = (q.get("lipsync") or ["1"])[0] not in ("0", "false")
             return self._send_json(200, RUNNER.status(parts[2], lipsync))
@@ -1109,43 +1054,6 @@ def check_tools() -> list[str]:
     return [exe for exe in ("ffmpeg", "ffprobe", "yt-dlp", "claude") if not shutil.which(exe)]
 
 
-class RemoteServer(ThreadingHTTPServer):
-    """원격 모드(모든 주소에서 들음). 이 PC 자신·Tailscale 대역이 아닌 연결은 받자마자 닫는다:
-    공유기 안 다른 기기가 연결을 잔뜩 열어도 요청마다 스레드가 뜨지 않게(계정 검사는 그다음 Handler._allowed)."""
-
-    def verify_request(self, request, client_address) -> bool:
-        # 이미 아는 다른 계정·태그 기기도 여기서 끊는다(빈 연결을 잔뜩 열어 스레드를 쌓지 못하게, tailscale 은 부르지 않음)
-        return in_tailnet_or_local(client_address[0]) and not TAILNET.known_other(client_address[0])
-
-    def server_bind(self) -> None:
-        # HTTPServer.server_bind 의 getfqdn('::') 는 느리고, 윈도의 SO_REUSEADDR 은 다른 프로세스와 포트를 나눠 쓰게 해서 건너뜀
-        socket.socket.bind(self.socket, self.server_address)
-        self.server_name, self.server_port = "localhost", self.server_address[1]
-
-
-class DualStackServer(RemoteServer):
-    """IPv6 '::' 하나로 IPv4 도 받는다(Tailscale 주소는 100.x 와 fd7a:… 둘 다 있다)."""
-    address_family = socket.AF_INET6
-
-    def server_bind(self) -> None:
-        self.socket.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 0)
-        super().server_bind()
-
-
-def remote_notice() -> None:
-    ts = TAILNET.summary()
-    if ts["running"]:
-        names = [n for n in (ts["name"], *ts["ips"]) if n]
-        print(f"[Tailscale] 계정 {ts['login'] or '?'} · 같은 계정의 노트북에서 이 주소로 쓸 수 있습니다:")
-        for n in names:
-            print(f"    http://{n if ':' not in n else f'[{n}]'}:{PORT}")
-        first = names[0] if ":" not in names[0] else f"[{names[0]}]"
-        print(f"    노트북 크롬에서 http://{first}:{PORT}/extension.zip 를 받아 압축을 풀어 확장으로 올리면 이 PC 로 연결됩니다.")
-    else:
-        print(f"[Tailscale] 아직 연결 전입니다({ts['error'] or '로그인 필요'}). 로그인하면 1분 안에 노트북에서도 쓸 수 있습니다"
-              "(서버를 다시 켤 필요 없음).")
-
-
 def main() -> None:
     global RUNNER
     for stream in (sys.stdout, sys.stderr):
@@ -1164,33 +1072,14 @@ def main() -> None:
         for m in ls_missing:
             print(f"    없음: {m}")
     RUNNER = JobRunner()
-    # Tailscale 이 깔려 있으면 모든 주소에서 듣는다(누가 보냈는지는 요청마다 Handler._allowed 가 본다).
-    # 아직 로그인 전이어도 이렇게 열어 두면 로그인한 뒤 서버를 다시 켜지 않아도 된다.
-    remote = bool(TAILNET.exe) and os.environ.get("DUBAPP_REMOTE", "1") != "0" and not CONTAINER
-    if remote:
-        TAILNET.refresh(min_gap=0)
-        TAILNET.on_change = remote_notice
-        TAILNET.start_watch()
-        try:
-            httpd = DualStackServer(("::", PORT), Handler)
-        except OSError as e:
-            if getattr(e, "winerror", None) == 10048 or e.errno in (98, 10048):  # 포트를 이미 다른 서버가 씀
-                raise
-            print(f"[경고] IPv6 로 듣지 못해 IPv4 로만 듣습니다: {e}")
-            httpd = RemoteServer(("0.0.0.0", PORT), Handler)
-    else:
-        httpd = ThreadingHTTPServer((BIND, PORT), Handler)
+    httpd = ThreadingHTTPServer((BIND, PORT), Handler)
     httpd.daemon_threads = True
     print(f"더빙 서버 준비: http://{HOST}:{PUBLIC_PORT}  (작업 폴더 {JOBS_DIR})")
     print(f"LLM: {llm.describe()}", flush=True)
-    if remote:
-        remote_notice()
-    elif CONTAINER and LOOPBACK_PUBLISHED:
+    if CONTAINER and LOOPBACK_PUBLISHED:
         print(f"[도커] 컨테이너 안 {BIND}:{PORT} 에서 듣고, 이 컨테이너를 띄운 PC 의 http://127.0.0.1:{PUBLIC_PORT} 로만 열려 있습니다.")
     elif CONTAINER:
         print("[도커] compose.yaml 없이 켜져서 컨테이너 안에서 온 요청만 받습니다. 크롬 확장으로 쓰려면 docker compose up 으로 켜 주세요.")
-    else:
-        print("[Tailscale] 이 PC 에서만 씁니다(" + ("DUBAPP_REMOTE=0" if TAILNET.exe else "Tailscale 이 깔려 있지 않음") + ").")
     print("유튜브 영상·쇼츠 오른쪽 아래 '한국어 더빙' 버튼을 누르면 여기서 작업이 돌아갑니다. 끄려면 이 창을 닫으세요.")
     try:
         httpd.serve_forever()

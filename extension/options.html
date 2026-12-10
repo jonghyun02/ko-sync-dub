@@ -26,23 +26,21 @@
 <body>
   <div class="wrap">
     <h1>더빙 서버 설정</h1>
-    <p class="lead">더빙을 실제로 돌리는 PC 를 고릅니다. 노트북에서 쓸 때는 두 기기 모두 같은 계정으로 Tailscale 에 로그인하고,
-      여기에 데스크톱의 Tailscale 이름이나 주소를 넣습니다.</p>
+    <p class="lead">더빙 서버는 이 PC 에서 돕니다. <code>.env</code> 의 <code>DUB_PORT</code> 로 포트를 바꿨을 때만 여기서 주소를 고칩니다.</p>
 
     <label class="f" for="server">서버 주소</label>
-    <input id="server" type="text" spellcheck="false" placeholder="예: desktop, 100.101.102.103, http://desktop.tail1234.ts.net:8765">
-    <div class="hint">포트를 빼면 8765 로 씁니다. 비우면 <span id="fallback"></span> 를 씁니다.</div>
+    <input id="server" type="text" spellcheck="false" placeholder="예: 8770, 127.0.0.1:8770">
+    <div class="hint">이 PC 주소(127.0.0.1, localhost)만 씁니다. 비우면 <span id="fallback"></span> 를 씁니다.</div>
 
     <label class="check"><input id="autoOpen" type="checkbox"> 더빙이 끝나면 결과 화면을 새 탭으로 열기</label>
 
     <div class="row">
       <button id="save" class="primary">저장하고 연결 시험</button>
       <button id="test">연결 시험만</button>
-      <button id="local">이 PC(127.0.0.1)로 되돌리기</button>
+      <button id="local">기본 주소로 되돌리기</button>
     </div>
     <div id="status" hidden></div>
-    <p class="hint">서버 주소를 바꾼 뒤에는 열려 있는 유튜브 탭을 새로고침하세요.
-      노트북에서 쓸 주소는 데스크톱 더빙 서버 창에 나옵니다.</p>
+    <p class="hint">서버 주소를 바꾼 뒤에는 열려 있는 유튜브 탭을 새로고침하세요.</p>
   </div>
   <script src="settings.js"></script>
   <script src="options.js"></script>
