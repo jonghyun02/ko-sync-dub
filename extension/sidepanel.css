@@ -22,8 +22,6 @@ header { padding: 10px 12px 8px; border-bottom: 1px solid #2c2c2c; }
 
 main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
-.guide { padding: 6px 12px; font-size: 11px; color: #bbb; border-bottom: 1px solid #2c2c2c; }
-.guide b { color: #ddd; font-weight: 600; }
 
 .section-head { padding: 6px 12px 4px; font-size: 12px; font-weight: 600; color: #ddd; }
 .section-head .hint { font-weight: 400; color: #777; font-size: 11px; margin-left: 4px; }
@@ -39,7 +37,6 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
   cursor: pointer;
 }
 .script li:hover { background: #262626; }
-.script li.recent { background: #1f3346; }
 .script .n { grid-row: span 2; color: #888; font-size: 11px; text-align: right; padding-top: 1px; }
 .script .en { color: #8a8a8a; font-size: 11px; }
 .script .en .t { color: #6aa9e9; margin-right: 4px; }
@@ -63,10 +60,6 @@ main { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 .msg.agent { align-self: flex-start; background: #2a2a2a; }
 .msg.error { background: #4a2626; }
 .msg.busy { color: #aaa; font-style: italic; }
-.msg .changes { margin: 6px 0 0; padding: 0; list-style: none; font-size: 12px; display: flex; flex-direction: column; gap: 3px; }
-.msg .changes .no { color: #888; margin-right: 4px; }
-.msg .changes .before { color: #888; text-decoration: line-through; }
-.msg .changes .after { color: #c5e1a5; }
 .msg .note { margin-top: 4px; font-size: 11px; color: #ffcc80; }
 .chips { display: flex; flex-wrap: wrap; gap: 6px; }
 .chip { background: #2a2a2a; border: 1px solid #3a3a3a; color: #ddd; border-radius: 14px; padding: 4px 10px; font: inherit; font-size: 12px; cursor: pointer; }

@@ -93,10 +93,6 @@ def _call_stage(c: JobCtx, key: str, state: JobState) -> None:
     if key == "download":
         fn(c.job, c.work, c.st, c.prog)
     elif key in ("separate", "asr", "tts"):
-        if key == "tts":  # 대본 확인을 지나 목소리를 만든다 = 사용자가 대본을 확정함: 대화로 가르친 예시·용어를 채널 기억에
-            import fewshot
-
-            fewshot.commit_to_channel(c.work, c.st.get("channel", ""), c.job_dir.name)
         fn(c.work, c.st, _device(c), c.prog)
     elif key == "translate":
         fn(c.job, c.work, c.st, c.prog, c.gen)

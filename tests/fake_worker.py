@@ -10,7 +10,6 @@ test_offline.py 의 작업 그래프 시험(관문에서 멈추고 이어 가기
 from __future__ import annotations
 
 import json
-import shutil
 import sys
 from pathlib import Path
 
@@ -44,13 +43,6 @@ def stage_asr(work: Path, st: dict, device: str, prog: worker.Progress) -> None:
 
 
 def stage_translate(job: dict, work: Path, st: dict, prog: worker.Progress, gen: int) -> None:
-    shutil.rmtree(work / "chat_snap", ignore_errors=True)  # 진짜 번역처럼 옛 되돌리기 기록은 버린다
-    style = (job.get("style") or "").strip()
-    if style:  # 진짜 실행기처럼 번역 요구를 남겨야 시작 전 대화가 같은 요구인지 견줄 수 있다
-        st["style_agent"] = {"request": style, "summary": "(견본 번역: 말투 요청은 반영 안 됨)",
-                             "speech_level": "", "rules": [], "glossary": {}}
-    else:
-        st.pop("style_agent", None)
     worker.save_manifest(work, "translate", _sample("manifest_translate.json")["segments"])
 
 
