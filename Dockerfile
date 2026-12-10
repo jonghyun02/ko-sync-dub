@@ -2,7 +2,7 @@
 # 한국어 더빙 서버(server/) 실행 환경 이미지.
 # conda 환경 네 개를 미리 만들어 둔다(torch·transformers 판이 서로 달라 한 환경에 못 넣음).
 #   dub         파이썬 3.11, torch 2.11 cu128: 받기·번역·섞기, 서버와 에이전트
-#   front       파이썬 3.11, torch 2.8 cu128: 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3 + 낱말 정렬)
+#   front       파이썬 3.11, torch 2.8 cu128: 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo + 낱말 정렬)
 #   moss        파이썬 3.12, torch 2.9.1 cu128, transformers 5.0: 목소리 합성(MOSS-TTS 4B)
 #   latentsync  파이썬 3.10, torch 2.5.1 cu121: 입모양 합성(LatentSync 1.5)
 # 대상(target) full: GPU 로 더빙 전체(compose 의 dub 서비스)

@@ -59,7 +59,7 @@ APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 
 from config import (  # noqa: E402
-    BIND, CONTAINER, EXTENSION_DIR, EXTRA_HOSTS, GPU_BUSY_MIB, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, WORKER_SCRIPT, latentsync_missing,
+    BIND, CONTAINER, EXTENSION_DIR, GPU_BUSY_MIB, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, WORKER_SCRIPT, latentsync_missing,
     progress_name, result_name)
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import gpu_used_mib, kill_tree, live_owner, new_group_kwargs  # noqa: E402
@@ -76,8 +76,8 @@ VID_PAT = r"[A-Za-z0-9_-]{11}"
 JOB_ID_RE = re.compile(rf"^(?P<vid>{VID_PAT})_\d+-(?:\d+|end)$")
 VIDEO_ID_RE = re.compile(rf"^{VID_PAT}$")
 RESULT_FILES = {"result.mp4", "result_ls.mp4"}
-# 이 PC 를 가리키는 Host 머리글. 컨테이너면 호스트 쪽 포트(PUBLIC_PORT)와 같은 compose 안 서비스 이름(EXTRA_HOSTS)도
-LOCAL_HOSTS = {f"{h}:{p}" for h in ("127.0.0.1", "localhost", "[::1]") for p in {PORT, PUBLIC_PORT}} | EXTRA_HOSTS
+# 이 PC 를 가리키는 Host 머리글. 컨테이너면 호스트 쪽 포트(PUBLIC_PORT)도
+LOCAL_HOSTS = {f"{h}:{p}" for h in ("127.0.0.1", "localhost", "[::1]") for p in {PORT, PUBLIC_PORT}}
 EXIT_LOCKED = 3  # worker: 같은 작업 폴더를 다른 worker 가 잡고 있음
 # 결과 영상 주소에 붙이는 비밀 값. status JSON 은 다른 사이트가 읽을 수 없으므로,
 # 다른 사이트가 <video> 로 "이 영상을 더빙했는지" 떠보지 못한다. 서버를 켤 때마다 바뀐다.
@@ -951,8 +951,7 @@ class Handler(BaseHTTPRequestHandler):
         if not TAILNET.host_ok(host, LOCAL_HOSTS):
             self._send_json(403, {"error": "허용하지 않는 Host"})
             return False
-        # 같은 compose 안 mcp 가 서비스 이름(dub:8765)으로 부르면, 돌려줄 결과 주소는 사람이 여는 호스트 주소로
-        REQ.base = f"http://{HOST}:{PUBLIC_PORT}" if host.lower() in EXTRA_HOSTS else f"http://{host.lower()}"
+        REQ.base = f"http://{host.lower()}"
         return True
 
     def _from_extension_or_local(self, header: str) -> bool:

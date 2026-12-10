@@ -326,7 +326,7 @@ def stage_separate(work: Path, st: dict, device: str, prog: Progress) -> None:
 
 
 def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
-    """WhisperX large-v3 받아쓰기 + 낱말 정렬로 줄 시각을 잡고 참고 목소리를 고른다(pipeline/transcribe.py, 앞단 환경).
+    """WhisperX large-v3-turbo 받아쓰기 + 낱말 정렬로 줄 시각을 잡고 참고 목소리를 고른다(pipeline/transcribe.py, 앞단 환경).
     받아쓰기는 분리 전 원본 소리로(측정한 설정), 참고 목소리는 분리한 목소리에서 자른다."""
     from config import ASR_SCRIPT
 
