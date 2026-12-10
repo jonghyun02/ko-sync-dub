@@ -1195,11 +1195,11 @@ def main() -> None:
     missing = check_tools()
     if missing:
         print(f"[경고] PATH 에서 찾지 못한 도구: {', '.join(missing)}"
-              + ("" if CONTAINER else " (windows-local\\1_install_dubapp.cmd 가 ffmpeg·yt-dlp 를 설치합니다)"))
+              + ("" if CONTAINER else " (ffmpeg·yt-dlp 를 설치하거나 도커로 실행하세요)"))
     ls_missing = latentsync_missing()
     if ls_missing:
         print("[경고] 입모양(LatentSync) 준비가 안 됐습니다. 입모양 없는 더빙은 됩니다."
-              + ("" if CONTAINER else " 입모양까지 하려면 windows-local\\1_install_dubapp.cmd 를 실행하세요."))
+              + ("" if CONTAINER else " 입모양까지 하려면 도커로 실행하거나 DUBAPP_LATENTSYNC_DIR 에 LatentSync 1.5 를 지정하세요."))
         for m in ls_missing:
             print(f"    없음: {m}")
     RUNNER = JobRunner()

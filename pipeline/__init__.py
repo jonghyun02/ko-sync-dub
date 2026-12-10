@@ -7,7 +7,6 @@
     tts.py          MOSS-TTS 4B 목소리 복제 합성
     mix.py          길이 맞추기와 배경음 섞기
     lipsync/        LatentSync 1.5 얼굴 전처리·립싱크 (LatentSync 환경에서 실행)
-    front/          앞단 후보 비교용 원본 스크립트 (RoFormer·WhisperX 는 위 두 파일로 채택, InsightFace 얼굴)
 """
 
 import os

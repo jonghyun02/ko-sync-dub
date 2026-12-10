@@ -26,12 +26,9 @@
 | `server/devkit/` | GPU 없이 대화 에이전트만 개발하는 모드(견본 대본) |
 | `pipeline/` | 더빙 단계: 받기, 분리(RoFormer), 전사(WhisperX), 번역, 목소리(MOSS-TTS), 섞기 |
 | `pipeline/lipsync/` | LatentSync 1.5 얼굴 전처리와 립싱크 실행 도구 |
-| `pipeline/front/` | 앞단 후보 비교용 원본 스크립트(RoFormer 분리, WhisperX 전사, InsightFace 얼굴). 앞의 둘은 `separate.py`·`transcribe.py` 로 채택 |
 | `tests/` | LLM·GPU 없이 도는 시험(가짜 모델·가짜 합성기) |
 | `docker/`, `Dockerfile`, `compose.yaml` | 실행 환경(conda 환경 넷: dub, front, moss, latentsync) |
 | `docs/` | 구조도(`pipeline.puml`, `pipeline.png`) |
-
-`windows-local/`(개발 PC 에서 도커 없이 돌리는 실행 파일)과 `musetalk-colab/`(립싱크 모델 비교 실험)은 제출 구조 밖의 보조 폴더다.
 
 ## 실행
 

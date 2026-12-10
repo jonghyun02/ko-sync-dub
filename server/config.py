@@ -11,7 +11,7 @@ REPO_DIR = APP_DIR.parent
 AGENTS_DIR = APP_DIR / "agents"                      # 대화·스타일 에이전트
 PIPELINE_DIR = REPO_DIR / "pipeline"                 # 구조도 단계(import pipeline.xxx)
 EXTENSION_DIR = REPO_DIR / "extension"               # 크롬 확장(/extension.zip 으로 내려 줌)
-# 윈도 직접 실행(windows-local 설치)이 만드는 가상환경. 도커는 conda 환경이라 없음.
+# 도커 없이 직접 돌릴 때 쓰는 저장소 가상환경. 도커는 conda 환경이라 없음.
 VENV_DIR = REPO_DIR / ".venv"
 # 모델 가중치를 받아 두는 자리(MOSS-TTS 등). 도커는 볼륨을 DUBAPP_MODELS_DIR 로 준다.
 MODELS_DIR = Path(os.environ.get("DUBAPP_MODELS_DIR", REPO_DIR / "models"))
@@ -45,7 +45,7 @@ CLAUDE_TIMEOUT_S = 600
 
 # 영상 받기(yt-dlp). 립싱크 화질 때문에 1080p 까지, h264 우선.
 # 세로 영상(쇼츠 1080x1920, 릴스 720x1280)도 있어서 높이가 아니라 짧은 변(res)으로 1080 까지 고른다.
-# 윈도 직접 실행(windows-local 설치)이 가상환경(.venv)에 늘 최신으로 넣은 것을 먼저 쓴다(PATH 의 오래된 yt-dlp 가 가리지 않게).
+# 직접 실행 때는 가상환경(.venv)에 늘 최신으로 넣은 것을 먼저 쓴다(PATH 의 오래된 yt-dlp 가 가리지 않게).
 # 도커 이미지에는 그 가상환경이 없어서 PATH 의 yt-dlp(conda 환경 dub)를 쓴다.
 # 가상환경의 yt-dlp.exe 는 파이썬 절대 경로가 박힌 실행기라 저장소를 옮기면 깨지므로 python -m yt_dlp 로 부른다.
 # 명령 목록이라 부를 때는 [*YTDLP_CMD, 인자...].
@@ -64,7 +64,7 @@ YTDLP_SORT = "res:1080"
 # 인스타그램이 로그인을 요구할 때만: 브라우저에서 내보낸 cookies.txt 경로(비우면 로그인 없이 받음)
 IG_COOKIES = os.environ.get("DUBAPP_IG_COOKIES", "")
 
-# 받은 그대로 쓰는 외부 프로그램 자리(윈도 직접 실행 때 windows-local 설치가 채움, git 에는 안 올라감)
+# 받은 그대로 쓰는 외부 프로그램 자리(도커 없이 직접 돌릴 때 채움, git 에는 안 올라감)
 THIRD_PARTY_DIR = REPO_DIR / "third_party"
 FFMPEG_DIR = THIRD_PARTY_DIR / "ffmpeg" / "bin"
 
@@ -76,7 +76,7 @@ def _repo_path(value: str) -> Path:
 
 # 립싱크: LatentSync 1.5 (팀 비교 보고서에서 채택, VRAM 약 3.6GB)
 # 도커 이미지는 /opt/LatentSync 와 conda 환경 latentsync 를 DUBAPP_LATENTSYNC_DIR·DUBAPP_LATENTSYNC_PY 로 준다.
-# 아래 기본값은 윈도 직접 실행 때 windows-local 설치가 third_party\LatentSync 에 넣는 자리.
+# 아래 기본값은 도커 없이 직접 돌릴 때 third_party\LatentSync 에 두는 자리.
 LATENTSYNC_DIR = _repo_path(os.environ.get("DUBAPP_LATENTSYNC_DIR") or str(THIRD_PARTY_DIR / "LatentSync"))
 LATENTSYNC_PY = _repo_path(os.environ.get("DUBAPP_LATENTSYNC_PY") or str(LATENTSYNC_DIR / ".venv" / "Scripts" / "python.exe"))
 LIPSYNC_TOOLS = PIPELINE_DIR / "lipsync"
