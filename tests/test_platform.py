@@ -20,7 +20,7 @@ APP = Path(__file__).resolve().parents[1] / "server"
 sys.path.insert(0, str(APP))
 import config  # noqa: E402,F401  (server/agents 와 pipeline 을 sys.path 에 넣는다)
 
-import remote  # noqa: E402
+import access  # noqa: E402
 import winproc  # noqa: E402
 from worker import lock_job_dir  # noqa: E402
 
@@ -92,17 +92,24 @@ eth0\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
 
 
 def test_parse_route_table() -> None:
-    assert remote.parse_route_table(ROUTE) == [ipaddress.ip_network("172.18.0.0/16")]
+    assert access.parse_route_table(ROUTE) == [ipaddress.ip_network("172.18.0.0/16")]
 
 
 def test_docker_client_check() -> None:
-    nets = remote.parse_route_table(ROUTE)
-    ok = remote.docker_client_ok
+    nets = access.parse_route_table(ROUTE)
+    ok = access.docker_client_ok
     assert ok("127.0.0.1", False, nets)[0]  # 컨테이너 안(healthcheck, docker exec)은 언제나
     assert not ok("172.18.0.1", False, nets)[0]  # compose 표시 없이 켜면 밖에서 온 것은 거절
     assert ok("172.18.0.1", True, nets)[0]  # 호스트에서 온 요청(도커 게이트웨이)
     assert not ok("192.168.0.23", True, nets)[0]  # 같은 공유기의 다른 기기(리눅스 도커는 원래 주소가 남음)
     assert not ok("garbage", True, nets)[0]
+
+
+def test_local_gate() -> None:
+    ok = access.LocalGate().client_ok
+    assert ok("127.0.0.1")[0] and ok("::1")[0] and ok("::ffff:127.0.0.1")[0]  # 이 PC 자신
+    assert not ok("100.101.102.103")[0]  # 다른 기기는 받지 않음
+    assert not ok("192.168.0.23")[0] and not ok("garbage")[0]
 
 
 def main() -> int:

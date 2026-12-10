@@ -1,5 +1,5 @@
 // 유튜브 플레이어 위에 덮는 더빙 결과 재생 화면(확장 페이지라 더빙 서버 영상을 불러올 수 있다).
-// 더빙 서버는 이 PC(127.0.0.1) 또는 Tailscale 로 이어진 데스크톱(settings.js).
+// 더빙 서버는 이 PC 의 서버(settings.js).
 // 결과 주소(비밀 값 ?t= 포함)는 이 화면의 주소가 아니라, 뜬 뒤 부모 페이지의 확장 스크립트가 메시지로 보내 준다
 // (iframe 주소는 페이지 스크립트가 DOM 에서 읽을 수 있으므로).
 const params = new URLSearchParams(location.search);

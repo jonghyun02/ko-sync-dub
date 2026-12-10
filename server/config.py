@@ -10,7 +10,6 @@ APP_DIR = Path(__file__).resolve().parent          # server/
 REPO_DIR = APP_DIR.parent
 AGENTS_DIR = APP_DIR / "agents"                      # 대화·스타일 에이전트
 PIPELINE_DIR = REPO_DIR / "pipeline"                 # 구조도 단계(import pipeline.xxx)
-EXTENSION_DIR = REPO_DIR / "extension"               # 크롬 확장(/extension.zip 으로 내려 줌)
 # 도커 없이 직접 돌릴 때 쓰는 저장소 가상환경. 도커는 conda 환경이라 없음.
 VENV_DIR = REPO_DIR / ".venv"
 # 모델 가중치를 받아 두는 자리(MOSS-TTS 등). 도커는 볼륨을 DUBAPP_MODELS_DIR 로 준다.
@@ -32,7 +31,7 @@ PORT = int(os.environ.get("DUBAPP_PORT", "8765"))
 CONTAINER = os.environ.get("DUBAPP_CONTAINER", "0") == "1"
 BIND = os.environ.get("DUBAPP_BIND", "0.0.0.0" if CONTAINER else HOST)
 PUBLIC_PORT = int(os.environ.get("DUBAPP_PUBLIC_PORT", str(PORT)))
-# compose.yaml 이 "포트를 호스트의 127.0.0.1 에만 열었다"는 표시로 1 을 준다. 없으면 컨테이너 밖 요청은 받지 않는다(remote.docker_client_ok).
+# compose.yaml 이 "포트를 호스트의 127.0.0.1 에만 열었다"는 표시로 1 을 준다. 없으면 컨테이너 밖 요청은 받지 않는다(access.docker_client_ok).
 LOOPBACK_PUBLISHED = os.environ.get("DUBAPP_LOOPBACK_PUBLISHED", "0") == "1"
 
 # LLM 은 Claude API 또는 OpenAI API. 키는 환경변수(도커는 .env)의 ANTHROPIC_API_KEY 또는 OPENAI_API_KEY.
