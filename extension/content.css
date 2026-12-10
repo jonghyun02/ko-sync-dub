@@ -65,12 +65,3 @@
   z-index: 80;
   background: #000;
 }
-
-/* 인스타그램: 플레이어 표식이 없어 화면 위에 띄우고, 위치(right·bottom, 결과 화면은 left·top·크기)는 content.js 가 영상 자리에 맞춘다 */
-.ksd-root.ksd-fixed { position: fixed; z-index: 2147483000; }
-.ksd-overlay.ksd-fixed {
-  position: fixed;
-  inset: auto;
-  z-index: 2147483001;
-  border-radius: 4px;
-}

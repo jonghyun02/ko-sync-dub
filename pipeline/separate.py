@@ -1,6 +1,6 @@
 """1단계: Mel-Band RoFormer(Kim, vocals_mel_band_roformer.ckpt) 로 목소리와 배경음을 나눈다(audio-separator).
 
-앞단 환경(pipeline/requirements-front.txt)에서 실행기(server/worker.py)가 띄운다.
+앞단 환경(docker/conda/front-requirements.txt)에서 실행기(server/worker.py)가 띄운다.
 
     python pipeline/separate.py --input work/input/raw_44k.wav --out work/s1_preprocess/roformer
                                 [--model vocals_mel_band_roformer.ckpt] [--model-dir models/audio-separator]

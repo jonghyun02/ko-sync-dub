@@ -1,17 +1,14 @@
-"""LLM 백엔드를 한 곳에 모은다.
+"""LLM 호출을 한 곳에 모은다: Claude API(Anthropic SDK) 또는 OpenAI API(OpenAI SDK).
 
-우선: OpenAI 호환 서버(예: Colab 에서 vLLM 으로 띄운 Gemma 4). 주소·키·모델은 server/llm.json
-      ({"backend": "openai", "base_url": ".../v1", "api_key": "...", "model": "..."})
-대체: claude -p (구독 로그인). llm.json 이 없거나, Gemma 서버가 꺼져 있거나, 호출이 실패하면 여기로 넘어간다.
+키는 환경변수(도커는 .env): ANTHROPIC_API_KEY 가 있으면 Claude, 없고 OPENAI_API_KEY 만 있으면 OpenAI,
+둘 다 없으면 부를 때 '키가 없다'는 LLMError(provider()).
+모델은 config.py: Claude 는 번역 쪽 CLAUDE_MODEL·에이전트 CLAUDE_AGENT_MODEL, OpenAI 는 OPENAI_MODEL·OPENAI_AGENT_MODEL.
+OpenAI 는 번역 쪽을 Chat Completions(구조화 출력)로, 에이전트를 Responses API(도구 호출)로 부른다.
 
 쓰는 곳
-  structured(system, user, schema)   한 번 묻고 JSON 받기(번역 후보·지침·점검·합성 검사의 줄이기)
-  agent_models()                     에이전트용 LangChain 채팅 모델과 대체 모델 목록
-                                     (create_agent(model=…) 와 ModelFallbackMiddleware(*대체) 에 넣는다)
-  ClaudeCLIChat                      claude -p 를 LangChain 채팅 모델로 감싼 것(도구 호출은 JSON 으로 흉내)
-
-llm.json 은 호출할 때마다 다시 읽는다. Colab 을 새로 켜서 주소가 바뀌어도 서버를 다시 켤 필요가 없다.
-환경변수가 있으면 파일보다 앞선다: DUBAPP_LLM_BACKEND(openai|claude) DUBAPP_LLM_URL DUBAPP_LLM_KEY DUBAPP_LLM_MODEL
+  structured(system, user, schema)   한 번 묻고 JSON 받기(번역 후보·지침·점검·길이 맞춤)
+  chat_model()                       에이전트(create_agent)에 넣을 LangChain 채팅 모델
+  ClaudeChat                         Claude API 를 LangChain 채팅 모델로 감싼 것(도구는 API 의 tool_use 그대로)
 """
 
 from __future__ import annotations
@@ -20,111 +17,61 @@ import contextlib
 import contextvars
 import json
 import os
-import shutil
-import subprocess
-import tempfile
 import threading
 import time
-import urllib.error
-import urllib.request
-import uuid
-from pathlib import Path
 from typing import Any, Sequence
 
 from langchain_core.callbacks import CallbackManagerForLLMRun
 from langchain_core.language_models.chat_models import BaseChatModel
-from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolMessage
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
 import tracing
-from config import APP_DIR, CLAUDE_MODEL, CLAUDE_TIMEOUT_S
-from jsonio import read_json
+from config import (CLAUDE_AGENT_EFFORT, CLAUDE_AGENT_MODEL, CLAUDE_EFFORT, CLAUDE_MODEL, CLAUDE_TIMEOUT_S,
+                    OPENAI_AGENT_EFFORT, OPENAI_AGENT_MODEL, OPENAI_EFFORT, OPENAI_MODEL)
 
-CONFIG_PATH = Path(os.environ.get("DUBAPP_LLM_CONFIG", str(APP_DIR / "llm.json")))
-DEFAULTS: dict[str, Any] = {
-    "backend": "claude",          # openai = vLLM(Gemma) 우선, claude = claude -p 만
-    "base_url": "",
-    "api_key": "",
-    "model": "",
-    "fallback": "claude",         # openai 가 안 될 때 넘어갈 곳(none 이면 넘어가지 않고 실패)
-    "timeout_s": 120,
-    "temperature": 0.4,
-    # 요청마다 생각(thinking)을 켜고 끄는 vLLM 인자. 모델·버전마다 이름이 달라 llm.json 에서 바꿀 수 있게 둔다.
-    "thinking": {"on": {"chat_template_kwargs": {"enable_thinking": True}},
-                 "off": {"chat_template_kwargs": {"enable_thinking": False}}},
-}
-HEALTH_OK_TTL = 60.0     # 살아 있다고 본 뒤 이만큼은 다시 묻지 않는다
-HEALTH_BAD_TTL = 20.0    # 죽어 있다고 본 뒤 이만큼은 바로 대체로 간다(매번 시간 초과를 기다리지 않게)
+MAX_TOKENS = 16000       # 답이 잘리면(stop_reason max_tokens) 실패로 본다
+NO_KEY_HELP = "API 키가 없습니다. .env(도커) 또는 환경변수에 ANTHROPIC_API_KEY 나 OPENAI_API_KEY 를 넣어 주세요."
+KEY_HELP = "Claude API 키가 맞지 않습니다. .env(도커) 또는 환경변수의 ANTHROPIC_API_KEY 를 확인해 주세요."
+OPENAI_KEY_HELP = "OpenAI API 키가 맞지 않습니다. .env(도커) 또는 환경변수의 OPENAI_API_KEY 를 확인해 주세요."
 
 
 class LLMError(RuntimeError):
     pass
 
 
-# ---------------------------------------------------------------- 설정
-
-def settings() -> dict[str, Any]:
-    cfg = dict(DEFAULTS)
-    cfg.update({k: v for k, v in (read_json(CONFIG_PATH) or {}).items() if v is not None})
-    env = {"backend": "DUBAPP_LLM_BACKEND", "base_url": "DUBAPP_LLM_URL", "api_key": "DUBAPP_LLM_KEY",
-           "model": "DUBAPP_LLM_MODEL"}
-    for k, name in env.items():
-        if os.environ.get(name):
-            cfg[k] = os.environ[name].strip()
-    cfg["backend"] = str(cfg.get("backend") or "claude").lower()
-    if cfg["backend"] == "openai" and not (cfg.get("base_url") and cfg.get("model")):
-        cfg["backend"] = "claude"  # 주소·모델이 없으면 Gemma 를 쓸 수 없다
-    cfg["base_url"] = str(cfg.get("base_url") or "").rstrip("/")
-    return cfg
+def provider() -> str:
+    """키로 고른다: ANTHROPIC_API_KEY 가 있으면 "claude", 없고 OPENAI_API_KEY 만 있으면 "openai", 둘 다 없으면 ""."""
+    if os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        return "claude"
+    if os.environ.get("OPENAI_API_KEY", "").strip():
+        return "openai"
+    return ""
 
 
-def thinking_extra(cfg: dict, thinking: bool) -> dict:
-    t = cfg.get("thinking") or {}
-    return dict(t.get("on" if thinking else "off") or {})
+def _need_provider() -> str:
+    p = provider()
+    if not p:
+        raise LLMError(NO_KEY_HELP)
+    return p
+
+
+def _openai_model(agent: bool) -> str:
+    model = OPENAI_AGENT_MODEL if agent else OPENAI_MODEL
+    if not model:
+        raise LLMError("OpenAI 모델이 정해지지 않았습니다. .env 에 DUBAPP_OPENAI_MODEL 을 넣어 주세요.")
+    return model
 
 
 def describe() -> str:
     """사람에게 보여 줄 한 줄(서버 시작 안내·상태 API)."""
-    cfg = settings()
-    if cfg["backend"] == "openai":
-        return f"Gemma 서버 {cfg['base_url']} ({cfg['model']}), 안 되면 {cfg['fallback']}"
-    return f"claude -p ({CLAUDE_MODEL})"
-
-
-# ---------------------------------------------------------------- Gemma(vLLM) 살아 있는지
-
-_health: dict[str, tuple[float, bool]] = {}
-_health_lock = threading.Lock()
-
-
-def _probe(cfg: dict) -> bool:
-    req = urllib.request.Request(f"{cfg['base_url']}/models",
-                                 headers={"Authorization": f"Bearer {cfg.get('api_key') or 'EMPTY'}"})
-    try:
-        with urllib.request.urlopen(req, timeout=5) as r:
-            return r.status == 200
-    except (urllib.error.URLError, OSError, ValueError):
-        return False
-
-
-def openai_ready(cfg: dict) -> bool:
-    key = cfg["base_url"]
-    with _health_lock:
-        t, ok = _health.get(key, (0.0, False))
-        if time.time() - t < (HEALTH_OK_TTL if ok else HEALTH_BAD_TTL):
-            return ok
-    ok = _probe(cfg)
-    with _health_lock:
-        _health[key] = (time.time(), ok)
-    if not ok:
-        tracing.emit("llm_unreachable", base_url=key)
-    return ok
-
-
-def mark_unhealthy(cfg: dict) -> None:
-    with _health_lock:
-        _health[cfg["base_url"]] = (time.time(), False)
+    p = provider()
+    if p == "openai":
+        return f"OpenAI API (번역 {OPENAI_MODEL or '모델 미지정'}, 에이전트 {OPENAI_AGENT_MODEL or '모델 미지정'})"
+    if p == "claude":
+        return f"Claude API (번역 {CLAUDE_MODEL}, 에이전트 {CLAUDE_AGENT_MODEL})"
+    return "API 키 없음(.env 에 ANTHROPIC_API_KEY 나 OPENAI_API_KEY 를 넣어 주세요)"
 
 
 # ---------------------------------------------------------------- JSON 답 꺼내기
@@ -146,124 +93,159 @@ def extract_json(text: str) -> dict:
     return data
 
 
-# ---------------------------------------------------------------- claude -p
+# ---------------------------------------------------------------- Claude API
+
+_client_obj = None
+_client_lock = threading.Lock()
+
+
+def _client():
+    global _client_obj
+    with _client_lock:
+        if _client_obj is None:
+            import anthropic
+
+            _client_obj = anthropic.Anthropic()  # 키는 ANTHROPIC_API_KEY 에서 읽는다
+        return _client_obj
+
+
+def _create(timeout: float, retries: int = 3, **req: Any):
+    """messages.create 한 번. 과부하·사용량 제한·연결 오류는 SDK 가 retries 번까지 다시 한다."""
+    import anthropic
+
+    try:
+        return _client().with_options(timeout=float(timeout), max_retries=retries).messages.create(**req)
+    except (anthropic.AuthenticationError, anthropic.CredentialsError) as e:
+        raise LLMError(KEY_HELP) from e
+    except anthropic.APIStatusError as e:
+        raise LLMError(f"Claude API 오류({e.status_code}): {e.message}"[:500]) from e
+    except anthropic.APITimeoutError as e:  # APIConnectionError 의 하위라 먼저 잡는다
+        raise LLMError(f"Claude API 가 {timeout:.0f}초 안에 답하지 않았습니다.") from e
+    except anthropic.APIConnectionError as e:
+        raise LLMError(f"Claude API 에 닿지 않습니다: {e}"[:300]) from e
+    except anthropic.AnthropicError as e:
+        raise LLMError(f"Claude API 오류: {e}"[:300]) from e
+
+
+def _check_stop(resp: Any) -> None:
+    if resp.stop_reason == "refusal":
+        cat = getattr(getattr(resp, "stop_details", None), "category", None)
+        raise LLMError(f"Claude 가 이 요청에 답하지 않았습니다(거절{f': {cat}' if cat else ''}).")
+    if resp.stop_reason == "max_tokens":
+        raise LLMError(f"Claude 의 답이 {MAX_TOKENS} 토큰에서 잘렸습니다.")
+
+
+def _text_of(resp: Any) -> str:
+    return "".join(b.text for b in resp.content if b.type == "text")
+
+
+def _usage(resp: Any) -> dict:
+    u = resp.usage
+    return {"tokens_in": u.input_tokens, "tokens_out": u.output_tokens,
+            "cache_read": getattr(u, "cache_read_input_tokens", None)}
+
+
+# 구조화 출력이 받지 않는 제약(숫자·글자 수·배열 길이). 빼고 보내고, 지키는 일은 프롬프트와 코드가 맡는다.
+_UNSUPPORTED = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
+                "minLength", "maxLength", "maxItems", "uniqueItems"}
+
+
+def api_schema(s: Any) -> Any:
+    """Claude 구조화 출력이 받는 모양으로 바꾼다: 모든 object 에 additionalProperties false, 안 받는 제약은 뺀다."""
+    if isinstance(s, list):
+        return [api_schema(x) for x in s]
+    if not isinstance(s, dict):
+        return s
+    out: dict[str, Any] = {}
+    for k, v in s.items():
+        if k in _UNSUPPORTED or (k == "minItems" and isinstance(v, int) and v > 1):
+            continue
+        out[k] = {name: api_schema(p) for name, p in v.items()} if k == "properties" else api_schema(v)
+    if out.get("type") == "object":
+        out["additionalProperties"] = False
+    return out
+
 
 def call_claude(system: str, user: str, schema: dict, model: str = CLAUDE_MODEL,
-                timeout: int = CLAUDE_TIMEOUT_S, attempts: int = 3) -> tuple[dict, dict]:
-    """claude -p 를 도구 없이 한 번 부르고 (구조화 출력, 메타) 를 돌려준다.
+                timeout: float = CLAUDE_TIMEOUT_S, effort: str = CLAUDE_EFFORT) -> tuple[dict, dict]:
+    """Claude API 를 도구 없이 한 번 부르고 (구조화 출력, 메타) 를 돌려준다.
 
-    system 은 명령줄 인자로 가므로 짧아야 한다(Windows 명령줄은 32,767자까지). 긴 내용은 user(표준 입력)로."""
-    exe = shutil.which("claude")
-    if not exe:
-        raise LLMError("claude CLI 를 찾을 수 없습니다. Claude Code 설치와 로그인을 확인하세요.")
-    cmd = [
-        exe, "-p", "--model", model,
-        "--safe-mode",            # 사용자 CLAUDE.md·훅·플러그인·메모리를 읽지 않음(로그인은 유지)
-        "--effort", "medium",     # 전역 설정이 xhigh 면 몇 배 느려짐
-        "--tools", "",
-        "--no-session-persistence",
-        "--strict-mcp-config",
-        "--system-prompt", system,
-        "--output-format", "json",
-        "--json-schema", json.dumps(schema, ensure_ascii=False),
-    ]
-    # 구독 로그인으로 쓴다. API 키가 환경에 있으면 CLI 가 그쪽으로 과금하므로 뺀다.
-    env = {k: v for k, v in os.environ.items() if k not in ("CLAUDECODE", "ANTHROPIC_API_KEY")}
-    last_err: Exception | None = None
-    proc = None
-    for attempt in range(max(1, attempts)):  # 과부하·사용량 제한·시간 초과 같은 일시 오류는 기다렸다 다시
-        if attempt:
-            time.sleep(15 * attempt)
-        try:
-            proc = subprocess.run(cmd, input=user, capture_output=True, text=True, encoding="utf-8",
-                                  errors="replace", env=env, timeout=timeout, cwd=tempfile.gettempdir())
-        except subprocess.TimeoutExpired:
-            last_err = LLMError(f"claude 응답 시간 초과({timeout}초)")
-            continue
-        except OSError as e:  # 명령줄이 너무 길거나(WinError 206) 실행 파일 문제: 다시 해도 같다
-            raise LLMError(f"claude 를 실행하지 못했습니다: {e}") from e
-        if proc.returncode != 0:
-            last_err = LLMError(f"claude 실패(exit {proc.returncode}): {(proc.stderr or proc.stdout)[-800:]}")
-            continue
-        break
-    else:
-        assert last_err is not None
-        raise last_err
-    assert proc is not None
-    try:
-        payload = json.loads(proc.stdout)
-    except json.JSONDecodeError as e:
-        raise LLMError(f"claude 출력 해석 실패: {proc.stdout[:300]}") from e
-    if payload.get("is_error"):
-        raise LLMError(f"claude 오류: {payload.get('result')}")
-    data = payload.get("structured_output")
-    if not isinstance(data, dict):
-        data = extract_json(payload.get("result") or "")
-    meta = {
-        "backend": "claude", "model": model,
-        "cost_usd": payload.get("total_cost_usd"),
-        "duration_s": round((payload.get("duration_ms") or 0) / 1000, 1),
-    }
-    return data, meta
-
-
-# ---------------------------------------------------------------- Gemma(vLLM) 구조화 출력
-
-def _openai_client(cfg: dict):
-    from openai import OpenAI
-
-    return OpenAI(base_url=cfg["base_url"], api_key=cfg.get("api_key") or "EMPTY",
-                  timeout=float(cfg.get("timeout_s") or 120), max_retries=1)
-
-
-def _openai_structured(cfg: dict, system: str, user: str, schema: dict, thinking: bool) -> tuple[dict, dict]:
+    시스템 프롬프트는 번역 묶음마다 같으므로 캐시에 둔다(짧아서 캐시 최소 길이에 못 미치면 API 가 그냥 넘긴다)."""
     t0 = time.time()
-    resp = _openai_client(cfg).chat.completions.create(
-        model=cfg["model"],
-        messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-        # vLLM 구조화 출력: 스키마에 맞는 JSON 만 나오게 디코딩을 묶는다
-        response_format={"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}},
-        temperature=float(cfg.get("temperature", 0.4)),
-        extra_body=thinking_extra(cfg, thinking),
-    )
-    msg = resp.choices[0].message
-    data = extract_json(msg.content or "")
+    req: dict[str, Any] = {
+        "model": model, "max_tokens": MAX_TOKENS,
+        "messages": [{"role": "user", "content": user}],
+        "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": api_schema(schema)}},
+    }
+    if system:
+        req["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
+    resp = _create(timeout, **req)
+    _check_stop(resp)
+    data = extract_json(_text_of(resp))
+    return data, {"backend": "claude", "model": model, "duration_s": round(time.time() - t0, 1), **_usage(resp)}
+
+
+# ---------------------------------------------------------------- OpenAI API
+
+_openai_obj = None
+
+
+def _openai_client():
+    """OpenAI 클라이언트 하나(연결 풀을 같이 쓴다). 키는 OPENAI_API_KEY, 주소는 OPENAI_BASE_URL 에서 읽는다."""
+    global _openai_obj
+    with _client_lock:
+        if _openai_obj is None:
+            import openai
+
+            _openai_obj = openai.OpenAI()
+        return _openai_obj
+
+
+def call_openai(system: str, user: str, schema: dict, model: str = "",
+                timeout: float = CLAUDE_TIMEOUT_S, effort: str = OPENAI_EFFORT) -> tuple[dict, dict]:
+    """OpenAI API 를 도구 없이 한 번 부르고 (구조화 출력, 메타) 를 돌려준다. 키는 OPENAI_API_KEY.
+
+    스키마는 strict 없이 준다(선택 속성이 있는 스키마도 받게). 지키는지는 받은 뒤 코드가 본다."""
+    import openai
+
+    model = model or _openai_model(agent=False)
+    t0 = time.time()
+    try:
+        resp = _openai_client().with_options(timeout=float(timeout), max_retries=3).chat.completions.create(
+            model=model,
+            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
+            response_format={"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}},
+            **({"reasoning_effort": effort} if effort else {}),
+        )
+    except openai.AuthenticationError as e:
+        raise LLMError(OPENAI_KEY_HELP) from e
+    except openai.APITimeoutError as e:
+        raise LLMError(f"OpenAI API 가 {timeout:.0f}초 안에 답하지 않았습니다.") from e
+    except openai.OpenAIError as e:
+        raise LLMError(f"OpenAI API 오류: {e}"[:500]) from e
+    choice = resp.choices[0]
+    if getattr(choice.message, "refusal", None):
+        raise LLMError(f"OpenAI 가 이 요청에 답하지 않았습니다: {choice.message.refusal}"[:300])
+    if choice.finish_reason == "length":
+        raise LLMError("OpenAI 의 답이 길이 한도에서 잘렸습니다.")
+    data = extract_json(choice.message.content or "")
     usage = getattr(resp, "usage", None)
-    return data, {"backend": "gemma", "model": cfg["model"], "duration_s": round(time.time() - t0, 1),
+    return data, {"backend": "openai", "model": model, "duration_s": round(time.time() - t0, 1),
                   "tokens_in": getattr(usage, "prompt_tokens", None),
                   "tokens_out": getattr(usage, "completion_tokens", None)}
 
 
-def structured(system: str, user: str, schema: dict, *, thinking: bool = False, purpose: str = "") -> tuple[dict, dict]:
-    """한 번 묻고 스키마 모양의 JSON 을 받는다. Gemma 가 안 되면 claude 로 넘어간다."""
-    cfg = settings()
-    fell_back = ""
-    if cfg["backend"] == "openai":
-        if openai_ready(cfg):
-            try:
-                data, meta = _openai_structured(cfg, system, user, schema, thinking)
-                tracing.emit("structured", purpose=purpose, **meta)
-                return data, meta
-            except Exception as e:  # noqa: BLE001  연결 끊김·시간 초과·이상한 답: 대체로 넘어간다
-                mark_unhealthy(cfg)
-                fell_back = f"{type(e).__name__}: {e}"[:300]
-                print(f"[LLM] Gemma 호출 실패, 대체로 넘어감: {fell_back}", flush=True)
-        else:
-            fell_back = "Gemma 서버에 연결되지 않음"
-        if cfg.get("fallback") != "claude":
-            raise LLMError(f"Gemma 를 쓸 수 없고 대체도 꺼져 있습니다: {fell_back}")
-    data, meta = call_claude(system, user, schema)
-    if fell_back:
-        meta["fallback_from"] = "gemma"
-        meta["fallback_reason"] = fell_back
+def structured(system: str, user: str, schema: dict, *, purpose: str = "") -> tuple[dict, dict]:
+    """한 번 묻고 스키마 모양의 JSON 을 받는다(provider() 가 고른 쪽으로, 키가 없으면 LLMError)."""
+    if _need_provider() == "openai":
+        data, meta = call_openai(system, user, schema)
+    else:
+        data, meta = call_claude(system, user, schema)
     tracing.emit("structured", purpose=purpose, **meta)
     return data, meta
 
 
 # ---------------------------------------------------------------- 에이전트용 채팅 모델
-
-CLI_SYSTEM = ("입력 JSON 의 system 이 당신의 시스템 프롬프트(역할·규칙·지금 상태·도구 사용 방법)이고, conversation 이 "
-              "지금까지의 대화입니다. system 의 지시를 따라 conversation 의 마지막 말에 대한 다음 행동을 정하세요.")
 
 # 대화 한 차례의 마감 시각(에이전트가 모델을 여러 번 부르므로, 한 차례 전체 시간을 묶는다)
 _DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("llm_deadline", default=None)
@@ -284,125 +266,148 @@ def deadline_left() -> float | None:
     return None if d is None else d - time.time()
 
 
-TOOL_PROTOCOL = """
-
-[도구 사용 방법]
-아래 tools 의 도구를 쓸 수 있습니다. 도구를 부르려면 tool_calls 에 name 과 arguments_json(인자를 담은 JSON 객체 글)을 넣으세요.
-서로 기대지 않는 조회 도구는 한 번에 여러 개 불러도 되지만, 대본을 바꾸는 도구는 한 번에 하나만 부르세요.
-도구 결과는 다음 차례에 conversation 의 tool 항목으로 옵니다.
-도구가 더 필요 없으면 tool_calls 를 빈 목록으로 두고 reply 에 사용자에게 할 최종 답을 쓰세요.
-tools:
-"""
+def _plain(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):  # LangChain 내용 블록: 글만 모은다(thinking 등은 뺀다)
+        return "".join(c if isinstance(c, str) else str(c.get("text") or "")
+                       for c in content if isinstance(c, str) or (isinstance(c, dict) and c.get("type") == "text"))
+    return json.dumps(content, ensure_ascii=False)
 
 
-def _render_transcript(messages: Sequence[BaseMessage]) -> tuple[str, list[dict]]:
+def to_api_messages(messages: Sequence[BaseMessage]) -> tuple[str, list[dict]]:
+    """LangChain 메시지 → (system 글, Claude API messages).
+
+    같은 역할이 이어지면 한 메시지로 합친다(동시에 부른 도구들의 결과는 한 user 메시지에 모아야 한다).
+    assistant 차례는 글과 tool_use 만 다시 보낸다. thinking 블록은 보내지 않는다: 에이전트가 부를 때마다
+    시스템 프롬프트(지금 상태)를 다시 만들고 오래된 도구 결과를 지우므로, 보낸 thinking 블록이 앞 내용과
+    어긋나 거절될 수 있다(고친 차례부터 thinking 블록을 빼는 것은 API 가 허용하는 방법)."""
     system_parts: list[str] = []
-    convo: list[dict] = []
-    for m in messages:
-        text = m.content if isinstance(m.content, str) else json.dumps(m.content, ensure_ascii=False)
-        if isinstance(m, SystemMessage):
-            system_parts.append(text)
-        elif isinstance(m, HumanMessage):
-            convo.append({"role": "user", "text": text})
-        elif isinstance(m, AIMessage):
-            item: dict[str, Any] = {"role": "assistant", "text": text}
-            if m.tool_calls:
-                item["tool_calls"] = [{"id": c.get("id"), "name": c["name"], "args": c.get("args", {})}
-                                      for c in m.tool_calls]
-            convo.append(item)
-        elif isinstance(m, ToolMessage):
-            convo.append({"role": "tool", "tool_call_id": m.tool_call_id, "name": getattr(m, "name", ""),
-                          "result": text})
+    out: list[dict] = []
+
+    def add(role: str, blocks: list[dict]) -> None:
+        if not blocks:
+            return
+        if out and out[-1]["role"] == role:
+            out[-1]["content"].extend(blocks)
         else:
-            convo.append({"role": getattr(m, "type", "other"), "text": text})
-    return "\n\n".join(system_parts), convo
+            out.append({"role": role, "content": list(blocks)})
+
+    for m in messages:
+        text = _plain(m.content)
+        if isinstance(m, SystemMessage):
+            if text.strip():
+                system_parts.append(text)
+        elif isinstance(m, ToolMessage):
+            block: dict[str, Any] = {"type": "tool_result", "tool_use_id": m.tool_call_id, "content": text or "(빈 결과)"}
+            if getattr(m, "status", "") == "error":
+                block["is_error"] = True
+            add("user", [block])
+        elif isinstance(m, AIMessage):
+            blocks = [{"type": "text", "text": text.strip()}] if text.strip() else []
+            blocks += [{"type": "tool_use", "id": c["id"], "name": c["name"], "input": c.get("args") or {}}
+                       for c in m.tool_calls or []]
+            add("assistant", blocks)
+        else:  # HumanMessage 와 그 밖
+            add("user", [{"type": "text", "text": text if text.strip() else "(빈 메시지)"}])
+    return "\n\n".join(system_parts), out
 
 
-class ClaudeCLIChat(BaseChatModel):
-    """claude -p 를 LangChain 채팅 모델로 쓴다(대체용).
+class ClaudeChat(BaseChatModel):
+    """Claude API 를 LangChain 채팅 모델로 쓴다(대화 에이전트의 모델).
 
-    claude -p 는 도구를 우리 쪽에서 돌려야 하므로, 도구 목록을 프롬프트에 넣고 '부를 도구'를 JSON 스키마로 받는다.
-    LangChain 에는 보통의 tool_calls 로 돌려주므로 create_agent·ToolNode 가 그대로 돌아간다.
-    """
+    도구는 API 의 tool_use·tool_result 로 주고받고, LangChain 에는 보통의 tool_calls 로 돌려주므로
+    create_agent·ToolNode 가 그대로 돈다. 대화 한 차례의 마감(turn_deadline)을 넘기지 않게 시간 초과를 줄인다."""
 
-    model: str = CLAUDE_MODEL
-    timeout_s: int = 180     # 한 번 부르기(대화 한 차례 전체는 turn_deadline 이 묶음)
+    model: str = CLAUDE_AGENT_MODEL
+    effort: str = CLAUDE_AGENT_EFFORT
+    timeout_s: float = 180   # 한 번 부르기(대화 한 차례 전체는 turn_deadline 이 묶음)
 
     @property
     def _llm_type(self) -> str:
-        return "claude-cli"
+        return "claude-api"
 
     @property
     def _identifying_params(self) -> dict[str, Any]:
-        return {"model": self.model}
+        return {"model": self.model, "effort": self.effort}
 
     def bind_tools(self, tools: Sequence[Any], *, tool_choice: Any = None, **kwargs: Any):
-        return self.bind(tools=[convert_to_openai_tool(t) for t in tools], tool_choice=tool_choice, **kwargs)
+        return self.bind(tools=[convert_to_openai_tool(t) for t in tools], **kwargs)
 
     def _generate(self, messages: list[BaseMessage], stop: list[str] | None = None,
                   run_manager: CallbackManagerForLLMRun | None = None, tools: list[dict] | None = None,
-                  tool_choice: Any = None, **kwargs: Any) -> ChatResult:
-        system, convo = _render_transcript(messages)
-        names = [t["function"]["name"] for t in tools or []]
-        if names:
-            specs = [{"name": t["function"]["name"], "description": t["function"].get("description", ""),
-                      "parameters": t["function"].get("parameters", {})} for t in tools or []]
-            system = system + TOOL_PROTOCOL + json.dumps(specs, ensure_ascii=False, indent=1)
-            schema = {
-                "type": "object",
-                "properties": {
-                    "reply": {"type": "string"},
-                    "tool_calls": {"type": "array", "items": {
-                        "type": "object",
-                        "properties": {"name": {"type": "string", "enum": names}, "arguments_json": {"type": "string"}},
-                        "required": ["name", "arguments_json"]}},
-                },
-                "required": ["reply", "tool_calls"],
-            }
-        else:
-            schema = {"type": "object", "properties": {"reply": {"type": "string"}}, "required": ["reply"]}
-        timeout, attempts = self.timeout_s, 2
-        deadline = _DEADLINE.get()
-        if deadline is not None:
-            left = deadline - time.time()
+                  **kwargs: Any) -> ChatResult:
+        timeout, retries = self.timeout_s, 3
+        left = deadline_left()
+        if left is not None:
             if left < 10:
                 raise LLMError("이번 대화 차례의 시간을 다 썼습니다")
-            timeout = int(min(timeout, left))
-            attempts = 2 if left > 2 * timeout + 20 else 1
-        # 대본·도구 명세가 든 시스템 글은 길어서 명령줄이 아니라 표준 입력으로 보낸다
-        data, meta = call_claude(CLI_SYSTEM, json.dumps({"system": system or "", "conversation": convo},
-                                                        ensure_ascii=False, indent=1),
-                                 schema, model=self.model, timeout=timeout, attempts=attempts)
-        calls = []
-        for c in data.get("tool_calls") or []:
-            if not isinstance(c, dict) or c.get("name") not in names:
-                continue
-            try:
-                args = json.loads(c.get("arguments_json") or "{}")
-            except json.JSONDecodeError:
-                args = {}
-            calls.append({"name": c["name"], "args": args if isinstance(args, dict) else {},
-                          "id": f"call_{uuid.uuid4().hex[:12]}", "type": "tool_call"})
-        msg = AIMessage(content=str(data.get("reply") or ""), tool_calls=calls,
-                        response_metadata={"backend": "claude", "model_name": f"claude-cli:{self.model}",
-                                           "duration_s": meta.get("duration_s")})
+            timeout = min(timeout, left)
+            retries = 1 if left > 2 * timeout + 10 else 0  # SDK 는 시간 초과도 다시 하므로 두 번이 남은 시간에 들 때만
+        system, api_msgs = to_api_messages(messages)
+        req: dict[str, Any] = {"model": self.model, "max_tokens": MAX_TOKENS, "messages": api_msgs,
+                               "output_config": {"effort": self.effort}}
+        if system:
+            req["system"] = system
+        if tools:
+            specs = [{"name": t["function"]["name"], "description": t["function"].get("description", ""),
+                      "input_schema": t["function"].get("parameters") or {"type": "object", "properties": {}}}
+                     for t in tools]
+            specs[-1]["cache_control"] = {"type": "ephemeral"}  # 도구 목록은 매번 같아서 캐시에 둔다
+            req["tools"] = specs
+        t0 = time.time()
+        resp = _create(timeout, retries, **req)
+        _check_stop(resp)
+        calls = [{"name": b.name, "args": dict(b.input or {}), "id": b.id, "type": "tool_call"}
+                 for b in resp.content if b.type == "tool_use"]
+        u = resp.usage
+        msg = AIMessage(content=_text_of(resp), tool_calls=calls,
+                        response_metadata={"backend": "claude", "model_name": resp.model,
+                                           "stop_reason": resp.stop_reason,
+                                           "duration_s": round(time.time() - t0, 1)},
+                        usage_metadata={"input_tokens": u.input_tokens, "output_tokens": u.output_tokens,
+                                        "total_tokens": u.input_tokens + u.output_tokens})
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 
-def _gemma_chat(cfg: dict, thinking: bool) -> BaseChatModel:
-    from langchain_openai import ChatOpenAI
+def _deadline_kwargs(kwargs: dict) -> dict:
+    """OpenAI 에이전트 호출에 차례 마감에 맞춘 요청별 시간 초과를 넣는다(한 번 다시 하므로 남은 시간의 절반)."""
+    left = deadline_left()
+    if left is None:
+        return kwargs
+    if left < 10:
+        raise LLMError("이번 대화 차례의 시간을 다 썼습니다")
+    return {**kwargs, "timeout": min(180.0, left / 2)}
 
-    return ChatOpenAI(model=cfg["model"], base_url=cfg["base_url"], api_key=cfg.get("api_key") or "EMPTY",
-                      timeout=float(cfg.get("timeout_s") or 120), max_retries=1,
-                      temperature=float(cfg.get("temperature", 0.4)), extra_body=thinking_extra(cfg, thinking))
+
+_openai_chat_cls = None
 
 
-def agent_models(thinking: bool = False) -> tuple[BaseChatModel, list[BaseChatModel]]:
-    """(주 모델, 대체 모델들). Gemma 가 살아 있으면 Gemma 를 주 모델로, claude 를 대체로 둔다."""
-    cfg = settings()
-    if cfg["backend"] == "openai" and openai_ready(cfg):
-        fallbacks = [ClaudeCLIChat()] if cfg.get("fallback") == "claude" else []
-        return _gemma_chat(cfg, thinking), fallbacks
-    if cfg["backend"] == "openai" and cfg.get("fallback") != "claude":
-        raise LLMError("Gemma 서버에 연결되지 않고 대체도 꺼져 있습니다.")
-    return ClaudeCLIChat(), []
+def _openai_chat():
+    """ChatOpenAI 에 차례 마감을 더한 클래스(langchain_openai 는 쓸 때만 불러온다)."""
+    global _openai_chat_cls
+    if _openai_chat_cls is None:
+        from langchain_openai import ChatOpenAI
+
+        class DeadlineChatOpenAI(ChatOpenAI):
+            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
+                res = super()._generate(messages, stop=stop, run_manager=run_manager, **_deadline_kwargs(kwargs))
+                for g in res.generations:  # 기록(trace)·대화 기록의 backends 에 쓰인다
+                    g.message.response_metadata["backend"] = "openai"
+                return res
+
+            def _stream(self, messages, stop=None, run_manager=None, **kwargs):
+                return super()._stream(messages, stop=stop, run_manager=run_manager, **_deadline_kwargs(kwargs))
+
+        _openai_chat_cls = DeadlineChatOpenAI
+    return _openai_chat_cls
+
+
+def chat_model() -> BaseChatModel:
+    """에이전트에 넣을 채팅 모델(provider() 가 고른 쪽, 키가 없으면 LLMError). OpenAI 는 LangChain 의 ChatOpenAI.
+
+    OpenAI 는 Responses API 로 부른다(GPT-6 대의 도구 호출은 Responses API 가 기준이다)."""
+    if _need_provider() == "openai":
+        return _openai_chat()(model=_openai_model(agent=True), timeout=180, max_retries=1, use_responses_api=True,
+                              reasoning={"effort": OPENAI_AGENT_EFFORT} if OPENAI_AGENT_EFFORT else None)
+    return ClaudeChat()

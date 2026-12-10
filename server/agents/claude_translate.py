@@ -1,4 +1,4 @@
-"""3단계 번역 후보를 LLM(우선 Colab 의 Gemma 4, 안 되면 claude CLI)으로 만든다.
+"""3단계 번역 후보를 LLM API(Claude 또는 OpenAI, llm.provider)로 만든다.
 
 pipeline/translate.py 는 Anthropic API 키로 문장마다 따로 묻는다. 여기서는 같은 함수 자리
 (`translate_all_segments_with_claude`)를 바꿔 끼워서, 여러 문장을 앞뒤 문맥과 함께 한 번에
@@ -17,7 +17,7 @@ import fewshot
 import llm
 from config import CLAUDE_CHUNK, CLAUDE_MODEL, CLAUDE_PARALLEL
 from jsonio import read_json, write_json_atomic
-from llm import LLMError, call_claude  # noqa: F401  (옛 import 자리: call_claude 는 llm.py 로 옮김)
+from llm import LLMError
 
 SYSTEM_PROMPT = """당신은 영어 영상을 한국어로 더빙하는 전문 더빙 작가입니다.
 눈으로 읽는 자막이 아니라 성우가 소리 내어 말할 한국어 대사를 씁니다.
@@ -70,7 +70,7 @@ def cached_claude(cache_dir: Path | None, system: str, user: str, schema: dict, 
                   purpose: str = "") -> tuple[dict, dict]:
     """같은 요청을 이미 받아 뒀으면 다시 묻지 않는다(중간에 끊긴 작업을 이어 할 때).
 
-    이름은 옛것 그대로지만 이제 llm.structured 를 부른다: llm.json 에 Gemma 서버가 있으면 Gemma, 없거나 실패하면 claude.
+    llm.structured(Claude 또는 OpenAI API)를 부른다.
     salt 는 번역 세대 번호다. 번역을 새로 시작할 때마다 바뀌므로, 같은 스타일로 다시 번역해도 새로 묻고,
     이어 할 때만 같은 세대의 답을 다시 쓴다. complete 가 거짓인 답(문장을 빠뜨린 답 등)은 저장하지 않는다.
     model 인자는 캐시 열쇠에만 남는다(옛 캐시와 겹치지 않게).

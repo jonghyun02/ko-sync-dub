@@ -10,8 +10,6 @@ __pycache__/
 *.mp4
 server/jobs/
 server/local.cmd
-server/llm.json
-server/devkit/jobs/
 # 도커 없이 윈도에서 직접 돌리는 설치·실행 파일(저장소 밖 ko-sync-dub-extra 로 옮김). 다시 넣어 써도 올라가지 않게
 /windows-local/
 /musetalk-colab/

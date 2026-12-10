@@ -92,10 +92,10 @@ class JsonlTracer(BaseCallbackHandler):
         usage = getattr(msg, "usage_metadata", None) or {}
         meta = getattr(msg, "response_metadata", None) or {}
         self._emit("llm", model=self._names.pop(run_id, "") or meta.get("model_name", ""),
-                   backend=meta.get("backend", "openai"), ms=round((time.time() - t0) * 1000) if t0 else None,
+                   backend=meta.get("backend", "claude"), ms=round((time.time() - t0) * 1000) if t0 else None,
                    tokens_in=usage.get("input_tokens"), tokens_out=usage.get("output_tokens"),
                    tool_calls=[c.get("name") for c in (getattr(msg, "tool_calls", None) or [])],
-                   text=_short(getattr(msg, "content", "") or ""))
+                   text=_short(str(getattr(msg, "text", "") or "")))
 
     def on_llm_error(self, error: BaseException, *, run_id: UUID, **kw: Any) -> None:
         self._t0.pop(run_id, None)

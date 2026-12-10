@@ -22,7 +22,7 @@ for _p in (APP_DIR, AGENTS_DIR, REPO_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(1, str(_p))
 JOBS_DIR = Path(os.environ.get("DUBAPP_JOBS_DIR", APP_DIR / "jobs"))
-WORKER_SCRIPT = Path(os.environ.get("DUBAPP_WORKER", APP_DIR / "worker.py"))  # 화면 시험 때만 바꿈
+WORKER_SCRIPT = APP_DIR / "worker.py"
 
 HOST = "127.0.0.1"
 PORT = int(os.environ.get("DUBAPP_PORT", "8765"))
@@ -37,14 +37,26 @@ EXTRA_HOSTS = {h.strip().lower() for h in os.environ.get("DUBAPP_EXTRA_HOSTS", "
 # compose.yaml 이 "포트를 호스트의 127.0.0.1 에만 열었다"는 표시로 1 을 준다. 없으면 컨테이너 밖 요청은 받지 않는다(remote.docker_client_ok).
 LOOPBACK_PUBLISHED = os.environ.get("DUBAPP_LOOPBACK_PUBLISHED", "0") == "1"
 
-# 번역은 claude CLI(구독 로그인)로. ANTHROPIC_API_KEY 가 있어도 같은 길로 간다.
-CLAUDE_MODEL = os.environ.get("DUBAPP_CLAUDE_MODEL", "sonnet")
-CLAUDE_CHUNK = 25          # claude 한 번에 넘기는 문장 수
-CLAUDE_PARALLEL = 3        # 동시에 띄우는 claude 수
-CLAUDE_TIMEOUT_S = 600
+# LLM 은 Claude API 또는 OpenAI API. 키는 환경변수(도커는 .env)의 ANTHROPIC_API_KEY 또는 OPENAI_API_KEY.
+# ANTHROPIC_API_KEY 가 있으면 claude, 없고 OPENAI_API_KEY 만 있으면 openai, 둘 다 없으면 '키가 없다'(llm.provider).
+# 번역·스타일·길이 맞춤(한 번 묻고 JSON 받기)은 싸고 빠른 모델로, 추론 수준(low·medium·high·xhigh·max)도 낮게.
+CLAUDE_MODEL = os.environ.get("DUBAPP_CLAUDE_MODEL", "claude-haiku-5-5")
+CLAUDE_EFFORT = os.environ.get("DUBAPP_CLAUDE_EFFORT", "low")
+# 대화 에이전트(시작 전 대화·대본 대화)는 도구 고르기·판단이 필요해서 따로.
+CLAUDE_AGENT_MODEL = os.environ.get("DUBAPP_CLAUDE_AGENT_MODEL", "claude-sonnet-5-5")
+CLAUDE_AGENT_EFFORT = os.environ.get("DUBAPP_CLAUDE_AGENT_EFFORT", "medium")
+# OpenAI 를 쓸 때. 번역 쪽은 GPT-6 Luna(Chat Completions, 추론 수준 none·low·medium·high·xhigh·max),
+# 에이전트는 GPT-6.2 Sol(도구 호출은 Responses API 로, 추론 수준 none 은 받지 않음).
+OPENAI_MODEL = os.environ.get("DUBAPP_OPENAI_MODEL", "gpt-6-luna")
+OPENAI_EFFORT = os.environ.get("DUBAPP_OPENAI_EFFORT", "low")
+OPENAI_AGENT_MODEL = os.environ.get("DUBAPP_OPENAI_AGENT_MODEL", "gpt-6.2-sol")
+OPENAI_AGENT_EFFORT = os.environ.get("DUBAPP_OPENAI_AGENT_EFFORT", "medium")
+CLAUDE_CHUNK = 25          # 번역 한 번에 넘기는 문장 수
+CLAUDE_PARALLEL = 3        # 동시에 보내는 번역 요청 수
+CLAUDE_TIMEOUT_S = 600     # 번역 쪽 요청 한 번의 시간 초과(초)
 
 # 영상 받기(yt-dlp). 립싱크 화질 때문에 1080p 까지, h264 우선.
-# 세로 영상(쇼츠 1080x1920, 릴스 720x1280)도 있어서 높이가 아니라 짧은 변(res)으로 1080 까지 고른다.
+# 세로 영상(쇼츠 1080x1920)도 있어서 높이가 아니라 짧은 변(res)으로 1080 까지 고른다.
 # 직접 실행 때는 가상환경(.venv)에 늘 최신으로 넣은 것을 먼저 쓴다(PATH 의 오래된 yt-dlp 가 가리지 않게).
 # 도커 이미지에는 그 가상환경이 없어서 PATH 의 yt-dlp(conda 환경 dub)를 쓴다.
 # 가상환경의 yt-dlp.exe 는 파이썬 절대 경로가 박힌 실행기라 저장소를 옮기면 깨지므로 python -m yt_dlp 로 부른다.
@@ -61,8 +73,6 @@ def _ytdlp_cmd() -> list[str]:
 YTDLP_CMD = _ytdlp_cmd()
 YTDLP_FORMAT = "bv*[vcodec^=avc1]+ba[ext=m4a]/bv*+ba/b"
 YTDLP_SORT = "res:1080"
-# 인스타그램이 로그인을 요구할 때만: 브라우저에서 내보낸 cookies.txt 경로(비우면 로그인 없이 받음)
-IG_COOKIES = os.environ.get("DUBAPP_IG_COOKIES", "")
 
 # 받은 그대로 쓰는 외부 프로그램 자리(도커 없이 직접 돌릴 때 채움, git 에는 안 올라감)
 THIRD_PARTY_DIR = REPO_DIR / "third_party"
@@ -81,10 +91,8 @@ LATENTSYNC_DIR = _repo_path(os.environ.get("DUBAPP_LATENTSYNC_DIR") or str(THIRD
 LATENTSYNC_PY = _repo_path(os.environ.get("DUBAPP_LATENTSYNC_PY") or str(LATENTSYNC_DIR / ".venv" / "Scripts" / "python.exe"))
 LIPSYNC_TOOLS = PIPELINE_DIR / "lipsync"
 LATENTSYNC_RUNNER = Path(os.environ.get("DUBAPP_LATENTSYNC_RUNNER", LIPSYNC_TOOLS / "run_long.py"))
-# 얼굴 전처리만 따로(대본 확인 동안 미리) 하는 도구와, 그 캐시를 받아 쓰는 립싱크 실행기
+# 얼굴 전처리만 따로(대본 확인 동안 미리) 하는 도구. 그 캐시는 run_long.py --face-cache 가 받아 쓴다
 LATENTSYNC_PREP = Path(os.environ.get("DUBAPP_LATENTSYNC_PREP", LIPSYNC_TOOLS / "prep_faces.py"))
-LATENTSYNC_RUNNER_CACHED = Path(os.environ.get(
-    "DUBAPP_LATENTSYNC_RUNNER_CACHED", LIPSYNC_TOOLS / "run_long_facecache.py"))
 LATENTSYNC_CONFIG = "configs/unet/stage2.yaml"
 LATENTSYNC_CKPT = "checkpoints_v15/latentsync_unet.pt"
 # 립싱크 실행 도구(pipeline/lipsync)는 LatentSync 폴더로 옮겨 가서 도는데, 그 위치를 이 환경변수로 받는다.

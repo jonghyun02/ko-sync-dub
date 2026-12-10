@@ -587,8 +587,6 @@ def run_turn(job_dir: Path, message: str, set_detail: Callable[[str], None], dub
 
     model_override 는 오프라인 시험용(대본대로 답하는 가짜 모델). fitter 는 길이 맞추기(없으면 LLM,
     가짜 모델로 돌릴 때는 맞추지 않음: 시험이 진짜 LLM 을 부르지 않게)."""
-    import os
-
     script = load_script(job_dir)
     if not script or not script_ready(job_dir):
         raise ChatError("번역이 끝나지 않은 대본이에요. 대화창 아래 '다시 시도'로 대본부터 끝내 주세요.")
@@ -599,7 +597,6 @@ def run_turn(job_dir: Path, message: str, set_detail: Callable[[str], None], dub
     tools = make_tools(t, message, set_detail, dub_state, lipsync)
     agent, model_name = agent_kit.build_agent(
         tools, lambda: CHAT_SYSTEM + _state_text(t, dub_state, lipsync),
-        thinking=os.environ.get("DUBAPP_CHAT_THINKING", "0") == "1",
         model_calls=6, tool_calls=10, model_override=model_override)
     set_detail("생각하는 중")
     history = agent_kit.history_messages(read_chat(job_dir)["messages"][:-1])  # 방금 넣은 사용자 말은 따로

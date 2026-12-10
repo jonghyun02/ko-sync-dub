@@ -4,9 +4,8 @@
 #   docker compose logs -f dub                      서버 로그(첫 실행은 가중치 받는 데 몇 분)
 #   docker compose exec dub bash                    컨테이너 안 셸(conda 환경 dub 이 켜져 있음)
 #   docker compose --profile mcp up -d              MCP 서버(HTTP)도 같이
-#   docker compose --profile dev up dev             GPU 없이 채팅 에이전트 개발(dub 과 같이 켜지 않음)
 #   docker compose down                             끄기(볼륨의 결과·모델은 남음, down -v 는 전부 지움)
-# 값은 .env 에서 바꾼다(.env.example 참고). 로그인 토큰은 .env 에만 두고 이미지에 넣지 않는다.
+# 값은 .env 에서 바꾼다. API 키(ANTHROPIC_API_KEY 또는 OPENAI_API_KEY)는 .env 에만 두고 이미지에 넣지 않는다.
 name: ko-sync-dub
 
 services:
@@ -65,28 +64,7 @@ services:
         condition: service_healthy
     restart: unless-stopped
 
-  dev:
-    image: ${DUB_DEV_IMAGE:-ghcr.io/jonghyun02/ko-sync-dub:dev}
-    build:
-      context: .
-      target: dev
-    profiles: [dev]
-    hostname: ko-sync-dub-dev
-    env_file:
-      - path: .env
-        required: false
-    environment:
-      DUBAPP_PORT: "8765"
-      DUBAPP_PUBLIC_PORT: ${DUB_PORT:-8765}
-      DUBAPP_LOOPBACK_PUBLISHED: "1"
-      DUB_FETCH_MODELS: none   # .env 의 값과 상관없이 개발 모드는 모델을 받지 않음
-    ports:
-      - "127.0.0.1:${DUB_PORT:-8765}:8765"
-    volumes:
-      - jobs-dev:/data/jobs   # 진짜 작업과 섞이지 않게 따로
-
 volumes:
   jobs:
   cache:
   latentsync:
-  jobs-dev:

@@ -3,17 +3,14 @@
 .git
 **/.env
 **/.env.*
-!.env.example
 **/*cookies*.txt
 **/.claude
-**/llm.json
 **/.venv
 **/__pycache__
 **/*.pyc
 .omc
 .pytest_cache
 server/jobs
-server/devkit/jobs
 pipeline/models
 third_party
 work
@@ -25,4 +22,3 @@ docs
 test
 windows-local
 *.mp4
-!server/devkit/placeholder.mp4

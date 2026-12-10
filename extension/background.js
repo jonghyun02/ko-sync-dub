@@ -1,4 +1,4 @@
-// 유튜브·인스타그램 페이지(공개 사이트)에서 바로 더빙 서버를 부르면 CORS·로컬 네트워크 접근 제한에 걸린다.
+// 유튜브 페이지(공개 사이트)에서 바로 더빙 서버를 부르면 CORS·로컬 네트워크 접근 제한에 걸린다.
 // 확장 서비스 워커가 대신 불러 준다(host_permissions 로 허용된 주소만).
 // 서버는 이 PC(127.0.0.1)이거나, Tailscale 로 이어진 데스크톱(설정 화면 또는 server.json)이다.
 // 그리고 사이드 패널(더빙 에이전트 대화창)을 열고, 탭마다 지금 보고 있는 영상·더빙 작업을 기억해 패널에 알려 준다.
@@ -188,8 +188,8 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       // 영상 탭인데 지금 영상에는 더빙 작업이 없음. 이 탭의 옛 작업을 '마지막 작업'으로도 남기지 않는다.
       const key = `tab_${tabId}`;
       // 영상 id·제목은 남겨 둔다: 사이드 패널이 이 영상의 '시작 전 대화'를 연다
-      // 유튜브(일반·쇼츠)는 11자 id, 인스타그램 릴스는 'ig.<게시물 코드>'
-      const vid = typeof msg.vid === 'string' && /^(?:[A-Za-z0-9_-]{11}|ig\.[A-Za-z0-9_-]{5,64})$/.test(msg.vid) ? msg.vid : null;
+      // 유튜브(일반·쇼츠)는 11자 id
+      const vid = typeof msg.vid === 'string' && /^[A-Za-z0-9_-]{11}$/.test(msg.vid) ? msg.vid : null;
       chrome.storage.session.set({ [key]: { none: true, tabId, vid, title: String(msg.title || '').slice(0, 200) } })
         .then(() => chrome.storage.session.get(['last', key]))
         .then((all) => {

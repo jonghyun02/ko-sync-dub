@@ -5,11 +5,9 @@
 #   front       파이썬 3.11, torch 2.8 cu128: 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3 + 낱말 정렬)
 #   moss        파이썬 3.12, torch 2.9.1 cu128, transformers 5.0: 목소리 합성(MOSS-TTS 4B)
 #   latentsync  파이썬 3.10, torch 2.5.1 cu121: 입모양 합성(LatentSync 1.5)
-# 대상(target)
-#   full  GPU 로 더빙 전체(기본, compose 의 dub 서비스)
-#   dev   GPU 없이 채팅 에이전트만 개발(compose 의 dev 서비스, server/devkit)
+# 대상(target) full: GPU 로 더빙 전체(compose 의 dub 서비스)
 # 레이어 순서: 오래 걸리고 잘 안 바뀌는 것(시스템 패키지, conda 환경) 먼저, 자주 바뀌는 것은 뒤에.
-#   Claude Code·deno·LatentSync 코드는 따로 단계(tools, latentsync-src)에서 받아 두고 conda 환경 뒤에 복사한다.
+#   deno·LatentSync 코드는 따로 단계(tools, latentsync-src)에서 받아 두고 conda 환경 뒤에 복사한다.
 #   그래서 이 판들을 올려도 conda 환경은 다시 만들지 않고, 코드만 고치면 마지막 COPY 만 다시 한다.
 
 ARG MINIFORGE_TAG=26.9.4-2
@@ -42,11 +40,6 @@ RUN curl -fsSL -o /tmp/deno.zip \
       "https://github.com/denoland/deno/releases/download/${DENO_VERSION}/deno-x86_64-unknown-linux-gnu.zip" \
  && echo "${DENO_SHA256}  /tmp/deno.zip" | sha256sum -c - \
  && unzip -q /tmp/deno.zip -d /usr/local/bin && rm /tmp/deno.zip && deno --version
-# 번역·대화 에이전트가 부르는 Claude Code CLI(claude -p). 설치 스크립트가 받은 파일의 체크섬을 확인한다.
-# 로그인 토큰은 실행할 때 .env 로 넣는다(이미지에 넣지 않음)
-ARG CLAUDE_CODE_VERSION=2.1.339
-RUN curl -fsSL https://claude.ai/install.sh | bash -s "${CLAUDE_CODE_VERSION}" \
- && /root/.local/bin/claude --version
 
 # ---------------------------------------------------------------- LatentSync 원본 코드(고치지 않음)
 FROM base AS latentsync-src
@@ -73,15 +66,13 @@ RUN --mount=type=cache,target=/root/.cache/pip \
  && conda clean -afy
 
 # 2) moss 환경(목소리 합성)
-COPY docker/conda/moss.yml /build/docker/conda/
-COPY pipeline/requirements-moss.txt /build/pipeline/
+COPY docker/conda/moss.yml docker/conda/moss-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
     conda env create -f /build/docker/conda/moss.yml \
  && conda clean -afy
 
 # 3) front 환경(분리·받아쓰기)
-COPY docker/conda/front.yml /build/docker/conda/
-COPY pipeline/requirements-front.txt /build/pipeline/
+COPY docker/conda/front.yml docker/conda/front-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
     conda env create -f /build/docker/conda/front.yml \
  && conda clean -afy
@@ -112,9 +103,7 @@ RUN conda init bash > /dev/null && echo "conda activate dub" >> /root/.bashrc
 
 # 5) 받아 둔 도구와 LatentSync 코드
 COPY --from=tools /usr/local/bin/deno /usr/local/bin/deno
-COPY --from=tools /root/.local /root/.local
 COPY --from=latentsync-src /opt/LatentSync /opt/LatentSync
-RUN ln -sf /root/.local/bin/claude /usr/local/bin/claude
 
 # 6) 코드(가장 자주 바뀜). 필요한 폴더만 넣는다(.dockerignore 가 그 안의 비밀·작업 폴더를 한 번 더 뺀다)
 COPY server /app/server
@@ -130,32 +119,6 @@ RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/latentsync-python /ap
  && chmod 755 /app/docker/entrypoint.sh \
  && mkdir -p /data/jobs
 
-EXPOSE 8765
-ENTRYPOINT ["/usr/bin/tini", "--", "/app/docker/entrypoint.sh"]
-CMD ["python", "-X", "utf8", "/app/server/server.py"]
-
-# ---------------------------------------------------------------- GPU 없이 채팅 에이전트 개발
-FROM base AS dev
-COPY docker/conda/dev.yml /build/docker/conda/
-COPY server/requirements-agent.txt /build/server/
-RUN --mount=type=cache,target=/root/.cache/pip \
-    conda env create -f /build/docker/conda/dev.yml \
- && conda clean -afy
-ENV PATH=/opt/conda/envs/dub/bin:$PATH \
-    DUBAPP_CONTAINER=1 \
-    DUBAPP_JOBS_DIR=/data/jobs \
-    DUBAPP_WORKER=/app/server/devkit/dev_worker.py \
-    DUB_FETCH_MODELS=none
-RUN conda init bash > /dev/null && echo "conda activate dub" >> /root/.bashrc
-COPY --from=tools /usr/local/bin/deno /usr/local/bin/deno
-COPY --from=tools /root/.local /root/.local
-RUN ln -sf /root/.local/bin/claude /usr/local/bin/claude
-COPY server /app/server
-COPY pipeline /app/pipeline
-COPY extension /app/extension
-COPY tests /app/tests
-COPY docker /app/docker
-RUN sed -i 's/\r$//' /app/docker/entrypoint.sh && chmod 755 /app/docker/entrypoint.sh && mkdir -p /data/jobs
 EXPOSE 8765
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/docker/entrypoint.sh"]
 CMD ["python", "-X", "utf8", "/app/server/server.py"]

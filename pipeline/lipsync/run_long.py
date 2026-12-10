@@ -1,12 +1,15 @@
-"""LatentSync 1.6 를 긴 영상에 12GB 그래픽카드로 돌리는 실행기.
+"""LatentSync 1.5 를 긴 영상에 12GB 그래픽카드로 돌리는 실행기.
 
-원본 scripts/inference.py 와 같은 모델·설정(stage2_512, 20단계, guidance 1.5, DeepCache)을 쓰되
+원본 scripts/inference.py 와 같은 모델·설정(stage2, 20단계, guidance 1.5, DeepCache)을 쓰되
 - 영상 전체를 메모리에 올리지 않고 프레임을 흘려 보내며 16프레임씩 처리해 바로 파일에 씀
 - 결과 얼굴을 GPU 에 쌓지 않음, VAE 는 한 장씩(slicing)
 - 얼굴이 안 잡힌 프레임(청중·슬라이드·작은 얼굴)은 원본 프레임을 그대로 씀(원본은 여기서 멈춤)
 - 얼굴이 끊겼다 다시 잡히면 얼굴 정렬 평활 상태를 초기화
 
-서버는 LatentSync 1.5 로 부른다(--config configs/unet/stage2.yaml --ckpt checkpoints_v15/latentsync_unet.pt).
+--face-cache: prep_faces.py 가 미리 만든 캐시(done.json)가 이 실행과 맞으면 그 video25.mp4 와 정렬된 얼굴을
+그대로 쓰고(InsightFace 를 올리지도 부르지도 않음), 안 맞거나 안 주면 그 자리에서 계산한다. 결과는 어느 쪽이든
+같다. 어느 쪽인지 한 줄 출력하고 progress.json 에 "face_cache": "hit"|"miss" 를 적는다.
+
 LatentSync 저장소 위치는 환경변수 LATENTSYNC_DIR(서버가 넘겨 줌), 없으면 이 저장소의 third_party\\LatentSync.
 """
 
@@ -78,6 +81,60 @@ def probe_frames(path):
     return int(s["nb_read_packets"]), int(s["width"]), int(s["height"])
 
 
+FACE_CACHE_FORMAT = 1  # prep_faces.py 의 FORMAT_VERSION
+
+
+def check_face_cache(cache_dir, args, res):
+    """prep_faces.py 캐시가 이 실행에 맞으면 (done, None), 아니면 (None, 이유)."""
+    done_path = os.path.join(cache_dir, "done.json")
+    if not os.path.isfile(done_path):
+        return None, "done.json 없음(준비 중이거나 실패)"
+    try:
+        with open(done_path, encoding="utf-8") as f:
+            done = json.load(f)
+    except Exception as e:  # noqa: BLE001
+        return None, f"done.json 읽기 실패 {e}"
+    st = os.stat(args.video)
+    want = {"format": FACE_CACHE_FORMAT, "video_size": st.st_size, "video_mtime_ns": st.st_mtime_ns,
+            "start": args.start, "duration": args.duration, "min_face_w": args.min_face_w,
+            "min_face_h": args.min_face_h, "resolution": int(res)}
+    for k, v in want.items():
+        if done.get(k) != v:
+            return None, f"{k} 다름(캐시 {done.get(k)!r}, 지금 {v!r})"
+    if os.path.normcase(str(done.get("video"))) != os.path.normcase(os.path.abspath(args.video)):
+        return None, f"원본 경로 다름(캐시 {done.get('video')!r})"
+    if args.skip_frames:
+        return None, "--skip-frames 사용(평활 상태가 캐시와 달라짐)"
+    for name in ("video25.mp4", "faces.bin", "index.npz"):
+        if not os.path.isfile(os.path.join(cache_dir, name)):
+            return None, f"{name} 없음"
+    for name, key in (("faces.bin", "faces_bin_bytes"), ("video25.mp4", "video25_bytes")):
+        if os.path.getsize(os.path.join(cache_dir, name)) != done.get(key):
+            return None, f"{name} 크기 다름"
+    return done, None
+
+
+def open_face_cache(cache_dir):
+    """ImageProcessor.affine_transform(frame) 대신 쓰는 함수. 같은 (얼굴, box, affine) 을 돌려준다."""
+    idx = np.load(os.path.join(cache_dir, "index.npz"))
+    has_face, offset, length = idx["has_face"], idx["offset"], idx["length"]
+    affine, boxes = idx["affine"], idx["box"]
+    fb = open(os.path.join(cache_dir, "faces.bin"), "rb")
+
+    def get(gi):
+        if gi >= len(has_face):
+            raise SystemExit(f"얼굴 캐시에 프레임 {gi} 가 없음(캐시 {len(has_face)} 프레임)")
+        if not has_face[gi]:
+            raise RuntimeError("Face not detected")
+        fb.seek(int(offset[gi]))
+        face = cv2.imdecode(np.frombuffer(fb.read(int(length[gi])), np.uint8), cv2.IMREAD_UNCHANGED)
+        face = torch.from_numpy(face).permute(2, 0, 1)  # affine_transform 과 같은 h w c -> c h w
+        aff = torch.from_numpy(affine[gi]).to(device="cuda", dtype=torch.float16).unsqueeze(0)
+        return face, [int(v) for v in boxes[gi]], aff
+
+    return get
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", required=True)
@@ -90,17 +147,28 @@ def main():
     ap.add_argument("--guidance", type=float, default=1.5)
     ap.add_argument("--seed", type=int, default=1247)
     ap.add_argument("--no-deepcache", action="store_true")
-    ap.add_argument("--config", default="configs/unet/stage2_512.yaml")
-    ap.add_argument("--ckpt", default="checkpoints/latentsync_unet.pt")
+    ap.add_argument("--config", default="configs/unet/stage2.yaml")
+    ap.add_argument("--ckpt", default="checkpoints_v15/latentsync_unet.pt")
     ap.add_argument("--min-face-w", type=int, default=50, help="원본 기준 50")
     ap.add_argument("--min-face-h", type=int, default=80, help="원본 기준 80")
     ap.add_argument("--skip-frames", type=int, default=0, help="이어 하기: 앞 N 프레임은 이미 처리됨")
     ap.add_argument("--prepend", default="", help="이어 하기: 앞부분 결과 영상(이 뒤에 이어 붙임)")
     ap.add_argument("--synced-name", default="video_synced.mp4")
     ap.add_argument("--frame-log", default="", help="분석용: 입을 합성한 프레임 번호를 json 으로 남김(비우면 안 남김)")
+    ap.add_argument("--face-cache", default="", help="prep_faces.py 캐시 폴더(맞으면 얼굴 검출을 건너뜀)")
     args = ap.parse_args()
     if (args.min_face_w, args.min_face_h) != (50, 80):
         patch_face_size(args.min_face_w, args.min_face_h)
+
+    config = OmegaConf.load(args.config)
+    face_cache, why = (None, "--face-cache 없음")
+    if args.face_cache:
+        face_cache, why = check_face_cache(args.face_cache, args, config.data.resolution)
+    if face_cache is not None:
+        print(f"face cache: hit ({os.path.abspath(args.face_cache)}, 얼굴 {face_cache.get('n_faces')}"
+              f"/{face_cache.get('n_cached')} 프레임)", flush=True)
+    else:
+        print(f"face cache: miss ({why}) -> 얼굴을 그 자리에서 계산", flush=True)
 
     os.makedirs(args.work, exist_ok=True)
     progress_path = os.path.join(args.work, "progress.json")
@@ -114,14 +182,19 @@ def main():
         trim += ["-t", f"{args.duration}"]
     video25 = os.path.join(args.work, "video25.mp4")
     audio16 = os.path.join(args.work, "audio16k.wav")
-    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.video,
-         "-an", "-r", "25", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", video25])
+    if face_cache is not None:
+        video25 = os.path.join(args.face_cache, "video25.mp4")  # 캐시와 같은 명령으로 만든 파일
+    else:
+        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.video,
+             "-an", "-r", "25", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", video25])
     run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.audio,
          "-vn", "-ac", "1", "-ar", "16000", audio16])
     n_video, W, H = probe_frames(video25)
+    if face_cache is not None and (n_video, W, H) != (face_cache.get("n_frames"), face_cache.get("W"),
+                                                       face_cache.get("H")):
+        raise SystemExit(f"얼굴 캐시 video25.mp4 가 done.json 과 다름: {(n_video, W, H)}")
 
     # 2. 모델(scripts/inference.py 와 같음)
-    config = OmegaConf.load(args.config)
     dtype = torch.float16
     scheduler = DDIMScheduler.from_pretrained("configs")
     audio_encoder = Audio2Feature(
@@ -152,8 +225,12 @@ def main():
     res = config.data.resolution
     num_frames = config.data.num_frames
     mask_image = load_fixed_mask(res, config.data.mask_image_path)
+    if face_cache is not None:
+        import latentsync.utils.image_processor as ipm
+        ipm.FaceDetector = lambda device: None  # 캐시 적중: InsightFace 를 올리지 않음(되돌림 정렬기만 씀)
     ip = ImageProcessor(res, device="cuda", mask_image=mask_image)
     restorer = ip.restorer
+    affine_transform = open_face_cache(args.face_cache) if face_cache is not None else None
 
     # 3. 소리 특징
     print("whisper 특징 뽑는 중...", flush=True)
@@ -190,7 +267,8 @@ def main():
         d = stats["frames_done"]
         eta = (el / d * (n_total - d)) if d else None
         info = dict(stats, elapsed_s=round(el, 1), eta_s=round(eta, 1) if eta else None, done=final,
-                    max_vram_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2))
+                    max_vram_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2),
+                    face_cache="hit" if face_cache is not None else "miss")
         with open(progress_path, "w", encoding="utf-8") as f:
             json.dump(info, f, ensure_ascii=False, indent=1)
 
@@ -245,7 +323,7 @@ def main():
             continue
         frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
         try:
-            face, box, aff = ip.affine_transform(frame)
+            face, box, aff = affine_transform(gi) if affine_transform else ip.affine_transform(frame)
         except RuntimeError:
             face = None
         if face is None:
@@ -285,7 +363,7 @@ def main():
     run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-i", final_video,
          *(["-ss", f"{args.start}"] if args.start > 0 else []), "-i", args.audio,
          "-map", "0:v", "-map", "1:a", "-t", f"{seconds:.3f}", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-         "-metadata", "comment=AI-generated voice (dubfit) + AI lip sync (LatentSync " + ("1.5" if "v15" in args.ckpt else "1.6") + ")",
+         "-metadata", "comment=AI-generated voice (dubfit) + AI lip sync (LatentSync 1.5)",
          "-movflags", "+faststart", args.out])
     if args.frame_log:
         with open(args.frame_log, "w", encoding="utf-8") as f:

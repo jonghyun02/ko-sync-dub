@@ -25,7 +25,7 @@ API (POST 는 머리글 X-Dubapp: 1 이 있어야 받는다. 다른 사이트가
   GET  /api/videos/<영상id>/chat   시작 전 대화(요구사항 받기)
   POST /api/videos/<영상id>/chat   {message, title, current_time, duration, is_live, platform}
 
-영상 id 는 유튜브(일반·쇼츠) 11자 id, 인스타그램 릴스는 'ig.<게시물 코드>'.
+영상 id 는 유튜브(일반·쇼츠) 11자 id.
   GET  /media/<id>/<result.mp4|result_ls.mp4>?t=   (Range 지원, &dl=1 이면 파일로 받기)
   GET  /media/<id>/preview/line_XXXX.wav?t=        줄 미리듣기 소리
   GET  /play/<id>/<file>?t=      새 탭용 재생 화면(확장이 작업이 끝나면 이 주소를 새 탭으로 연다)
@@ -70,15 +70,11 @@ import intake_agent  # noqa: E402
 import llm  # noqa: E402
 import preview  # noqa: E402
 
-# 영상 id: 유튜브(일반·쇼츠)는 11자 그대로, 인스타그램은 'ig.' + 게시물 코드(유튜브 id 에 없는 '.' 로 구분).
-# 작업 id = <영상 id>_<시작초>-<끝초|end>. 인스타 코드에도 '_' 가 들어가므로 영상 id 는 뒤의 구간을 떼어 얻는다.
-VID_PAT = r"(?:[A-Za-z0-9_-]{11}|ig\.[A-Za-z0-9_-]{5,64})"
+# 영상 id: 유튜브(일반·쇼츠) 11자 id. 작업 id = <영상 id>_<시작초>-<끝초|end>.
+# 유튜브 id 에도 '_' 가 들어가므로 영상 id 는 앞에서 자르지 않고 뒤의 구간을 떼어 얻는다.
+VID_PAT = r"[A-Za-z0-9_-]{11}"
 JOB_ID_RE = re.compile(rf"^(?P<vid>{VID_PAT})_\d+-(?:\d+|end)$")
 VIDEO_ID_RE = re.compile(rf"^{VID_PAT}$")
-IG_CODE_RE = re.compile(r"^[A-Za-z0-9_-]{5,64}$")
-IG_KINDS = ("reel", "reels", "p", "tv")
-IG_ACCOUNT_KINDS = ("reel", "p", "tv")
-IG_RESERVED = {"stories", "explore", "accounts", "direct", "about", "legal", "developer", "web", "api"}
 RESULT_FILES = {"result.mp4", "result_ls.mp4"}
 # 이 PC 를 가리키는 Host 머리글. 컨테이너면 호스트 쪽 포트(PUBLIC_PORT)와 같은 compose 안 서비스 이름(EXTRA_HOSTS)도
 LOCAL_HOSTS = {f"{h}:{p}" for h in ("127.0.0.1", "localhost", "[::1]") for p in {PORT, PUBLIC_PORT}} | EXTRA_HOSTS
@@ -121,38 +117,8 @@ def youtube_id(url: str) -> str | None:
     return vid if vid and re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) else None
 
 
-def instagram_code(url: str) -> str | None:
-    """인스타그램 릴스·게시물 주소의 코드. /reel/<코드>, /reels/<코드>, /p/<코드>, /tv/<코드>, /<계정>/reel/<코드>."""
-    try:
-        u = urlparse(url.strip())
-    except ValueError:
-        return None
-    host = (u.hostname or "").lower()
-    if host not in ("instagram.com", "www.instagram.com", "m.instagram.com"):
-        return None
-    seg = [s for s in u.path.split("/") if s]
-    # 계정 이름이 앞에 붙은 주소(/<계정>/reel/<코드>/). /stories/… /explore/… 같은 인스타 자체 경로는 계정이 아님
-    if len(seg) >= 3 and seg[1] in IG_ACCOUNT_KINDS and seg[0] not in IG_RESERVED and seg[0] not in IG_KINDS:
-        seg = seg[1:]
-    # /reels/audio/<오디오 id>/ 는 게시물이 아니라 그 소리를 쓴 릴스 목록
-    if len(seg) >= 2 and seg[0] in IG_KINDS and seg[1] != "audio" and IG_CODE_RE.match(seg[1]):
-        return seg[1]
-    return None
-
-
-def video_key(url: str) -> str | None:
-    """주소 → 영상 id(작업 폴더 이름 앞부분). 유튜브(일반·쇼츠)·인스타그램이 아니면 None."""
-    vid = youtube_id(url)
-    if vid:
-        return vid
-    code = instagram_code(url)
-    return f"ig.{code}" if code else None
-
-
 def video_url(vid: str) -> str:
     """영상 id → yt-dlp 에 줄 주소."""
-    if vid.startswith("ig."):
-        return f"https://www.instagram.com/p/{vid[3:]}/"
     return f"https://www.youtube.com/watch?v={vid}"
 
 
@@ -267,9 +233,9 @@ class JobRunner:
 
     # ------------------------------------------------ 요청
     def submit(self, body: dict, from_chat: bool = False) -> tuple[int, dict]:
-        vid = video_key(str(body.get("url", "")))
+        vid = youtube_id(str(body.get("url", "")))
         if not vid:
-            return 400, {"error": "유튜브(쇼츠 포함)나 인스타그램 릴스 주소가 아닙니다."}
+            return 400, {"error": "유튜브(쇼츠 포함) 주소가 아닙니다."}
         try:
             start = max(0, int(float(body.get("start") or 0)))
             end = body.get("end")
@@ -354,7 +320,7 @@ class JobRunner:
         """이 영상으로 한 번이라도 돌린 작업(립싱크 켬/끔 따로)을 최근 순으로."""
         out = []
         for d in JOBS_DIR.glob(f"{vid}_*"):
-            # 인스타 코드에는 '_' 가 들어가서 'ig.ab_*' 가 'ig.ab_cd_0-30' 도 잡는다: 영상 id 가 정확히 같은 것만
+            # 작업 폴더 이름 꼴(<영상 id>_<시작>-<끝>)인 것만
             if not (d.is_dir() and job_vid(d.name) == vid):
                 continue
             for lipsync in (True, False):
@@ -848,11 +814,7 @@ def job_info(job_id: str, lipsync: bool) -> dict:
     job = read_json(job_dir / "job.json") or {}
     st = read_json(job_dir / "state.json") or {}
     start, end = job.get("start", 0), job.get("end")
-    vid = job_vid(job_id) or ""
-    if vid.startswith("ig."):
-        source = video_url(vid)
-    else:
-        source = f"https://www.youtube.com/watch?v={vid}&t={int(start or 0)}s"
+    source = f"{video_url(job_vid(job_id) or '')}&t={int(start or 0)}s"
     return {"title": st.get("title") or job_id, "range": f"{fmt_sec(start)}~{fmt_sec(end) if end else '끝'}",
             "lipsync": lipsync, "source": source, "style": (job.get("style") or "").strip()}
 
@@ -1221,6 +1183,7 @@ def main() -> None:
         httpd = ThreadingHTTPServer((BIND, PORT), Handler)
     httpd.daemon_threads = True
     print(f"더빙 서버 준비: http://{HOST}:{PUBLIC_PORT}  (작업 폴더 {JOBS_DIR})")
+    print(f"LLM: {llm.describe()}", flush=True)
     if remote:
         remote_notice()
     elif CONTAINER and LOOPBACK_PUBLISHED:
@@ -1229,7 +1192,7 @@ def main() -> None:
         print("[도커] compose.yaml 없이 켜져서 컨테이너 안에서 온 요청만 받습니다. 크롬 확장으로 쓰려면 docker compose up 으로 켜 주세요.")
     else:
         print("[Tailscale] 이 PC 에서만 씁니다(" + ("DUBAPP_REMOTE=0" if TAILNET.exe else "Tailscale 이 깔려 있지 않음") + ").")
-    print("유튜브 영상·쇼츠, 인스타그램 릴스 오른쪽 아래 '한국어 더빙' 버튼을 누르면 여기서 작업이 돌아갑니다. 끄려면 이 창을 닫으세요.")
+    print("유튜브 영상·쇼츠 오른쪽 아래 '한국어 더빙' 버튼을 누르면 여기서 작업이 돌아갑니다. 끄려면 이 창을 닫으세요.")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
