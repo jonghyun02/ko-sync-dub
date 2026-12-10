@@ -3,17 +3,20 @@ dubapp 설치(윈도 + NVIDIA GPU). 저장소를 받은 그대로 한 번 실행
 이미 된 것은 확인만 하고 건너뛰므로 중간에 끊겨도 다시 실행하면 이어서 한다. 다 끝나면 third_party\.setup_ok 를 쓴다.
 
   1. 파이썬 3.11 64비트(없으면 winget 으로 설치)
-  2. 저장소 가상환경(.venv): torch cu128, Demucs, faster-whisper (pipeline\requirements.txt,
+  2. 저장소 가상환경(.venv): torch cu128, 서버·번역·섞기 패키지 (pipeline\requirements.txt,
      constraints-dubpipe.txt 의 검증한 판으로 고정)
   3. 에이전트 패키지(LangChain, LangGraph, MCP, BM25, sentence-transformers), uv, deno, 최신 yt-dlp
   4. ffmpeg(PATH 에 없으면 third_party\ffmpeg 에 받음)
   5. LatentSync 1.5(third_party\LatentSync): 코드(고정 커밋), 파이썬 3.10 가상환경, torch cu121, 패키지, 가중치
-  6. MOSS-TTS 4B 가상환경(third_party\MOSS-TTS\.venv): torch 2.9.1 cu128, transformers 5.0.0 (pipeline\requirements-moss.txt)
-  7. claude CLI 확인(설치·로그인은 사람이 함)
+  6. 앞단 가상환경(third_party\front\.venv): torch 2.8.0 cu128, WhisperX 3.8.6, audio-separator(Mel-Band RoFormer)
+     (pipeline\requirements-front.txt)
+  7. MOSS-TTS 4B 가상환경(third_party\MOSS-TTS\.venv): torch 2.9.1 cu128, transformers 5.0.0 (pipeline\requirements-moss.txt)
+  8. claude CLI 확인(설치·로그인은 사람이 함)
 
-받는 양은 처음에 약 20GB(파이썬 패키지 약 13GB, LatentSync 가중치 약 5GB, ffmpeg 약 0.2GB).
+받는 양은 처음에 약 25GB 이상(가상환경 넷의 파이썬 패키지, 그중 앞단 환경이 설치 뒤 약 8GB, LatentSync 가중치 약 5GB, ffmpeg 약 0.2GB).
 pip·uv 내려받기 캐시도 third_party 아래(.pip-cache, .uv-cache)에 두어 C: 가 아닌 저장소 드라이브를 쓴다.
-목소리·받아쓰기 모델(MOSS-TTS 약 16GB, Whisper 등)은 첫 더빙 때 받는다(사용자 폴더의 HF 캐시). 이미 받아 둔
+목소리·받아쓰기·분리 모델(MOSS-TTS 약 16GB, WhisperX large-v3 약 3GB, RoFormer 약 0.9GB)은 첫 더빙 때 받는다
+(HF 캐시는 사용자 폴더, RoFormer 는 저장소 models\audio-separator). 앞단 환경을 이미 만들어 두었으면 DUBAPP_FRONT_PY, 이미 받아 둔
 MOSS 가중치·가상환경이 있으면 DUBAPP_MOSS_MODEL·DUBAPP_MOSS_CODEC·DUBAPP_MOSS_PY 를 windows-local\local.cmd 에 적는다.
 LatentSync 를 이미 다른 곳에 설치했으면 DUBAPP_LATENTSYNC_DIR(와 DUBAPP_LATENTSYNC_PY)를 windows-local\local.cmd 에 적는다.
 저장소 경로에 공백·한글·( ) 는 되지만 [ ] 는 cuDNN 이 DLL 을 못 불러와 안 되므로 처음에 멈춘다(파일 다루기는 -LiteralPath).
@@ -29,7 +32,7 @@ $env:PYTHONIOENCODING = 'utf-8'
 $env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
 $env:HF_HUB_DISABLE_SYMLINKS_WARNING = '1'
 
-$SetupVersion = 4   # 설치 단계가 바뀌면 올린다(2_run_dub_server.cmd 의 SETUP_VER 도 같이). 옛 표시면 setup 을 다시 돈다
+$SetupVersion = 5   # 설치 단계가 바뀌면 올린다(2_run_dub_server.cmd 의 SETUP_VER 도 같이). 옛 표시면 setup 을 다시 돈다
 $Here = $PSScriptRoot                  # windows-local\scripts: 이 설치에만 쓰는 고정 목록·휠·마무리 스크립트
 $Win = Split-Path -Parent $Here       # windows-local: 실행 파일(.cmd)
 $Repo = Split-Path -Parent $Win
@@ -164,15 +167,14 @@ try {
     Ok $py311
 
     # ------------------------------------------------------------------ 저장소 가상환경(.venv)
-    Step '가상환경 .venv(torch cu128, Demucs, faster-whisper)'
+    Step '가상환경 .venv(torch cu128, 서버·번역·섞기)'
     # pipeline\requirements.txt 는 버전이 열려 있어서, 검증한 판 목록으로 묶는다(pip 가 이 환경변수를 따름).
     # pip 는 이 값을 공백으로 끊어 읽으므로 경로 대신 file:/// 주소로 준다(공백·한글은 %XX 로 바뀜)
     $env:PIP_CONSTRAINT = ([Uri]$DubConstraints).AbsoluteUri
     if (-not (Test-File $DubPy)) { Invoke-Checked $py311 @('-m', 'venv', $Venv) }
     if (-not (Test-File $DubPy)) { Fail "가상환경이 만들어지지 않았습니다: $DubPy" }
-    # torch 는 CUDA 판 색인에서 먼저, faster-whisper 가 쓸 CUDA 12 런타임 DLL 도 같이 넣는다
+    # torch 는 CUDA 판 색인에서 먼저(분리·받아쓰기는 앞단 환경, 목소리는 MOSS 환경에서 따로 돈다)
     Invoke-Checked $DubPy @('-m', 'pip', 'install', 'torch', 'torchaudio', '--index-url', $TorchCu128)
-    Invoke-Checked $DubPy @('-m', 'pip', 'install', 'nvidia-cublas-cu12', 'nvidia-cudnn-cu12', 'nvidia-cuda-runtime-cu12')
     Invoke-Checked $DubPy @('-m', 'pip', 'install', '-r', (Join-Path $Repo 'pipeline\requirements.txt'), '--extra-index-url', $TorchCu128)
     Ok $DubPy
 
@@ -307,6 +309,27 @@ try {
 
     Note '가중치 확인(처음이면 약 5GB 받음)'
     Invoke-Checked $LsPy @((Join-Path $Here 'setup_latentsync.py'), $LsDir)
+
+    # ------------------------------------------------------------------ 앞단(분리·받아쓰기)
+    Step '앞단 환경(Mel-Band RoFormer 분리, WhisperX 받아쓰기)'
+    $FrontPyGiven = [bool]$env:DUBAPP_FRONT_PY
+    $FrontPy = if ($FrontPyGiven) { Resolve-RepoPath $env:DUBAPP_FRONT_PY } else { Join-Path $Third 'front\.venv\Scripts\python.exe' }
+    if (-not (Test-File $FrontPy)) {
+        if ($FrontPyGiven) { Fail "DUBAPP_FRONT_PY 가 가리키는 파이썬이 없습니다: $FrontPy" }
+        Note '파이썬 3.11 가상환경 만드는 중'
+        Invoke-Checked $Uv @('venv', '--clear', '--managed-python', '--python', '3.11', (Join-Path $Third 'front\.venv'))
+    }
+    if (-not (Test-Quiet $FrontPy @('-c', 'import sys'))) { Fail "앞단 파이썬이 실행되지 않습니다: $FrontPy" }
+    # whisperx 는 __init__ 이 지연 import 라서 실제로 쓰는 받아쓰기·정렬 모듈까지 올려 본다
+    $frontOk = "import sys, torch, whisperx.asr, whisperx.alignment, audio_separator.separator, soundfile; sys.exit(0 if torch.cuda.is_available() and torch.__version__.startswith('2.8') else 1)"
+    if (Test-Quiet $FrontPy @('-c', $frontOk)) {
+        Ok "앞단 환경 있음: $FrontPy"
+    } else {
+        Invoke-Checked $Uv @('pip', 'install', '--python', $FrontPy, '--index-strategy', 'unsafe-best-match',
+            '-r', (Join-Path $Repo 'pipeline\requirements-front.txt'), '--constraint', (Join-Path $Here 'constraints-front.txt'))
+        if (-not (Test-Quiet $FrontPy @('-c', $frontOk))) { Fail "앞단 환경 확인 실패(torch 2.8 CUDA·whisperx·audio-separator): $FrontPy" }
+        Ok $FrontPy
+    }
 
     # ------------------------------------------------------------------ MOSS-TTS 4B
     Step 'MOSS-TTS 4B(목소리 합성)'

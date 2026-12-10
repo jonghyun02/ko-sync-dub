@@ -1,9 +1,11 @@
 """컨테이너 첫 실행 때 모델 가중치 받기. 이미 있으면 건너뛰고, 받은 것은 볼륨에 남는다.
 
     python docker/fetch_models.py --what lipsync   립싱크: LatentSync 1.5 UNet·whisper tiny, VAE, 얼굴 검출(buffalo_l)
-    python docker/fetch_models.py --what all       위 + 분리(Demucs)·받아쓰기(Whisper)·목소리(MOSS-TTS 4B)·자막 검색(e5)
+    python docker/fetch_models.py --what all       위 + 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3, 정렬 wav2vec2)·
+                                                   목소리(MOSS-TTS 4B)·자막 검색(e5)
 
-LatentSync 쪽은 그 환경의 파이썬(DUBAPP_LATENTSYNC_PY)으로 받아서, 실제로 쓰는 라이브러리와 같은 방식·같은 캐시에 둔다.
+LatentSync·앞단(분리·받아쓰기) 모델은 그 환경의 파이썬(DUBAPP_LATENTSYNC_PY·DUBAPP_FRONT_PY)으로 받아서,
+실제로 쓰는 라이브러리와 같은 방식·같은 캐시에 둔다.
 """
 
 from __future__ import annotations
@@ -18,6 +20,8 @@ from pathlib import Path
 LS_DIR = Path(os.environ.get("DUBAPP_LATENTSYNC_DIR", "/opt/LatentSync"))
 LS_PY = os.environ.get("DUBAPP_LATENTSYNC_PY", "/usr/local/bin/latentsync-python")
 LS_REPO = "ByteDance/LatentSync-1.5"
+FRONT_PY = os.environ.get("DUBAPP_FRONT_PY", "/usr/local/bin/front-python")
+SEPARATOR_MODELS = os.environ.get("DUBAPP_SEPARATOR_MODELS", "/root/.cache/audio-separator")
 UNET_BYTES = 5_072_348_184  # latentsync_unet.pt (1.5) 크기
 
 
@@ -81,16 +85,22 @@ def fetch_pipeline() -> None:
             log(f"  폴더로 준 모델이라 받지 않음: {repo}")
         else:
             snapshot_download(repo)
-    log("받아쓰기(Whisper large-v3-turbo) 받는 중")
-    from faster_whisper import download_model
-
-    download_model("large-v3-turbo")
     log("자막 검색(multilingual-e5-small) 받는 중")
     snapshot_download("intfloat/multilingual-e5-small")
-    log("목소리 분리(Demucs htdemucs) 받는 중")
-    from demucs.pretrained import get_model
-
-    get_model("htdemucs")
+    log("분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3)·낱말 정렬(wav2vec2) 받는 중")
+    # 앞단 환경 파이썬으로 받는다. 받아쓰기 모델은 파일만 받고(불러오지 않음), 정렬 모델은 작아서 CPU 로 한 번 불러 받는다
+    code = (
+        "import sys; sys.path.insert(0, '/app')\n"
+        "from pipeline.config import ASR_LANGUAGE, ASR_MODEL, SEPARATOR_MODEL\n"
+        "from faster_whisper.utils import download_model\n"
+        "download_model(ASR_MODEL)\n"
+        "import whisperx\n"
+        "whisperx.load_align_model(language_code=ASR_LANGUAGE, device='cpu')\n"
+        "import nltk, os\n"
+        "nltk.download('punkt_tab', download_dir=os.environ.get('NLTK_DATA', '/root/.cache/nltk_data'), quiet=True)\n"
+        "from audio_separator.separator import Separator\n"
+        f"Separator(model_file_dir={SEPARATOR_MODELS!r}).download_model_files(SEPARATOR_MODEL)\n")
+    subprocess.run([FRONT_PY, "-c", code], check=True, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""))
     log("더빙 파이프라인 모델 준비 끝")
 
 

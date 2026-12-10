@@ -1,0 +1,11 @@
+#!/bin/sh
+# front conda 환경의 파이썬(서버가 DUBAPP_FRONT_PY 로 부름: pipeline/separate.py·transcribe.py). WhisperX 의 ctranslate2 가
+# 이 환경(torch 2.8 cu128)이 받은 cuBLAS·cuDNN 을 찾도록 LD_LIBRARY_PATH 를 이 환경 nvidia 라이브러리 폴더로 바꿔 끼운다.
+ENV_DIR=/opt/conda/envs/front
+LIBS=""
+for d in "$ENV_DIR"/lib/python3.11/site-packages/nvidia/*/lib; do
+  [ -d "$d" ] && LIBS="${LIBS:+$LIBS:}$d"
+done
+export LD_LIBRARY_PATH="$LIBS"
+export PATH="$ENV_DIR/bin:$PATH"
+exec "$ENV_DIR/bin/python" "$@"

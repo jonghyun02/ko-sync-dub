@@ -93,6 +93,21 @@ LATENTSYNC_CKPT = "checkpoints_v15/latentsync_unet.pt"
 os.environ["LATENTSYNC_DIR"] = str(LATENTSYNC_DIR)
 
 
+# 앞단(분리·받아쓰기): Mel-Band RoFormer(audio-separator) + WhisperX large-v3·낱말 정렬. whisperx 가 torch 2.8 을
+# 요구해서 앞단 가상환경의 파이썬으로 pipeline/separate.py·transcribe.py 를 띄운다. 도커 이미지는 conda 환경 front 를 준다.
+FRONT_PY = _repo_path(os.environ.get("DUBAPP_FRONT_PY") or str(THIRD_PARTY_DIR / "front" / ".venv" / "Scripts" / "python.exe"))
+SEPARATE_SCRIPT = PIPELINE_DIR / "separate.py"
+ASR_SCRIPT = PIPELINE_DIR / "transcribe.py"
+# RoFormer 모델 파일을 받아 두는 곳(처음 분리할 때 약 0.9GB 받음)
+SEPARATOR_MODEL_DIR = _repo_path(os.environ.get("DUBAPP_SEPARATOR_MODELS") or str(REPO_DIR / "models" / "audio-separator"))
+
+
+def front_missing() -> list[str]:
+    """분리·받아쓰기에 필요한데 없는 것(없으면 그 단계에서 멈춤)."""
+    need = {"앞단 가상환경 파이썬": FRONT_PY, "분리 도구": SEPARATE_SCRIPT, "받아쓰기 도구": ASR_SCRIPT}
+    return [f"{name}: {path}" for name, path in need.items() if not Path(path).exists()]
+
+
 # 목소리 합성: MOSS-TTS 4B(MOSS-TTS-Local-Transformer-v1.5, 12GB 카드에 들어가는 판). torch·transformers 판이
 # 저장소 가상환경과 달라서 따로 만든 MOSS 가상환경의 파이썬으로 pipeline/tts.py 를 띄운다.
 # 도커 이미지는 conda 환경 moss 를 DUBAPP_MOSS_PY 로 준다. 모델·코덱은 폴더 경로나 HuggingFace 이름(처음 쓸 때 받음).
@@ -149,8 +164,8 @@ GPU_BUSY_MIB = int(os.environ.get("DUBAPP_GPU_BUSY_MIB", "5000"))
 # 단계: (키, 화면 이름, 진행률 무게)
 STAGES = [
     ("download", "영상 받기", 6),
-    ("separate", "목소리·배경음 분리", 8),
-    ("asr", "영어 받아쓰기", 10),
+    ("separate", "목소리·배경음 분리(RoFormer)", 8),
+    ("asr", "영어 받아쓰기(WhisperX)", 10),
     ("translate", "한국어 대사 만들기", 10),
     ("tts", "한국어 목소리 합성(MOSS-TTS)", 32),
     ("mix", "길이 맞추기·소리 섞기", 4),

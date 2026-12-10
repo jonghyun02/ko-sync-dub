@@ -11,6 +11,7 @@ WORKSPACE_SUBDIRS = [
     "input",
     "s0_media",
     "s1_preprocess",
+    "s2_asr",
     "s2_refs",
     "s4_tts",
     "s4_moss",
@@ -20,7 +21,11 @@ WORKSPACE_SUBDIRS = [
 
 KOREAN_SPS = 4.9
 
-DEFAULT_WHISPER_MODEL = "large-v3-turbo"
+# 앞단(앞단 환경에서 실행): 분리 Mel-Band RoFormer, 받아쓰기 WhisperX large-v3 + 낱말 정렬
+SEPARATOR_MODEL = "vocals_mel_band_roformer.ckpt"   # Kimberley Jensen 의 보컬 모델(audio-separator 가 받음)
+ASR_MODEL = "large-v3"
+ASR_LANGUAGE = "en"
+ASR_BATCH = 16
 DEFAULT_CLAUDE_MODEL_ID = "claude-sonnet-4-6"
 DEFAULT_MAX_CONCURRENCY = 10
 

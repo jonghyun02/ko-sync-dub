@@ -6,3 +6,4 @@
 *.md text eol=lf
 latentsync-python text eol=lf
 moss-python text eol=lf
+front-python text eol=lf

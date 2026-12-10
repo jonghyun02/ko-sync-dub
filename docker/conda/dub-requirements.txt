@@ -36,13 +36,11 @@ ctranslate2==4.9.2
 cycler==0.12.1
 datasets==3.6.0
 decorator==5.3.2
-demucs==4.1.0
 dill==0.3.8
 distro==1.9.0
 docstring_parser==0.18.0
 einops==0.8.2
 fastapi==0.165.2
-faster-whisper==1.2.1
 filelock==4.2.4
 flatbuffers==25.12.19
 fonttools==4.69.1

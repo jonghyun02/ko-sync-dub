@@ -9,7 +9,7 @@
    └─ http://127.0.0.1:8765  (docker compose 의 dub 서비스)
         서버(server.py, 작업은 한 번에 하나씩, 결과 화면 /play/…)
         └─ worker.py  작업 하나(LangGraph 상태 그래프, job_graph.py)
-             받기(yt-dlp) → 분리(Demucs) → 받아쓰기(Whisper) ─┬─ 번역(claude -p) ─┬─ [대본 확인: 멈춤]
+             받기(yt-dlp) → 분리(RoFormer) → 받아쓰기(WhisperX) ─┬─ 번역(claude -p) ─┬─ [대본 확인: 멈춤]
                                                               └─ 얼굴 전처리 띄우기 ┘
              [대본 확인: 사용자는 뜻·말투만, 길이는 길이 맞춤 단계, 고친 줄 미리듣기(MOSS-TTS)]
              [만들기] ─┬─ 목소리(MOSS-TTS 4B) → 길이·소리 섞기 ─┬─ 입모양(LatentSync 1.5) → 마무리
@@ -37,6 +37,7 @@ LLM 이 판단하는 곳(분기, 바깥 증거, 여러 번 주고받기, 글 해
 - **LLM**: 기본은 `claude -p`(구독 로그인, API 키 없음). 도구 고리에서는 Claude 답을 JSON 스키마로 받아 도구 호출로 바꾼다(`llm.ClaudeCLIChat`). `server\llm.json` 을 두면 OpenAI 호환 서버(예: Colab 의 Gemma 4 vLLM, `colab\gemma4_server.ipynb`)를 먼저 쓰고 안 되면 claude 로 넘어간다. 점검은 `check_llm.py`.
 - **대본 확인 관문**: 대본까지만 하는 실행은 그래프를 `script_gate` 에서 멈추고 실행기가 끝난다. "이대로 만들어"로 실행기가 다시 뜨면 `graph.sqlite` 의 체크포인트에서 관문 뒤부터 이어 간다. 번역부터 다시 하는 실행은 처음부터 돌되 끝난 단계는 `state.json` 의 `done` 으로 건너뛴다.
 - **얼굴 전처리**: 받아쓰기가 끝나면 LatentSync 가상환경으로 `pipeline\lipsync\prep_faces.py` 를 실행기와 따로 띄워, 번역·대본 확인 동안 얼굴 검출·정렬 캐시(`work\s6_lipsync\face_cache\`)를 만든다(VRAM 약 0.45GB). 만들기 때 전처리가 없거나 실패했으면 목소리 합성과 나란히 다시 띄우고, 립싱크 단계가 시작할 때 끝나기를 기다린 뒤 `run_long_facecache.py --face-cache` 로 그 부분을 건너뛴다. 캐시가 원본과 맞지 않으면 그 자리에서 계산하고, 결과는 캐시가 없을 때와 바이트 단위로 같다. 취소하면 전처리도 끈다.
+- **분리·받아쓰기(앞단 환경)**: `pipeline/separate.py`(Mel-Band RoFormer, audio-separator)와 `pipeline/transcribe.py`(WhisperX large-v3 float16, 이어서 wav2vec2 낱말 정렬)를 앞단 환경 파이썬(`DUBAPP_FRONT_PY`, torch 2.8)으로 띄운다. 받아쓰기는 분리 전 원본 소리로 한다(공식 자막 기준 측정을 원본 소리로 했음). 정렬된 문장 시각으로 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과 목표 음절 수(x 4.9)를 정하고, 분리한 목소리에서 SNR 이 가장 높은 문장을 참고 목소리로 자른다. 받아쓰기를 다시 하면 줄 구간이 바뀌므로 미리듣기 소리를 버린다.
 - **목소리(MOSS-TTS 4B)**: `pipeline/tts.py` 를 MOSS 환경 파이썬으로 띄운다. 12GB 카드에 언어 모델(bf16 약 7.8GiB)과 소리 코덱을 같이 올리지 않도록 세 번에 나눈다(코덱으로 문장마다 참고 음성 코드 만들기 → 언어 모델로 대사 생성 → 코덱으로 소리 복원). 참고 음성은 그 문장 원래 목소리가 1.5초 이상이고 SNR 12dB 이상이면 그 구간, 아니면 전체 참고 음성. 줄 길이는 번역이 음절 수를 맞춘 자리(`allowed_duration_sec`)를 MOSS 의 길이 지정(토큰 = 초 x 12.5)으로 준다(초당 8음절보다 빠르게는 만들지 않음). 생성 결과는 대사·길이·씨앗·참고 음성 지문으로 `work/s4_moss/` 에 남겨 대사가 바뀐 줄만 다시 만들고, 원본 목소리·참고 음성·모델이 바뀌면(분리를 다시 돌림 등) 캐시를 통째로 비운다. 미리듣기가 언제든 강제로 꺼질 수 있어서 캐시·소리·기록은 임시 파일에 쓴 뒤 바꿔 넣고, 줄마다 결과 기록(`result.json`, 그 소리를 만든 생성 파일과 그때의 대사)을 바로 고친다. 세 번 다 빈 소리가 나온 줄은 짧은 무음으로 채우고 완료 알림에 줄 번호를 알린다.
 - **길이 맞춤(역할 나누기)**: 번역은 처음부터 줄마다 알맞은 음절 수로 만들지만, 사용자가 대화로 뜻·말투를 고치면 길이가 틀어진다. 사용자에게 글자 수를 세게 하지 않고, 고친 줄이 ±15% 를 벗어나면 `length_fit.py` 가 그 줄만 모아 LLM 에 뜻·말투·용어를 지키며 그 범위로 다시 쓰게 한다. 다시 쓴 것이 목표에 더 가까울 때만 받고, LLM 이 실패하면 사용자가 고친 대사를 그대로 둔다. 판정은 코드가 하고, 결과(`length_fitted`)와 검사(verdict)가 에이전트에게 돌아간다.
 - **줄 미리듣기**: 대화로 고친 줄은 서버가 그 줄만 MOSS-TTS 로 합성해 둔다(`preview.py`, 실행기와 따로 사는 프로세스, `work/preview/`). 대화창 대본의 ▶ 로 듣고, 아직 없는 줄은 ♪ 로 만든다(모델을 올리느라 1분쯤). 그래픽카드를 다른 작업·얼굴 전처리·다른 프로그램(`DUBAPP_GPU_BUSY_MIB` 넘게)이 쓰는 중이면 그 줄을 '목소리 기다리는 중'으로 남겨 두었다가 비면 이어서 만들고, 작업을 시작하거나 취소하면 돌던 미리듣기를 끈다. 세 번 다 빈 소리가 나온 줄은 '목소리 실패'로 알린다(대사를 조금 바꾸면 다시 만듦). MOSS 가 없는 환경(채팅 개발 모드)에서는 ♪ 가 나오지 않는다. 합성 캐시를 본 합성과 같이 써서 미리 들은 줄은 '만들기' 때 다시 생성하지 않고 들은 그대로 쓴다. 대사가 다시 바뀐 줄의 옛 소리는 보여 주지 않는다.
@@ -92,6 +93,8 @@ LLM 이 판단하는 곳(분기, 바깥 증거, 여러 번 주고받기, 글 해
 | `graph.sqlite` | 작업 그래프 체크포인트(대본 확인에서 멈춘 자리, 실행 기록) |
 | `work\trace.jsonl` | 단계·에이전트·LLM·도구 호출 기록(한 줄에 하나, 시간·토큰·고른 도구) |
 | `work\face_prep.json`, `work\s6_lipsync\face_cache\` | 따로 띄운 얼굴 전처리(pid·생성 시각)와 그 캐시 |
+| `work\s1_preprocess\roformer\` | 분리한 목소리(`vocals.wav`)와 배경음(`no_vocals.wav`) |
+| `work\s2_asr\` | 받아쓰기 결과(`asr.json`: 줄 목록·참고 목소리, `whisperx.json`: 낱말 시각까지 든 정렬 결과) |
 | `work\s4_moss\` | MOSS-TTS 참고 음성 코드(`ref_<줄>_<구간 지문>.pt`), 생성 캐시(`gen_<줄>_<지문>.pt`), 원본 지문(`source.json`) |
 | `work\s4_tts\` | 합성한 줄 소리(`seg_*_raw.wav`), `result.json`(줄마다 생성 파일·대사·길이·참고 방식) |
 | `work\preview.json`, `work\preview\` | 줄 미리듣기 프로세스(pid·생성 시각)와 그 소리(`line_*.wav`), `result.json`(그때의 대사) |
@@ -170,6 +173,8 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 | `DUBAPP_YTDLP` | PATH 의 `yt-dlp`(conda 환경 dub) |
 | `DUBAPP_LATENTSYNC_PY` | `/usr/local/bin/latentsync-python`(conda 환경 latentsync 로 실행, 이미지가 정함) |
 | `DUBAPP_LATENTSYNC_RUNNER`, `DUBAPP_LATENTSYNC_PREP`, `DUBAPP_LATENTSYNC_RUNNER_CACHED` | `pipeline/lipsync/` 의 실행 도구 |
+| `DUBAPP_FRONT_PY` | `/usr/local/bin/front-python`(conda 환경 front 로 실행, 이미지가 정함): 분리·받아쓰기 |
+| `DUBAPP_SEPARATOR_MODELS` | `/root/.cache/audio-separator`(이미지가 정함, RoFormer 모델 파일 약 0.9GB) |
 | `DUBAPP_MOSS_PY` | `/usr/local/bin/moss-python`(conda 환경 moss 로 실행, 이미지가 정함) |
 | `DUBAPP_MOSS_MODEL`, `DUBAPP_MOSS_CODEC` | `OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5`, `OpenMOSS-Team/MOSS-Audio-Tokenizer-v2`(HF 이름이면 처음 쓸 때 받음, 폴더 경로도 됨) |
 

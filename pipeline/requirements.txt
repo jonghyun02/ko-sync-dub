@@ -1,15 +1,13 @@
 # 더빙 파이프라인(pipeline/) 패키지: 저장소 가상환경(.venv)에 서버·에이전트 패키지와 함께 넣는다.
-# 목소리 합성(MOSS-TTS 4B)은 판이 달라 따로 requirements-moss.txt 로 만든 가상환경에서 돈다.
+# 분리·받아쓰기(RoFormer·WhisperX)는 requirements-front.txt, 목소리 합성(MOSS-TTS 4B)은 requirements-moss.txt 로
+# 만든 가상환경에서 따로 돈다(torch 판이 달라서).
 # 설치(NVIDIA GPU 기준, CUDA 판 torch 먼저):
 #   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
-#   pip install nvidia-cublas-cu12 nvidia-cudnn-cu12 nvidia-cuda-runtime-cu12
 #   pip install -r pipeline/requirements.txt
 
 torch
 torchaudio
 numpy
-faster-whisper
-demucs
 anthropic>=1.0.0,<2.0.0
 safetensors
 pyloudnorm
