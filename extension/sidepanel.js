@@ -1,11 +1,11 @@
 // 사이드 패널(더빙 에이전트 대화창).
-// 1) 시작 전: 유튜브 영상·쇼츠나 인스타그램 릴스를 보며 요구사항(구간·말투·용어·입모양)을 말하면 에이전트가 더빙을 시작한다.
+// 1) 시작 전: 유튜브 영상·쇼츠를 보며 요구사항(구간·말투·용어·입모양)을 말하면 에이전트가 더빙을 시작한다.
 // 2) 대본: 받기·분리·받아쓰기·번역까지 하고 멈추면, 대본을 보며 대화로 다듬는다.
 // 3) 만들기: '이대로 만들어'(또는 버튼)로 목소리·입모양을 만들고, 결과를 본 뒤에도 계속 고칠 수 있다.
 // 서버는 이 PC(127.0.0.1) 또는 Tailscale 로 이어진 데스크톱(settings.js). 끝나면 결과 재생 화면을 새 탭으로 연다.
 const START_HINT = 'docker compose up -d';
 const $ = (id) => document.getElementById(id);
-// 작업 id(<영상 id>_<시작>-<끝>)에서 영상 id. 인스타 영상 id('ig.<코드>')는 길이가 다르고 '_' 도 들어간다
+// 작업 id(<영상 id>_<시작>-<끝>)에서 영상 id. 영상 id 에도 '_' 가 들어가므로 앞에서 자르지 않고 뒤의 구간을 뗀다
 const vidOf = (jobId) => String(jobId).replace(/_\d+-(?:\d+|end)$/, '');
 
 const P = {
@@ -114,7 +114,7 @@ async function load() {
   if (seq !== P.seq) return;
   if (!what) {
     P.mode = null;
-    showEmpty('유튜브 영상·쇼츠나 인스타그램 릴스를 열고 오른쪽 아래 "한국어 더빙" 버튼을 누르세요.\n여기서 구간과 말투 같은 요구사항을 말하면 대본까지 만들어 드리고, 대본을 함께 다듬은 뒤 더빙을 만듭니다.');
+    showEmpty('유튜브 영상·쇼츠를 열고 오른쪽 아래 "한국어 더빙" 버튼을 누르세요.\n여기서 구간과 말투 같은 요구사항을 말하면 대본까지 만들어 드리고, 대본을 함께 다듬은 뒤 더빙을 만듭니다.');
     return;
   }
   const key = what.mode === 'job' ? `job:${what.job.id}` : `intake:${what.intake.vid}`;
@@ -485,7 +485,7 @@ async function send() {
     const info = await sendTo(P.intake.tabId, { type: 'ksd-video-info', vid: P.intake.vid });
     if (!info) {
       r = { ok: false, status: 409, data: { error: '영상 위치를 읽지 못했어요. 영상 페이지를 새로고침한 뒤 다시 말해 주세요.' } };
-    } else if (info.moved) {  // 쓰는 사이 쇼츠·릴스를 넘김: 대화창이 곧 새 영상으로 바뀐다
+    } else if (info.moved) {  // 쓰는 사이 쇼츠를 넘김: 대화창이 곧 새 영상으로 바뀐다
       r = { ok: false, status: 409, data: { error: '다른 영상으로 넘어갔어요. 지금 영상에서 다시 보내 주세요.' } };
     } else if (info.ad) {
       r = { ok: false, status: 409, data: { error: '광고가 끝난 뒤 다시 말해 주세요(지금 위치를 알 수 없어요).' } };

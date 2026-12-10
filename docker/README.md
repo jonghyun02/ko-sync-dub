@@ -1,6 +1,6 @@
 # 도커로 실행하기
 
-더빙 서버(server/)와 파이프라인(pipeline/) 전체를 도커 이미지 하나로 묶었다. 팀원은 이미지를 받고 `docker compose up` 한 줄로 같은 환경을 띄운다. 파이썬·CUDA·ffmpeg·yt-dlp·Claude Code CLI·LatentSync 를 각자 설치하지 않아도 된다.
+더빙 서버(server/)와 파이프라인(pipeline/) 전체를 도커 이미지 하나로 묶었다. 팀원은 이미지를 받고 `docker compose up` 한 줄로 같은 환경을 띄운다. 파이썬·CUDA·ffmpeg·yt-dlp·LatentSync 를 각자 설치하지 않아도 된다.
 
 ## 구성
 
@@ -8,7 +8,6 @@
 |---|---|---|---|
 | `dub` | 더빙 서버(크롬 확장이 부름), 작업 실행기, 입모양 합성. GPU 사용 | 8765 | `docker compose up -d` |
 | `mcp` | MCP 서버(streamable HTTP). 컨테이너 안에서 `http://dub:8765` 로 더빙 서버를 부름 | 8766 | `docker compose --profile mcp up -d` |
-| `dev` | GPU 없이 채팅 에이전트만 개발(받기·분리·목소리·입모양은 견본) | 8765 | `docker compose --profile dev up dev` |
 
 이미지 안의 conda 환경은 둘이다. torch·CUDA 판이 서로 달라 한 환경에 넣을 수 없어서 나눴다.
 
@@ -25,12 +24,12 @@
 - **리눅스**: Docker Engine 과 NVIDIA Container Toolkit.
 - 그래픽카드 메모리 8GB 이상(목소리 합성 약 5.4GB, 입모양 약 3.6GB, 단계별로 따로 씀).
 - 디스크: 이미지와 모델 캐시를 합쳐 약 40GB.
-- Claude Code 구독(번역·대화 에이전트가 `claude -p` 로 씀).
+- LLM API 키 하나(번역·대화 에이전트가 씀): Claude API 키([Claude Console](https://console.anthropic.com)) 또는 OpenAI API 키([OpenAI Platform](https://platform.openai.com)).
 
 ## 처음 한 번
 
-1. 저장소를 받는다(`compose.yaml` 과 `.env.example` 이 필요하다).
-2. 호스트에서 `claude setup-token` 을 실행해 로그인 토큰을 받고, `.env.example` 을 `.env` 로 복사해 `CLAUDE_CODE_OAUTH_TOKEN=` 뒤에 붙인다. `.env` 는 git 과 이미지에 들어가지 않는다.
+1. 저장소를 받는다(`compose.yaml` 이 필요하다).
+2. 저장소 루트에 `.env` 파일을 만들고 키를 적는다. Claude 는 `ANTHROPIC_API_KEY=키`, OpenAI 는 `OPENAI_API_KEY=키`(번역 GPT-6 Luna, 에이전트 GPT-6.2 Sol). Claude 키가 있으면 Claude 를, 없고 OpenAI 키만 있으면 OpenAI 를 쓴다. `.env` 는 git 과 이미지에 들어가지 않는다.
 3. 이미지를 받는다: `docker compose pull`. 레지스트리에 아직 없거나 직접 만들려면 `docker compose build`(약 30~60분).
 4. 켠다: `docker compose up -d`. 첫 실행은 입모양 가중치(약 5.5GB)를 받은 뒤 서버가 뜬다. `docker compose logs -f dub` 에 `더빙 서버 준비` 가 나오고 `docker compose ps` 의 상태가 `healthy` 면 준비된 것이다.
 5. 크롬 확장은 예전과 같다. `chrome://extensions` 에서 개발자 모드를 켜고 `extension` 폴더를 올린다. 서버 주소는 기본값(127.0.0.1:8765) 그대로 둔다.
@@ -88,33 +87,23 @@ claude mcp add --transport http dubapp http://127.0.0.1:8766/mcp
 
 `dub` 이 healthy 가 된 뒤에 뜬다(`depends_on: condition: service_healthy`). MCP 가 돌려주는 결과 주소는 호스트에서 여는 `http://127.0.0.1:8765/...` 로 바꿔서 준다.
 
-## GPU 없이 채팅 에이전트 개발
-
-```bash
-docker compose stop dub                 # 같은 8765 를 쓰므로 먼저 끈다(또는 .env 의 DUB_PORT 를 바꿈)
-docker compose --profile dev up dev
-```
-
-가벼운 이미지(`dev` 대상)라 노트북에서도 된다. 번역은 진짜 claude 를 부른다. 자세한 것은 `server/devkit/README.md`.
-
 ## 막힐 때
 
 - **포트가 이미 쓰임**: 이 PC 에서 다른 프로그램(도커 없이 켠 더빙 서버 등)이 8765 를 쓰고 있으면 겹친다. 하나를 끄거나 `.env` 의 `DUB_PORT` 를 바꾸고 확장 설정(대화창 오른쪽 위 ⚙)의 서버 주소도 같이 바꾼다.
-- **claude 로그인 오류**: `docker compose exec dub claude -p 안녕` 으로 확인한다. 안 되면 `.env` 의 토큰을 다시 받는다.
+- **API 키 오류**: 대화창에 'API 키가 없습니다'나 'Claude(OpenAI) API 키가 맞지 않습니다'가 나오면 `.env` 의 `ANTHROPIC_API_KEY`·`OPENAI_API_KEY` 를 확인하고 `docker compose up -d` 로 다시 켠다(`.env` 는 켤 때 읽는다).
 - **유튜브 받기 403**: yt-dlp 가 낡은 것이다. `docker/conda/dub-requirements.txt` 의 `yt-dlp` 판을 올리고 다시 만든다.
 - **403 "docker compose 로 켜 주세요"**: compose 없이 `docker run` 으로 켠 것이다. 위 "접근 범위" 참고.
-- **이미지 공유**: 이미지 안에 Claude Code 프로그램이 들어 있으니 레지스트리(ghcr.io)에 올릴 때는 비공개 패키지로 두고 팀원에게만 권한을 준다.
 
 ## 강의 내용과 대응
 
 | Day 5 에서 배운 것 | 여기서 |
 |---|---|
-| 이미지 · 컨테이너 · 볼륨 · 네트워크 | 이미지 하나, 서비스 셋(dub·mcp·dev), 볼륨 셋(jobs·cache·latentsync), 서비스 이름 통신(`http://dub:8765`) |
-| 레이어 캐시(의존성 먼저, 코드 나중) | 환경 정의 파일을 먼저 복사해 conda 환경을 만들고, 자주 판을 올리는 Claude Code·deno 는 따로 단계에서 받아 환경 뒤에 복사, 코드는 맨 끝 |
-| 멀티 스테이지 빌드 | `tools`·`latentsync-src` 단계에서 받고 `full`·`dev` 대상이 복사해 씀 |
+| 이미지 · 컨테이너 · 볼륨 · 네트워크 | 이미지 하나, 서비스 둘(dub·mcp), 볼륨 셋(jobs·cache·latentsync), 서비스 이름 통신(`http://dub:8765`) |
+| 레이어 캐시(의존성 먼저, 코드 나중) | 환경 정의 파일을 먼저 복사해 conda 환경을 만들고, 자주 판을 올리는 deno 는 따로 단계에서 받아 환경 뒤에 복사, 코드는 맨 끝 |
+| 멀티 스테이지 빌드 | `tools`·`latentsync-src` 단계에서 받고 `full` 대상이 복사해 씀 |
 | `.dockerignore` | `.env`, 작업 폴더, 모델, 로컬 가상환경을 이미지에서 뺌 |
-| 비밀은 환경변수로 | 로그인 토큰은 `.env` 로 넣고 이미지에 굽지 않음 |
+| 비밀은 환경변수로 | API 키는 `.env` 로 넣고 이미지에 굽지 않음 |
 | 공개는 진입점만 | 8765·8766 만, 그것도 호스트의 127.0.0.1 에만. compose 없이 켜면 닫힌 채로 뜸 |
 | 시작과 준비는 다름, healthcheck | `/api/health` 응답으로 healthy 판정, mcp 는 `service_healthy` 뒤에 시작 |
 | stdio MCP 를 HTTP 로 | `mcp_server.py --http` |
-| 태그 고정(버전 표류 막기) | 바탕 이미지 `miniforge3:26.9.4-2`, Claude Code·deno·LatentSync 커밋·파이썬 패키지 판 전부 고정 |
+| 태그 고정(버전 표류 막기) | 바탕 이미지 `miniforge3:26.9.4-2`, deno·LatentSync 커밋·파이썬 패키지 판 전부 고정 |

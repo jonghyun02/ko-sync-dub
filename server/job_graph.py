@@ -4,7 +4,7 @@
                                └─ face_prep_start ┘   (interrupt)  └─ face_prep ──┘
                                                                      (병렬 가지, 합류)
 
-- 단계 노드: worker 의 stage_* 를 그대로 부른다(개발 모드가 바꿔 끼운 함수도 그대로 쓰이게 부를 때 찾음).
+- 단계 노드: worker 의 stage_* 를 그대로 부른다(시험용 실행기가 바꿔 끼운 함수도 그대로 쓰이게 부를 때 찾음).
   끝난 단계는 state.json 의 done 으로 건너뛴다(이어 하기·--from 은 예전 그대로).
 - script_gate: 대본까지만 하는 실행(--until translate)이면 interrupt() 로 그래프를 멈추고 실행기는 끝난다.
   사람이 대화창에서 대본을 다듬고 '만들기'를 하면 서버가 실행기를 다시 띄우고, 실행기는
@@ -81,7 +81,7 @@ class JobCtx:
 
 def _device(c: JobCtx) -> str:
     if c.device is None:
-        import pipeline.utils  # 개발 모드가 pipeline.utils.resolve_device 를 바꿔 끼우므로 부를 때 찾는다
+        import pipeline.utils  # 시험용 실행기가 pipeline.utils.resolve_device 를 바꿔 끼우므로 부를 때 찾는다
 
         c.device = pipeline.utils.resolve_device("auto")
         print(f"연산 장치: {c.device}", flush=True)

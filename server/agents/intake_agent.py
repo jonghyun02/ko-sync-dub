@@ -36,10 +36,10 @@ INTAKE_DIR = JOBS_DIR / "_intake"
 MAX_STYLE_CHARS = 300
 DEFAULT_SECONDS = 30
 LONG_SECONDS = 10 * 60
-PLATFORMS = ("youtube", "shorts", "instagram")
+PLATFORMS = ("youtube", "shorts")
 
-INTAKE_SYSTEM = """당신은 유튜브 영상, 유튜브 쇼츠, 인스타그램 릴스를 한국어로 더빙해 주는 도우미입니다. 더빙을 시작하기 전에 사용자의 요구사항을 받습니다.
-맨 아래 [지금 상태] 의 video 는 영상 정보(platform 은 youtube·shorts·instagram 중 하나, title, duration_sec 영상 길이, current_sec 사용자가 보고 있는 위치, is_live), previous_jobs 는 이 영상에서 이미 만든 더빙 구간입니다.
+INTAKE_SYSTEM = """당신은 유튜브 영상과 유튜브 쇼츠를 한국어로 더빙해 주는 도우미입니다. 더빙을 시작하기 전에 사용자의 요구사항을 받습니다.
+맨 아래 [지금 상태] 의 video 는 영상 정보(platform 은 youtube·shorts 중 하나, title, duration_sec 영상 길이, current_sec 사용자가 보고 있는 위치, is_live), previous_jobs 는 이 영상에서 이미 만든 더빙 구간입니다.
 
 할 일: 질문에 답하거나 꼭 필요한 것만 되묻거나(도구 없이 답), 더빙을 시작합니다(start_dubbing).
 
@@ -51,7 +51,7 @@ INTAKE_SYSTEM = """당신은 유튜브 영상, 유튜브 쇼츠, 인스타그램
 
 규칙
 1. 구간: "지금부터 N초(분)"은 current_sec 부터 N초입니다. "처음부터"는 0, "끝까지"나 "전체"는 end_sec 를 0 으로 씁니다(0 은 영상 끝까지라는 뜻). "1:20~2:00" 같은 시각은 초로 바꿉니다.
-2. 구간을 말하지 않았지만 더빙을 원하면 current_sec 부터 30초로 정하고 시작하되, reply 에 그렇게 정했다고 알려 주세요. 되묻지 마세요. 다만 쇼츠·릴스(platform 이 shorts 나 instagram)이거나 duration_sec 가 90초 이하인 짧은 영상은 처음부터 끝까지(start_sec 0, end_sec 0)로 정합니다.
+2. 구간을 말하지 않았지만 더빙을 원하면 current_sec 부터 30초로 정하고 시작하되, reply 에 그렇게 정했다고 알려 주세요. 되묻지 마세요. 다만 쇼츠(platform 이 shorts)이거나 duration_sec 가 90초 이하인 짧은 영상은 처음부터 끝까지(start_sec 0, end_sec 0)로 정합니다.
 3. 구간이 10분보다 길면 시작하기 전에 오래 걸리고 그동안 그래픽카드를 쓴다고 알려 확인을 받으세요(도구 없이 답). 사용자가 대화에서 그 긴 구간을 해도 괜찮다고 이미 확인했으면 start_dubbing 의 long_ok 를 true 로 부르세요.
 4. lipsync: 사용자가 입모양은 빼라, 소리만, 빨리 등으로 말하면 false, 아니면 true.
 5. style: 번역에 대한 요구(말투, 분위기, 대상 시청자, 용어를 어떻게 옮길지 등)를 사용자 말 그대로의 뜻을 살려 한 덩어리 지시문으로 300자 안에 씁니다. 요구가 없으면 빈 문자열입니다. 구간이나 입모양 이야기는 넣지 마세요. previous_jobs 에 있는 같은 구간을 다시 요청하면서 번역 요구가 그 작업의 style 과 같은 뜻이면, 새로 쓰지 말고 그 style 을 글자 그대로 쓰세요(다르게 쓰면 대본 전체를 다시 번역합니다).

@@ -1,6 +1,6 @@
 """2단계: WhisperX large-v3 영어 받아쓰기 + 낱말 단위 정렬(wav2vec2), 그리고 MOSS 가 흉내 낼 참고 목소리 고르기.
 
-whisperx 3.8.6 이 torch 2.8 을 요구해서 앞단 환경(pipeline/requirements-front.txt)에서 실행기(server/worker.py)가 띄운다.
+whisperx 3.8.6 이 torch 2.8 을 요구해서 앞단 환경(docker/conda/front-requirements.txt)에서 실행기(server/worker.py)가 띄운다.
 
     python pipeline/transcribe.py --audio work/input/raw_44k.wav --vocals vocals.wav --work work [--device cuda]
 

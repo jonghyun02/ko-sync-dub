@@ -26,7 +26,7 @@ SEPARATOR_MODEL = "vocals_mel_band_roformer.ckpt"   # Kimberley Jensen 의 보�
 ASR_MODEL = "large-v3"
 ASR_LANGUAGE = "en"
 ASR_BATCH = 16
-DEFAULT_CLAUDE_MODEL_ID = "claude-sonnet-4-6"
+DEFAULT_CLAUDE_MODEL_ID = "claude-haiku-5-5"
 DEFAULT_MAX_CONCURRENCY = 10
 
 MIN_SEG_REF_SEC = 1.5

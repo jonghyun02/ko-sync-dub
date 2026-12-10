@@ -1,13 +1,13 @@
 """립싱크 전에 얼굴 전처리(InsightFace 검출·랜드마크·정렬 잘라내기)만 미리 해 두는 도구.
 
-더빙 대본을 사람이 보는 동안 뒤에서 돌려 두면, 나중에 run_long_facecache.py --face-cache 가
+더빙 대본을 사람이 보는 동안 뒤에서 돌려 두면, 나중에 run_long.py --face-cache 가
 얼굴을 다시 찾지 않고 이 결과를 그대로 쓴다. UNet·VAE·Whisper 는 올리지 않는다.
 
 쓰는 법(LatentSync 가상환경 파이썬으로. 저장소 위치는 환경변수 LATENTSYNC_DIR(서버가 넘겨 줌), 없으면 이 저장소의 third_party\\LatentSync. 도구가 그 폴더로 옮겨 가서 돌므로 파일 경로는 절대 경로로 준다)
-    <LatentSync>\\.venv\Scripts\python.exe server\\lipsync\\prep_faces.py --video 원본.mp4 --work 캐시폴더 \\
-        --config configs/unet/stage2.yaml [--min-face-w 24 --min-face-h 36] [--start 초 --duration 초]
-    <LatentSync>\\.venv\Scripts\python.exe server\\lipsync\\run_long_facecache.py --video 원본.mp4 --audio 더빙.wav \\
-        --out 결과.mp4 --work 작업폴더 --face-cache 캐시폴더 (나머지 인자는 run_long.py 와 같음)
+    <LatentSync>\\.venv\Scripts\python.exe pipeline\\lipsync\\prep_faces.py --video 원본.mp4 --work 캐시폴더 \\
+        [--min-face-w 24 --min-face-h 36] [--start 초 --duration 초]
+    <LatentSync>\\.venv\Scripts\python.exe pipeline\\lipsync\\run_long.py --video 원본.mp4 --audio 더빙.wav \\
+        --out 결과.mp4 --work 작업폴더 --face-cache 캐시폴더
 
 캐시가 쓰이려면 립싱크 쪽과 다음이 같아야 한다: --video(절대 경로·파일 크기·수정 시각), --start,
 --duration, --min-face-w, --min-face-h, --config 의 해상도(data.resolution), 형식 번호.
@@ -102,7 +102,7 @@ def main():
     ap.add_argument("--work", required=True, help="캐시 폴더(립싱크 --work 와 다른 폴더로)")
     ap.add_argument("--start", type=float, default=0.0)
     ap.add_argument("--duration", type=float, default=0.0)
-    ap.add_argument("--config", default="configs/unet/stage2_512.yaml", help="립싱크와 같은 설정(해상도만 씀)")
+    ap.add_argument("--config", default="configs/unet/stage2.yaml", help="립싱크와 같은 설정(해상도만 씀)")
     ap.add_argument("--min-face-w", type=int, default=50)
     ap.add_argument("--min-face-h", type=int, default=80)
     args = ap.parse_args()

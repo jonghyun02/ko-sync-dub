@@ -37,7 +37,7 @@ BASE = os.environ.get("DUBAPP_URL", f"http://127.0.0.1:{PORT}").rstrip("/")
 
 mcp = MCPServer(
     "dubapp",
-    instructions=("영어 유튜브·쇼츠·인스타 릴스를 한국어로 더빙하는 로컬 서버의 도구. start_dub 로 시작하면 대본까지 만들고 "
+    instructions=("영어 유튜브 영상·쇼츠를 한국어로 더빙하는 로컬 서버의 도구. start_dub 로 시작하면 대본까지 만들고 "
                   "멈춘다. get_script 로 대본을 보고 script_chat 으로 고친 뒤, script_chat 에 '이대로 만들어'라고 하면 "
                   "목소리·입모양을 만든다. job_status 로 진행을 본다."),
 )

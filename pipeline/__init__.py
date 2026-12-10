@@ -11,5 +11,5 @@
 
 import os
 
-# Windows 에서 HuggingFace 심볼릭 링크 경고 억제
+# 로그 깔끔함을 위한 경고 메시지 제거용
 os.environ.setdefault("HF_HUB_DISABLE_SYMLINKS_WARNING", "1")

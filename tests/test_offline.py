@@ -20,7 +20,6 @@ from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="dubapp_offline_"))
 os.environ["DUBAPP_JOBS_DIR"] = str(TMP / "jobs")
-os.environ["DUBAPP_LLM_CONFIG"] = str(TMP / "llm.json")  # 없는 파일 = claude 백엔드(시험에서는 가짜로 바꿔 끼움)
 APP = Path(__file__).resolve().parents[1] / "server"
 sys.path.insert(0, str(APP))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
@@ -37,7 +36,7 @@ from scripted import ScriptedChat, call  # noqa: E402
 from langchain_core.messages import HumanMessage  # noqa: E402
 
 VID = "AAAAAAAAAAA"
-SAMPLE = APP / "devkit" / "sample"
+SAMPLE = Path(__file__).resolve().parent / "sample"
 
 
 def seed_video() -> None:
@@ -179,7 +178,7 @@ def test_trace_written() -> None:
     assert "agent_start" in events and "tool_end" in events and "llm" in events, set(events)
 
 
-# ---------------------------------------------------------------- LLM 계층(가짜 OpenAI 호환 서버)
+# ---------------------------------------------------------------- LLM 계층: OpenAI(가짜 OpenAI 서버)
 
 class _Stub(BaseHTTPRequestHandler):
     calls: list[dict] = []
@@ -195,65 +194,106 @@ class _Stub(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def do_GET(self) -> None:  # noqa: N802
-        if self.path.endswith("/models"):
-            return self._json(200, {"object": "list", "data": [{"id": "google/gemma-4-12b-it", "object": "model"}]})
-        self._json(404, {})
-
     def do_POST(self) -> None:  # noqa: N802
         req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        _Stub.calls.append(req)
-        if req.get("tools"):
-            if any(m.get("role") == "tool" for m in req["messages"]):
-                msg = {"role": "assistant", "content": "도구 결과를 봤어요."}
+        _Stub.calls.append(dict(req, _path=self.path))
+        if self.path.endswith("/responses"):  # 에이전트(Responses API): 처음엔 도구를 부르고, 결과를 받으면 답한다
+            items = req["input"] if isinstance(req["input"], list) else []
+            if any(i.get("type") == "function_call_output" for i in items):
+                out = [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
+                        "content": [{"type": "output_text", "text": "도구 결과를 봤어요.", "annotations": []}]}]
             else:
-                msg = {"role": "assistant", "content": None, "tool_calls": [{
-                    "id": "call_1", "type": "function",
-                    "function": {"name": req["tools"][0]["function"]["name"], "arguments": json.dumps({"text": "action"})}}]}
-        else:
-            msg = {"role": "assistant", "content": json.dumps({"lines": [{"id": 1, "ko": "안녕"}]}, ensure_ascii=False)}
+                out = [{"type": "function_call", "id": "fc_1", "call_id": "call_1", "status": "completed",
+                        "name": req["tools"][0]["name"], "arguments": json.dumps({"text": "action"})}]
+            self._json(200, {"id": f"resp_{len(_Stub.calls)}", "object": "response", "created_at": 0,
+                             "model": req["model"],
+                             "status": "completed", "output": out, "parallel_tool_calls": True,
+                             "tool_choice": "auto", "tools": [],
+                             "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15,
+                                       "input_tokens_details": {"cached_tokens": 0},
+                                       "output_tokens_details": {"reasoning_tokens": 0}}})
+            return
+        msg = {"role": "assistant", "content": json.dumps({"lines": [{"id": 1, "ko": "안녕"}]}, ensure_ascii=False)}
         self._json(200, {"id": "x", "object": "chat.completion", "created": 0, "model": req["model"],
                          "choices": [{"index": 0, "message": msg, "finish_reason": "stop"}],
                          "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
+
+
+class _Env:
+    """시험 동안만 환경변수를 바꾼다(None 은 지움)."""
+
+    def __init__(self, **kv: str | None) -> None:
+        self.kv, self.old = kv, {}
+
+    def __enter__(self) -> None:
+        for k, v in self.kv.items():
+            self.old[k] = os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+    def __exit__(self, *a) -> None:
+        for k, v in self.old.items():
+            os.environ.pop(k, None)
+            if v is not None:
+                os.environ[k] = v
+
+
+def test_llm_provider_choice() -> None:
+    # Claude 키가 있으면 claude, 없고 OpenAI 키만 있으면 openai, 둘 다 없으면 '키가 없다'
+    with _Env(ANTHROPIC_API_KEY="a", OPENAI_API_KEY="o"):
+        assert llm.provider() == "claude" and type(llm.chat_model()).__name__ == "ClaudeChat"
+    with _Env(ANTHROPIC_API_KEY="", OPENAI_API_KEY="o"):  # .env 에 빈 값으로 둔 키는 없는 것
+        assert llm.provider() == "openai"
+    with _Env(ANTHROPIC_API_KEY=None, OPENAI_API_KEY=None):
+        assert llm.provider() == "" and "API 키 없음" in llm.describe()
+        for call in (lambda: llm.structured("s", "u", {"type": "object"}), llm.chat_model):
+            try:
+                call()
+                raise AssertionError("키 없이 불렀습니다")
+            except llm.LLMError as e:
+                assert str(e) == llm.NO_KEY_HELP, e
+    with _Env(ANTHROPIC_API_KEY=None, OPENAI_API_KEY="o"):
+        real = llm.OPENAI_MODEL
+        llm.OPENAI_MODEL = ""
+        try:
+            llm.structured("s", "u", {"type": "object"})
+            raise AssertionError("모델 없이 불렀습니다")
+        except llm.LLMError as e:
+            assert "DUBAPP_OPENAI_MODEL" in str(e), e
+        finally:
+            llm.OPENAI_MODEL = real
 
 
 def test_llm_openai_structured_and_tools() -> None:
     srv = ThreadingHTTPServer(("127.0.0.1", 0), _Stub)
     threading.Thread(target=srv.serve_forever, daemon=True).start()
     url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
-    write_json_atomic(TMP / "llm.json", {"backend": "openai", "base_url": url, "api_key": "k",
-                                         "model": "google/gemma-4-12b-it"})
+    real = llm.OPENAI_MODEL, llm.OPENAI_AGENT_MODEL
+    llm.OPENAI_MODEL = llm.OPENAI_AGENT_MODEL = "gpt-test"
+    llm._openai_obj = None  # 가짜 서버 주소로 새로 만들게
     try:
-        data, meta = llm.structured("sys", "user", {"type": "object"}, thinking=True)
-        assert data == {"lines": [{"id": 1, "ko": "안녕"}]} and meta["backend"] == "gemma", (data, meta)
-        req = _Stub.calls[-1]
-        assert req["response_format"]["type"] == "json_schema", req
-        assert req["chat_template_kwargs"] == {"enable_thinking": True}, req  # extra_body 가 본문에 펼쳐짐
-        # 에이전트: Gemma 가 주 모델, claude 가 대체 모델
-        model, fallbacks = llm.agent_models()
-        assert type(model).__name__ == "ChatOpenAI" and type(fallbacks[0]).__name__ == "ClaudeCLIChat"
-        job_dir = JOBS_DIR / f"{VID}_0-30"
-        msg = chat_agent.run_turn(job_dir, "action 어디 나와?", lambda d: None, dub_state="script")
-        assert msg["tools"] == ["find_lines"] and msg["text"] == "도구 결과를 봤어요.", msg
-        assert msg["backends"] == ["gemma"], msg
+        with _Env(ANTHROPIC_API_KEY=None, OPENAI_API_KEY="k", OPENAI_BASE_URL=url):
+            data, meta = llm.structured("sys", "user", {"type": "object"})
+            assert data == {"lines": [{"id": 1, "ko": "안녕"}]} and meta["backend"] == "openai", (data, meta)
+            req = _Stub.calls[-1]
+            assert req["response_format"]["type"] == "json_schema" and req["model"] == "gpt-test", req
+            assert req["_path"].endswith("/chat/completions") and req["reasoning_effort"] == llm.OPENAI_EFFORT, req
+            from langchain_openai import ChatOpenAI
+            assert isinstance(llm.chat_model(), ChatOpenAI)
+            with llm.turn_deadline(100):
+                assert llm._deadline_kwargs({})["timeout"] <= 50  # 한 번 다시 해도 마감 안
+            job_dir = JOBS_DIR / f"{VID}_0-30"
+            msg = chat_agent.run_turn(job_dir, "action 어디 나와?", lambda d: None, dub_state="script")
+            assert msg["tools"] == ["find_lines"] and msg["text"] == "도구 결과를 봤어요.", msg
+            assert msg["backends"] == ["openai"], msg
+            agent_req = _Stub.calls[-1]
+            assert agent_req["_path"].endswith("/responses") and agent_req["model"] == "gpt-test", agent_req
+            assert agent_req["reasoning"] == {"effort": llm.OPENAI_AGENT_EFFORT}, agent_req
+            assert any(i.get("type") == "function_call_output" for i in agent_req["input"]), agent_req["input"]
     finally:
+        llm.OPENAI_MODEL, llm.OPENAI_AGENT_MODEL = real
+        llm._openai_obj = None
         srv.shutdown()
-        write_json_atomic(TMP / "llm.json", {})
-
-
-def test_llm_fallback_to_claude_when_down() -> None:
-    write_json_atomic(TMP / "llm.json", {"backend": "openai", "base_url": "http://127.0.0.1:9/v1", "api_key": "k",
-                                         "model": "google/gemma-4-12b-it"})
-    real = llm.call_claude
-    llm.call_claude = lambda system, user, schema, **kw: ({"ok": True}, {"backend": "claude", "duration_s": 0})
-    try:
-        data, meta = llm.structured("s", "u", {"type": "object"})
-        assert data == {"ok": True} and meta.get("fallback_from") == "gemma", meta
-        model, fallbacks = llm.agent_models()
-        assert type(model).__name__ == "ClaudeCLIChat" and not fallbacks  # 죽은 서버를 매번 기다리지 않는다
-    finally:
-        llm.call_claude = real
-        write_json_atomic(TMP / "llm.json", {})
 
 
 def test_rrf_and_search() -> None:
@@ -262,13 +302,13 @@ def test_rrf_and_search() -> None:
     assert r["found"] and r["hits"][0]["start_sec"] == 300.0, r
 
 
-# ---------------------------------------------------------------- 작업 그래프(개발 모드 실행기)
+# ---------------------------------------------------------------- 작업 그래프(시험용 실행기 fake_worker.py)
 
-def _dev_worker(job_dir: Path, *extra: str) -> tuple[int, str]:
+def _fake_worker(job_dir: Path, *extra: str) -> tuple[int, str]:
     import subprocess
 
-    env = dict(os.environ, DUBAPP_DEV_TRANSLATE="sample", DUBAPP_DEV_STAGE_S="0", PYTHONIOENCODING="utf-8")
-    r = subprocess.run([sys.executable, "-X", "utf8", str(APP / "devkit" / "dev_worker.py"), "--job-dir", str(job_dir),
+    env = dict(os.environ, PYTHONIOENCODING="utf-8")
+    r = subprocess.run([sys.executable, "-X", "utf8", str(SAMPLE.parent / "fake_worker.py"), "--job-dir", str(job_dir),
                         *extra], capture_output=True, text=True, encoding="utf-8", errors="replace", env=env, timeout=300)
     return r.returncode, r.stdout + r.stderr
 
@@ -279,7 +319,7 @@ def test_graph_pause_and_resume() -> None:
     job_dir = JOBS_DIR / f"{VID}_30-60"
     job_dir.mkdir(parents=True, exist_ok=True)
     write_json_atomic(job_dir / "job.json", {"url": "x", "video_id": VID, "start": 30, "end": 60})
-    rc, log = _dev_worker(job_dir, "--lipsync", "--until", "translate")
+    rc, log = _fake_worker(job_dir, "--lipsync", "--until", "translate")
     assert rc == 0, log[-2000:]
     prog = read_json(job_dir / "progress_ls.json")
     assert prog["state"] == "script", prog
@@ -287,7 +327,7 @@ def test_graph_pause_and_resume() -> None:
     hist = job_graph.history(job_dir)
     assert hist and hist[0]["next"] == ["script_gate"], hist[:2]   # 관문에서 멈춘 체크포인트
     # 만들기: 서버처럼 --from tts 로 다시 띄우면 관문 뒤부터 이어 간다
-    rc, log = _dev_worker(job_dir, "--lipsync", "--from", "tts")
+    rc, log = _fake_worker(job_dir, "--lipsync", "--from", "tts")
     assert rc == 0, log[-2000:]
     assert "관문에서 이어 감" in log, log[-1500:]
     nodes = log.split("지나간 노드:")[-1].splitlines()[0]
@@ -299,7 +339,7 @@ def test_graph_pause_and_resume() -> None:
     st = read_json(job_dir / "state.json")
     assert st["done"][-1] == "finish" and "tts" in st["done"] and "tts_qa" not in st["done"], st["done"]
     # 번역부터 다시(스타일 바꿈): 멈춘 관문이 없어도 처음부터 돌고 다시 관문에서 멈춘다
-    rc, log = _dev_worker(job_dir, "--lipsync", "--from", "translate", "--until", "translate")
+    rc, log = _fake_worker(job_dir, "--lipsync", "--from", "translate", "--until", "translate")
     assert rc == 0 and read_json(job_dir / "progress_ls.json")["state"] == "script", log[-1500:]
     assert job_graph.history(job_dir)[0]["next"] == ["script_gate"]
 
@@ -391,31 +431,79 @@ def test_chat_error_after_edit_keeps_report() -> None:
         llm.deadline_left = real
 
 
-def test_claude_cli_long_system_goes_to_stdin() -> None:
-    from langchain_core.messages import SystemMessage
+def test_claude_chat_api_messages() -> None:
+    # LangChain 메시지가 Claude API 모양으로 바뀌는지(도구 결과 합치기, thinking 빼기), 답이 tool_calls 로 오는지
+    from types import SimpleNamespace as NS
+
+    from langchain_core.messages import AIMessage, SystemMessage, ToolMessage
+    from langchain_core.tools import tool
+
+    @tool
+    def find_lines(text: str) -> str:
+        """대본에서 낱말을 찾는다."""
+        return text
 
     seen = {}
 
-    def fake(system, user, schema, **kw):
-        seen.update(system=system, user=user, kw=kw)
-        return {"reply": "ok", "tool_calls": []}, {"backend": "claude"}
+    def fake(timeout, retries=3, **req):
+        seen.update(req=req, timeout=timeout, retries=retries)
+        return NS(stop_reason="tool_use", model=req["model"], usage=NS(input_tokens=7, output_tokens=3),
+                  content=[NS(type="thinking", thinking=""), NS(type="text", text="찾아볼게요."),
+                           NS(type="tool_use", id="toolu_2", name="find_lines", input={"text": "action"})])
 
-    real = llm.call_claude
-    llm.call_claude = fake
+    real = llm._create
+    llm._create = fake
     try:
-        big = "대본 " * 30000  # 명령줄 한도(32,767자)를 넘는 시스템 글
-        out = llm.ClaudeCLIChat().invoke([SystemMessage(big), HumanMessage("안녕")])
-        assert out.content == "ok"
-        assert seen["system"] == llm.CLI_SYSTEM and len(seen["system"]) < 1000, len(seen["system"])
-        assert big[:100] in seen["user"]
+        msgs = [SystemMessage("규칙"), HumanMessage("action 어디?"),
+                AIMessage(content=[{"type": "thinking", "thinking": "속생각"}, {"type": "text", "text": "볼게요"}],
+                          tool_calls=[{"id": "toolu_a", "name": "find_lines", "args": {"text": "a"}},
+                                      {"id": "toolu_b", "name": "find_lines", "args": {"text": "b"}}]),
+                ToolMessage("1번", tool_call_id="toolu_a"), ToolMessage("", tool_call_id="toolu_b", status="error")]
+        out = llm.ClaudeChat().bind_tools([find_lines]).invoke(msgs)
+        req = seen["req"]
+        assert req["system"] == "규칙" and req["model"] == llm.CLAUDE_AGENT_MODEL, req
+        assert req["output_config"] == {"effort": llm.CLAUDE_AGENT_EFFORT}, req
+        assert [m["role"] for m in req["messages"]] == ["user", "assistant", "user"], req["messages"]
+        assert req["messages"][1]["content"] == [
+            {"type": "text", "text": "볼게요"},  # thinking 은 다시 보내지 않는다
+            {"type": "tool_use", "id": "toolu_a", "name": "find_lines", "input": {"text": "a"}},
+            {"type": "tool_use", "id": "toolu_b", "name": "find_lines", "input": {"text": "b"}}], req["messages"][1]
+        results = req["messages"][2]["content"]  # 동시에 부른 두 도구의 결과는 한 user 메시지에
+        assert [r["tool_use_id"] for r in results] == ["toolu_a", "toolu_b"] and results[1].get("is_error"), results
+        assert req["tools"][0]["name"] == "find_lines" and req["tools"][-1]["cache_control"], req["tools"]
+        assert out.content == "찾아볼게요." and out.tool_calls[0]["args"] == {"text": "action"}, out
+        assert out.usage_metadata["total_tokens"] == 10 and out.response_metadata["backend"] == "claude", out
+        assert seen["timeout"] == 180 and seen["retries"] == 3, seen  # 마감 없으면 기본값
+        with llm.turn_deadline(400):  # 두 번(180초씩)이 남은 시간에 들면 한 번 다시 한다
+            llm.ClaudeChat().invoke([HumanMessage("x")])
+        assert seen["timeout"] == 180 and seen["retries"] == 1, seen
+        with llm.turn_deadline(100):  # 들지 않으면 남은 시간만큼 한 번만
+            llm.ClaudeChat().invoke([HumanMessage("")])
+        assert seen["timeout"] <= 100 and seen["retries"] == 0, seen
+        assert seen["req"]["messages"] == [{"role": "user", "content": [{"type": "text", "text": "(빈 메시지)"}]}], seen
         with llm.turn_deadline(5):  # 마감이 거의 지났으면 부르지 않고 끝낸다
             try:
-                llm.ClaudeCLIChat().invoke([HumanMessage("x")])
+                llm.ClaudeChat().invoke([HumanMessage("x")])
                 raise AssertionError("마감이 지났는데 불렀습니다")
             except llm.LLMError:
                 pass
     finally:
-        llm.call_claude = real
+        llm._create = real
+
+
+def test_api_schema_for_structured_output() -> None:
+    # 구조화 출력: 모든 object 에 additionalProperties false, 안 받는 배열·글자 제약은 뺀다(속성 이름은 그대로)
+    s = {"type": "object", "properties": {
+        "lines": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {
+            "candidates": {"type": "array", "items": {"type": "string"}, "minItems": 3, "maxItems": 3},
+            "format": {"type": "string", "maxLength": 5}}}}}}
+    out = llm.api_schema(s)
+    item = out["properties"]["lines"]["items"]
+    assert out["additionalProperties"] is False and item["additionalProperties"] is False, out
+    assert out["properties"]["lines"]["minItems"] == 1, out
+    assert item["properties"]["candidates"] == {"type": "array", "items": {"type": "string"}}, item
+    assert item["properties"]["format"] == {"type": "string"}, item
+    assert "additionalProperties" not in s, s  # 원본 스키마는 바꾸지 않는다
 
 
 def test_history_merges_consecutive_agent_messages() -> None:

@@ -33,10 +33,8 @@ from config import (  # noqa: E402
     LATENTSYNC_CONFIG,
     LATENTSYNC_PY,
     LATENTSYNC_RUNNER,
-    LATENTSYNC_RUNNER_CACHED,
     STAGE_KEYS,
     STAGES,
-    IG_COOKIES,
     YTDLP_CMD,
     YTDLP_FORMAT,
     YTDLP_SORT,
@@ -46,7 +44,7 @@ from config import (  # noqa: E402
 )
 
 from jsonio import read_json, write_json_atomic  # noqa: E402
-from winproc import clear_owner, gpu_used_mib, write_owner  # noqa: E402,F401  (dev_worker 가 worker.gpu_used_mib 를 바꿔 끼움)
+from winproc import clear_owner, gpu_used_mib, write_owner  # noqa: E402  (시험용 실행기 tests/fake_worker.py 가 worker.gpu_used_mib 를 바꿔 끼움)
 
 
 # 실행기가 띄우는 다른 환경(앞단·MOSS·LatentSync, 저마다 다른 torch·CUDA)에는 이 프로세스가 도중에 바꾼 환경변수
@@ -203,7 +201,7 @@ def ffprobe_json(path: Path) -> dict:
 def fetch_full_video(job: dict, prog: Progress) -> Path:
     """영상 전체를 받아 영상별로 한 번만 보관한다.
 
-    유튜브(일반·쇼츠)와 인스타그램 릴스 모두 job["url"] 로 받는다(서버가 영상 id 로 만든 주소).
+    유튜브(일반·쇼츠) 모두 job["url"] 로 받는다(서버가 영상 id 로 만든 주소).
     yt-dlp 의 --download-sections 는 ffmpeg 가 유튜브 주소를 중간부터 읽다가 영상 쪽이
     HTTP 400 으로 끊겨 소리만 남는 일이 있어(2026-12-06 확인) 쓰지 않는다.
     """
@@ -213,35 +211,20 @@ def fetch_full_video(job: dict, prog: Progress) -> Path:
         prog.update(0.9, "받아 둔 영상 다시 씀")
         return full
     src_dir.mkdir(parents=True, exist_ok=True)
-    instagram = str(job["video_id"]).startswith("ig.")
     cmd = [*YTDLP_CMD, "--no-playlist", "--newline", "-f", YTDLP_FORMAT, "-S", YTDLP_SORT,
            "--merge-output-format", "mp4", "--remux-video", "mp4", "--match-filter", "!is_live",
            "--write-info-json", "-o", str(src_dir / "source.%(ext)s")]
-    cookie_note = ""
-    if instagram:
-        # 여러 장 게시물은 받은 뒤 막는다(아래). 그 전에 같은 파일 이름으로 여러 개를 겹쳐 받지 않게 첫 장만
-        cmd += ["--playlist-items", "1"]
-        if IG_COOKIES and Path(IG_COOKIES).is_file():
-            cmd += ["--cookies", IG_COOKIES]
-        elif IG_COOKIES:
-            cookie_note = f" (DUBAPP_IG_COOKIES 에 적은 파일이 없습니다: {IG_COOKIES})"
     if shutil.which("node"):
         cmd += ["--js-runtimes", "node"]
     cmd.append(job["url"])
     # 영상과 소리를 따로 받으므로 두 번째 파일은 뒤쪽 절반으로 센다
-    part = {"n": 0, "live": False, "login": False, "playlist": False, "error": ""}
+    part = {"n": 0, "live": False, "error": ""}
 
     def on_line(line: str) -> None:
         if "does not pass filter" in line:  # --match-filter !is_live 에 걸리면 받지 않고 exit 0
             part["live"] = True
-        if line.startswith("[download] Downloading playlist:"):  # 인스타 여러 장(사진·영상 묶음) 게시물
-            part["playlist"] = True
         if line.startswith("ERROR:"):
             part["error"] = line
-            # 인스타가 로그인을 요구하면 yt-dlp 오류 끝에 '--cookies' 안내가 붙는다(비공개 계정, 익명 접근 한도 등)
-            low = line.lower()
-            if "--cookies" in line or "rate-limit" in low or "log in" in low or "login" in low or "registered users" in low:
-                part["login"] = True
         if line.startswith("[download] Destination:"):
             part["n"] += 1
         elif line.startswith("[download]") and "%" in line:
@@ -253,15 +236,6 @@ def fetch_full_video(job: dict, prog: Progress) -> Path:
     rc = run_streaming(cmd, on_line)
     if part["live"]:
         raise StageError("라이브 방송은 더빙할 수 없습니다.")
-    if instagram and part["playlist"]:
-        # 첫 장만 받았으므로 사용자가 보던 장과 다를 수 있고, 첫 장이 사진이면 받기부터 실패한다. 받은 것은 남기지 않는다.
-        for p in src_dir.glob("source.*"):
-            p.unlink(missing_ok=True)
-        raise StageError("여러 장(사진·영상 묶음) 게시물은 아직 더빙할 수 없습니다. 릴스나 영상 하나만 있는 게시물에서 해 주세요.")
-    if rc != 0 and instagram and part["login"]:
-        raise StageError("인스타그램이 로그인을 요구해서 받지 못했습니다(비공개 계정이거나 익명 접근 한도). 잠시 뒤 다시 시도하거나, "
-                         "브라우저에서 cookies.txt 를 내보내 환경변수 DUBAPP_IG_COOKIES 에 경로를 넣고 서버를 다시 켜세요."
-                         + cookie_note)
     if rc != 0:
         why = part["error"].removeprefix("ERROR:").strip()[:200]
         raise StageError(f"yt-dlp 로 영상을 받지 못했습니다(exit {rc}){': ' + why if why else ''}. 로그를 확인하세요.")
@@ -280,10 +254,6 @@ def stage_download(job: dict, work: Path, st: dict, prog: Progress) -> None:
         info = json.loads(info_path.read_text(encoding="utf-8"))
         st["title"] = info.get("title") or ""
         st["channel"] = info.get("channel") or ""
-        caption = (info.get("description") or "").strip().splitlines()
-        if str(job["video_id"]).startswith("ig.") and caption:  # 인스타 제목은 'Video by <계정>' 뿐이라 글 첫 줄을 쓴다
-            who = info.get("channel") or info.get("uploader") or ""
-            st["title"] = f"{who} · {caption[0][:80]}" if who else caption[0][:80]
 
     start, end = job.get("start") or 0, job.get("end")
     if start > 0 or end:
@@ -401,7 +371,7 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
         print(f"[예시] 채널 기억: 용어 {len(known)}개, 예시 {len(fewshot.load(work))}개", flush=True)
 
     def rerank(segs: list, translator, terms: dict) -> None:
-        # pipeline/translate.py 가 부르는 번역 함수를 claude CLI 판으로 바꿔 끼우고, 후보 생성·재순위는 그대로
+        # pipeline/translate.py 가 부르는 번역 함수를 묶음 번역(claude_translate) 판으로 바꿔 끼우고, 후보 생성·재순위는 그대로
         s3.translate_all_segments_with_claude = translator
         s3.stage3_translate_and_rerank(segs, anthropic_api_key="", claude_model_id=CLAUDE_MODEL,
                                        max_concurrency=3, glossary=terms, k_candidates=3)
@@ -565,17 +535,16 @@ def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
     ls_out = work / "s6_lipsync" / "lipsync_raw.mp4"
     import face_prep
 
-    # 얼굴 전처리 캐시가 있으면 그것을 받아 쓰는 실행기로(맞지 않으면 실행기가 그 자리에서 계산한다)
+    # 얼굴 전처리 캐시가 있으면 --face-cache 로 넘긴다(맞지 않으면 실행기가 그 자리에서 계산한다)
     cache = face_prep.cache_dir(work)
-    use_cache = LATENTSYNC_RUNNER_CACHED.is_file() and (cache / "done.json").is_file()
-    runner = LATENTSYNC_RUNNER_CACHED if use_cache else LATENTSYNC_RUNNER
-    cmd = [str(LATENTSYNC_PY), "-u", str(runner),
+    use_cache = (cache / "done.json").is_file()
+    cmd = [str(LATENTSYNC_PY), "-u", str(LATENTSYNC_RUNNER),
            "--video", str(Path(st["input_video"]).resolve()), "--audio", str(vocals.resolve()),
            "--out", str(ls_out.resolve()), "--work", str(ls_work.resolve()),
            "--config", LATENTSYNC_CONFIG, "--ckpt", LATENTSYNC_CKPT]
     if use_cache:
         cmd += ["--face-cache", str(cache.resolve())]
-    # 작은 화면은 얼굴도 작아서 기준을 낮춘다(360p 강연에서 38%→78%). 세로 영상(쇼츠·릴스)은 가로 폭이 짧은 변
+    # 작은 화면은 얼굴도 작아서 기준을 낮춘다(360p 강연에서 38%→78%). 세로 영상(쇼츠)은 가로 폭이 짧은 변
     cmd += face_prep.min_face_args(st)
     env = dict(BASE_ENV, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
     env.pop("VIRTUAL_ENV", None)

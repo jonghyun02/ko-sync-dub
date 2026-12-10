@@ -23,6 +23,10 @@ end note
 note right
   도커 compose 로 실행
   (dub 서버 · mcp 서버)
+  LLM API 는 .env 의 키로 선택
+  Claude 키 → Claude (Sonnet 5.5 · Haiku 5.5)
+  OpenAI 키만 → OpenAI (GPT-6.2 Sol · GPT-6 Luna)
+  둘 다 없으면 "API 키가 없습니다"
 end note
 :yt-dlp 영상 다운로드;
 :Mel-Band RoFormer
@@ -35,7 +39,7 @@ note right
 end note
 fork
   :영→한 번역 + 음절 수 맞춤
-  (원본 구간 길이 → 허용 음절 수);
+  (LLM 단계: 구조화 출력, 원본 구간 길이 → 허용 음절 수);
   :대본 확인에서 멈춤
   (LangGraph interrupt · 체크포인트);
   -> Tailscale;

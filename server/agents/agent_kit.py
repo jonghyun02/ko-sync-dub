@@ -1,12 +1,11 @@
 """시작 전 대화·대본 대화 에이전트가 같이 쓰는 부품.
 
 LangChain 1.x create_agent(= LangGraph 의 ReAct 그래프: 모델 노드 ⇄ 도구 노드) 위에 미들웨어를 건다.
-  ModelFallbackMiddleware   Gemma(Colab) 가 실패하면 claude -p 로 넘어감
   ContextEditingMiddleware  오래된 도구 결과는 지움(요약이 아니라 삭제, 토큰 회수)
   ModelCallLimitMiddleware  한 차례에 모델 호출 상한(무한 루프·비용 폭주 막기, 종료 조건을 코드에)
   ToolCallLimitMiddleware   한 차례에 도구 호출 상한
   dynamic_prompt            호출 때마다 지금 상태(영상·대본)로 시스템 프롬프트를 다시 만든다.
-                            고정 규칙을 앞에, 바뀌는 상태를 뒤에 둬서 vLLM 접두부 캐시가 먹게 한다.
+                            고정 규칙을 앞에, 바뀌는 상태를 뒤에 둔다.
 대화 기억은 화면 기록(chat.json)을 창(window)으로 잘라 메시지로 넣는다. 서버 알림·되돌리기 버튼처럼
 에이전트 밖에서 생긴 일도 같은 기록에 있어서, 체크포인터 대신 이 기록을 단기 기억의 원본으로 쓴다.
 """
@@ -22,7 +21,6 @@ from langchain.agents.middleware import (
     ClearToolUsesEdit,
     ContextEditingMiddleware,
     ModelCallLimitMiddleware,
-    ModelFallbackMiddleware,
     ToolCallLimitMiddleware,
     dynamic_prompt,
     wrap_model_call,
@@ -66,14 +64,10 @@ def history_messages(messages: list[dict], limit: int = HISTORY_MESSAGES) -> lis
     return out
 
 
-def build_agent(tools: Sequence[Any], prompt_fn: Callable[[], str], *, thinking: bool = False,
-                model_calls: int = 6, tool_calls: int = 8,
+def build_agent(tools: Sequence[Any], prompt_fn: Callable[[], str], *, model_calls: int = 6, tool_calls: int = 8,
                 model_override: BaseChatModel | None = None) -> tuple[Any, str]:
     """(에이전트 그래프, 주 모델 이름). model_override 는 오프라인 시험용(대본 모델)."""
-    if model_override is not None:
-        model, fallbacks = model_override, []
-    else:
-        model, fallbacks = llm.agent_models(thinking=thinking)
+    model = model_override if model_override is not None else llm.chat_model()
 
     @dynamic_prompt
     def system_prompt(request) -> str:  # noqa: ARG001
@@ -81,16 +75,15 @@ def build_agent(tools: Sequence[Any], prompt_fn: Callable[[], str], *, thinking:
 
     @wrap_model_call
     def deadline_guard(request, handler):
-        """모델(Gemma·claude 어느 쪽이든)을 부르기 전에 차례 마감을 본다. 넘었으면 대체 모델로도 가지 않고 멈춘다."""
+        """모델을 부르기 전에 차례 마감을 본다. 넘었으면 부르지 않고 멈춘다."""
         left = llm.deadline_left()
         if left is not None and left < MIN_CALL_S:
             raise llm.LLMError("이번 차례에 쓸 시간이 다 됐어요.")
         return handler(request)
 
-    middleware: list[Any] = [deadline_guard, system_prompt]
-    if fallbacks:
-        middleware.append(ModelFallbackMiddleware(*fallbacks))
-    middleware += [
+    middleware: list[Any] = [
+        deadline_guard,
+        system_prompt,
         ContextEditingMiddleware(edits=[ClearToolUsesEdit(trigger=6000, keep=3, placeholder="[지난 도구 결과 지움]")]),
         ModelCallLimitMiddleware(run_limit=model_calls, exit_behavior="end"),
         ToolCallLimitMiddleware(run_limit=tool_calls, exit_behavior="continue"),
@@ -115,16 +108,17 @@ def run_agent(agent: Any, messages: list[BaseMessage], *, agent_name: str, trace
         out_msgs = result.get("messages", [])
         new = out_msgs[len(messages):]
         used = [c["name"] for m in new if isinstance(m, AIMessage) for c in (m.tool_calls or [])]
-        limited = any(isinstance(m, AIMessage) and str(m.content).startswith(LIMIT_PREFIX) for m in new)
+        # 답 글자는 m.text 로 꺼낸다(OpenAI Responses API 는 content 가 블록 목록)
+        limited = any(isinstance(m, AIMessage) and m.text.startswith(LIMIT_PREFIX) for m in new)
         final = ""
         for m in reversed(new):
-            if isinstance(m, AIMessage) and not m.tool_calls and str(m.content).strip():
-                final = str(m.content).strip()
+            if isinstance(m, AIMessage) and not m.tool_calls and m.text.strip():
+                final = m.text.strip()
                 break
         if final.startswith(LIMIT_PREFIX):
             final = LIMIT_REPLY
-        backends = sorted({str((m.response_metadata or {}).get("backend") or "gemma") for m in new
-                           if isinstance(m, AIMessage) and not str(m.content).startswith(LIMIT_PREFIX)})
+        backends = sorted({str((m.response_metadata or {}).get("backend") or llm.provider() or "?") for m in new
+                           if isinstance(m, AIMessage) and not m.text.startswith(LIMIT_PREFIX)})
         dur = round(time.time() - t0, 1)
         tracing.emit("agent_end", agent=agent_name, ms=round(dur * 1000), tools=used, backends=backends,
                      limited=limited)
