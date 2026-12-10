@@ -7,7 +7,6 @@
 | 서비스 | 하는 일 | 포트(호스트 127.0.0.1) | 켜는 법 |
 |---|---|---|---|
 | `dub` | 더빙 서버(크롬 확장이 부름), 작업 실행기, 입모양 합성. GPU 사용 | 8765 | `docker compose up -d` |
-| `mcp` | MCP 서버(streamable HTTP). 컨테이너 안에서 `http://dub:8765` 로 더빙 서버를 부름 | 8766 | `docker compose --profile mcp up -d` |
 
 이미지 안의 conda 환경은 둘이다. torch·CUDA 판이 서로 달라 한 환경에 넣을 수 없어서 나눴다.
 
@@ -76,17 +75,6 @@ conda activate latentsync             # 입모양 쪽 환경
 - 서버는 compose 가 주는 `DUBAPP_LOOPBACK_PUBLISHED=1` 이 있을 때만 컨테이너 밖 요청을 받는다. 그래서 `docker run -p 8765:8765 ...` 처럼 compose 없이 켜면 요청이 403 으로 막힌다. 꼭 compose 로 켠다.
 - 도커판은 이 PC 에서만 쓴다. 다른 기기(노트북)에서 부르는 Tailscale 원격은 컨테이너에서 꺼져 있다.
 
-## MCP(HTTP)
-
-강의 Day 5 처럼 MCP 서버를 stdio 대신 HTTP 로 띄운 별도 컨테이너다.
-
-```bash
-docker compose --profile mcp up -d
-claude mcp add --transport http dubapp http://127.0.0.1:8766/mcp
-```
-
-`dub` 이 healthy 가 된 뒤에 뜬다(`depends_on: condition: service_healthy`). MCP 가 돌려주는 결과 주소는 호스트에서 여는 `http://127.0.0.1:8765/...` 로 바꿔서 준다.
-
 ## 막힐 때
 
 - **포트가 이미 쓰임**: 이 PC 에서 다른 프로그램(도커 없이 켠 더빙 서버 등)이 8765 를 쓰고 있으면 겹친다. 하나를 끄거나 `.env` 의 `DUB_PORT` 를 바꾸고 확장 설정(대화창 오른쪽 위 ⚙)의 서버 주소도 같이 바꾼다.
@@ -98,12 +86,11 @@ claude mcp add --transport http dubapp http://127.0.0.1:8766/mcp
 
 | Day 5 에서 배운 것 | 여기서 |
 |---|---|
-| 이미지 · 컨테이너 · 볼륨 · 네트워크 | 이미지 하나, 서비스 둘(dub·mcp), 볼륨 셋(jobs·cache·latentsync), 서비스 이름 통신(`http://dub:8765`) |
+| 이미지 · 컨테이너 · 볼륨 · 네트워크 | 이미지 하나, 서비스 하나(dub), 볼륨 셋(jobs·cache·latentsync) |
 | 레이어 캐시(의존성 먼저, 코드 나중) | 환경 정의 파일을 먼저 복사해 conda 환경을 만들고, 자주 판을 올리는 deno 는 따로 단계에서 받아 환경 뒤에 복사, 코드는 맨 끝 |
 | 멀티 스테이지 빌드 | `tools`·`latentsync-src` 단계에서 받고 `full` 대상이 복사해 씀 |
 | `.dockerignore` | `.env`, 작업 폴더, 모델, 로컬 가상환경을 이미지에서 뺌 |
 | 비밀은 환경변수로 | API 키는 `.env` 로 넣고 이미지에 굽지 않음 |
-| 공개는 진입점만 | 8765·8766 만, 그것도 호스트의 127.0.0.1 에만. compose 없이 켜면 닫힌 채로 뜸 |
-| 시작과 준비는 다름, healthcheck | `/api/health` 응답으로 healthy 판정, mcp 는 `service_healthy` 뒤에 시작 |
-| stdio MCP 를 HTTP 로 | `mcp_server.py --http` |
+| 공개는 진입점만 | 8765 만, 그것도 호스트의 127.0.0.1 에만. compose 없이 켜면 닫힌 채로 뜸 |
+| 시작과 준비는 다름, healthcheck | `/api/health` 응답으로 healthy 판정 |
 | 태그 고정(버전 표류 막기) | 바탕 이미지 `miniforge3:26.9.4-2`, deno·LatentSync 커밋·파이썬 패키지 판 전부 고정 |

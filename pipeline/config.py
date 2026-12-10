@@ -21,9 +21,9 @@ WORKSPACE_SUBDIRS = [
 
 KOREAN_SPS = 4.9
 
-# 앞단(앞단 환경에서 실행): 분리 Mel-Band RoFormer, 받아쓰기 WhisperX large-v3 + 낱말 정렬
+# 앞단(앞단 환경에서 실행): 분리 Mel-Band RoFormer, 받아쓰기 WhisperX large-v3-turbo + 낱말 정렬
 SEPARATOR_MODEL = "vocals_mel_band_roformer.ckpt"   # Kimberley Jensen 의 보컬 모델(audio-separator 가 받음)
-ASR_MODEL = "large-v3"
+ASR_MODEL = "large-v3-turbo"   # faster-whisper 가 mobiuslabsgmbh/faster-whisper-large-v3-turbo 로 받음
 ASR_LANGUAGE = "en"
 ASR_BATCH = 16
 DEFAULT_CLAUDE_MODEL_ID = "claude-haiku-5-5"

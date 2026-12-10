@@ -101,7 +101,6 @@ def test_docker_client_check() -> None:
     assert ok("127.0.0.1", False, nets)[0]  # 컨테이너 안(healthcheck, docker exec)은 언제나
     assert not ok("172.18.0.1", False, nets)[0]  # compose 표시 없이 켜면 밖에서 온 것은 거절
     assert ok("172.18.0.1", True, nets)[0]  # 호스트에서 온 요청(도커 게이트웨이)
-    assert ok("172.18.0.5", True, nets)[0]  # 같은 compose 의 mcp
     assert not ok("192.168.0.23", True, nets)[0]  # 같은 공유기의 다른 기기(리눅스 도커는 원래 주소가 남음)
     assert not ok("garbage", True, nets)[0]
 

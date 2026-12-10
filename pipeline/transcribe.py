@@ -1,10 +1,10 @@
-"""2단계: WhisperX large-v3 영어 받아쓰기 + 낱말 단위 정렬(wav2vec2), 그리고 MOSS 가 흉내 낼 참고 목소리 고르기.
+"""2단계: WhisperX large-v3-turbo 영어 받아쓰기 + 낱말 단위 정렬(wav2vec2), 그리고 MOSS 가 흉내 낼 참고 목소리 고르기.
 
 whisperx 3.8.6 이 torch 2.8 을 요구해서 앞단 환경(docker/conda/front-requirements.txt)에서 실행기(server/worker.py)가 띄운다.
 
     python pipeline/transcribe.py --audio work/input/raw_44k.wav --vocals vocals.wav --work work [--device cuda]
 
-- 받아쓰기 입력은 분리 전 원본 소리. 공식 자막 기준 영상 20개 측정(낱말 오류율 5.19%)이 원본 소리로 잰 값이다.
+- 받아쓰기 입력은 분리 전 원본 소리. 공식 자막 기준 영상 20개 측정(large-v3 때 낱말 오류율 5.19%)이 원본 소리로 잰 값이다.
 - 낱말 정렬은 빼지 않는다. 받아쓰기만으로는 VAD 조각(중앙 24초) 시각뿐이라 문장 시작·끝이 없고, 문장 시각이 틀리면
   그 문장의 목표 음절 수(허용 시간 x 4.9)가 틀어진다(정렬 없이 나누면 문장 53% 가 25% 넘게 틀림).
 - 참고 목소리는 분리한 목소리에서 SNR 이 가장 높은 문장을 잘라 쓴다.

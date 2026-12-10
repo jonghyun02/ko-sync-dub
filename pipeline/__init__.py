@@ -2,7 +2,7 @@
 
     media.py        ffmpeg 로 소리와 무음 영상 나누기
     separate.py     Mel-Band RoFormer 목소리·배경음 분리 (앞단 환경에서 실행)
-    transcribe.py   WhisperX large-v3 전사 + 낱말 단위 정렬, 참고 목소리 고르기 (앞단 환경에서 실행)
+    transcribe.py   WhisperX large-v3-turbo 전사 + 낱말 단위 정렬, 참고 목소리 고르기 (앞단 환경에서 실행)
     translate.py    영→한 번역 후보와 음절 수 맞춤 재순위
     tts.py          MOSS-TTS 4B 목소리 복제 합성
     mix.py          길이 맞추기와 배경음 섞기

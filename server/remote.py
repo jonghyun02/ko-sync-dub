@@ -98,8 +98,7 @@ def docker_client_ok(addr: str, loopback_published: bool, nets: list) -> tuple[b
     """도커 컨테이너 안에서 보낸 쪽 검사.
 
     compose.yaml 은 포트를 호스트의 127.0.0.1 에만 열고 그 표시로 DUBAPP_LOOPBACK_PUBLISHED=1 을 준다.
-    호스트에서 온 요청은 도커 게이트웨이 주소로, 같은 compose 의 mcp 는 그 컨테이너 주소로 보이는데 둘 다
-    이 컨테이너가 붙은 도커 망 대역 안이다. 표시가 없으면(docker run -p 8765:8765 처럼 compose 없이 켬)
+    호스트에서 온 요청은 도커 게이트웨이 주소로 보이는데, 이 컨테이너가 붙은 도커 망 대역 안이다. 표시가 없으면(docker run -p 8765:8765 처럼 compose 없이 켬)
     컨테이너 안(127.0.0.1)에서 온 것만 받는다. 리눅스 도커에서 바깥 기기가 보낸 요청은 원래 주소가
     남아 있으므로 표시가 있어도 도커 망 밖 주소는 막힌다.
     """

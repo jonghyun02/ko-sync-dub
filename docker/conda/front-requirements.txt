@@ -1,4 +1,4 @@
-# 앞단(분리·받아쓰기) 전용 환경: Mel-Band RoFormer 분리(audio-separator) + WhisperX large-v3 받아쓰기·낱말 정렬.
+# 앞단(분리·받아쓰기) 전용 환경: Mel-Band RoFormer 분리(audio-separator) + WhisperX large-v3-turbo 받아쓰기·낱말 정렬.
 # whisperx 3.8.6 이 torch~=2.8.0 을 요구해서 더빙 서버 환경(dub)·MOSS 환경과 따로 둔다. Python 3.11.
 # 설치: uv pip install --index-strategy unsafe-best-match -r docker/conda/front-requirements.txt
 # whisperx 는 의존성 판을 하한만 두어서(새로 깔면 VAD·정렬 단계가 깨질 수 있음) 핵심 의존성 판까지 여기서 고정한다.

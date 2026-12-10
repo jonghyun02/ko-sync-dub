@@ -28,12 +28,10 @@ HOST = "127.0.0.1"
 PORT = int(os.environ.get("DUBAPP_PORT", "8765"))
 
 # 도커 컨테이너 안에서 돌 때(compose.yaml 이 1 로 줌). 컨테이너의 0.0.0.0 에서 듣고, 바깥에는 compose 가
-# 호스트의 127.0.0.1 로만 포트를 연다. PUBLIC_PORT 는 호스트 쪽 포트(결과 주소·Host 검사에 씀),
-# EXTRA_HOSTS 는 같은 compose 안 다른 서비스가 부르는 이름(예: dub:8765, 쉼표로 여러 개).
+# 호스트의 127.0.0.1 로만 포트를 연다. PUBLIC_PORT 는 호스트 쪽 포트(결과 주소·Host 검사에 씀).
 CONTAINER = os.environ.get("DUBAPP_CONTAINER", "0") == "1"
 BIND = os.environ.get("DUBAPP_BIND", "0.0.0.0" if CONTAINER else HOST)
 PUBLIC_PORT = int(os.environ.get("DUBAPP_PUBLIC_PORT", str(PORT)))
-EXTRA_HOSTS = {h.strip().lower() for h in os.environ.get("DUBAPP_EXTRA_HOSTS", "").split(",") if h.strip()}
 # compose.yaml 이 "포트를 호스트의 127.0.0.1 에만 열었다"는 표시로 1 을 준다. 없으면 컨테이너 밖 요청은 받지 않는다(remote.docker_client_ok).
 LOOPBACK_PUBLISHED = os.environ.get("DUBAPP_LOOPBACK_PUBLISHED", "0") == "1"
 
@@ -101,7 +99,7 @@ LATENTSYNC_CKPT = "checkpoints_v15/latentsync_unet.pt"
 os.environ["LATENTSYNC_DIR"] = str(LATENTSYNC_DIR)
 
 
-# 앞단(분리·받아쓰기): Mel-Band RoFormer(audio-separator) + WhisperX large-v3·낱말 정렬. whisperx 가 torch 2.8 을
+# 앞단(분리·받아쓰기): Mel-Band RoFormer(audio-separator) + WhisperX large-v3-turbo·낱말 정렬. whisperx 가 torch 2.8 을
 # 요구해서 앞단 가상환경의 파이썬으로 pipeline/separate.py·transcribe.py 를 띄운다. 도커 이미지는 conda 환경 front 를 준다.
 FRONT_PY = _repo_path(os.environ.get("DUBAPP_FRONT_PY") or str(THIRD_PARTY_DIR / "front" / ".venv" / "Scripts" / "python.exe"))
 SEPARATE_SCRIPT = PIPELINE_DIR / "separate.py"
