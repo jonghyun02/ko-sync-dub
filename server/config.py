@@ -132,7 +132,7 @@ TTS_SCRIPT = PIPELINE_DIR / "tts.py"
 
 
 def moss_missing() -> list[str]:
-    """목소리 합성에 필요한데 없는 것(없으면 목소리 단계와 미리듣기에서 멈춤)."""
+    """목소리 합성에 필요한데 없는 것(없으면 목소리 단계에서 멈춤)."""
     need = {"MOSS-TTS 가상환경 파이썬": MOSS_PY, "합성 도구": TTS_SCRIPT}
     for name, value in (("MOSS-TTS 모델", MOSS_MODEL), ("MOSS 소리 코덱", MOSS_CODEC)):
         if Path(value).is_absolute():  # 폴더 경로로 준 것만 있는지 본다(HF 이름은 처음 쓸 때 받음)

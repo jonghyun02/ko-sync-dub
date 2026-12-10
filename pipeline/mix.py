@@ -160,10 +160,11 @@ def stage5_postprocess_and_mux(
         if y.ndim > 1:
             y = np.mean(y, axis=1)
 
-        # 원본 발화 길이에 맞도록 배속 비율 결정 (0.88x ~ 1.25x 안전 범위)
+        # 원본 발화 길이에 맞도록 배속 비율 결정 (0.88x ~ 1.0x). 1.0 을 넘는 빠르게 하기는 하지 않는다:
+        # 말이 빨라지면 립싱크가 깨지므로, 칸보다 길면 그대로 두고 칸을 살짝 넘긴다.
         target_dur = seg["orig_duration_sec"]
         raw_dur = seg["raw_tts_duration_sec"]
-        stretch_rate = max(0.88, min(1.25, raw_dur / max(0.2, target_dur)))
+        stretch_rate = max(0.88, min(1.0, raw_dur / max(0.2, target_dur)))
 
         if abs(stretch_rate - 1.0) > 0.03:
             y_stretched = time_stretch_audio(y, sr, stretch_rate, stretch_backend)

@@ -748,7 +748,7 @@ def test_review_default_translation_saves_known_terms_as_plan() -> None:
     assert [x["en"] for x in fewshot.load(work)] == ["Knife, run!"]
 
 
-# ---------------------------------------------------------------- 역할 나누기: 길이 맞추기·줄 미리듣기·MOSS 합성 단계
+# ---------------------------------------------------------------- 역할 나누기: 길이 맞추기·MOSS 합성 단계
 
 FAKE_MOSS = Path(__file__).resolve().parent / "fake_moss.py"
 FAKE_FRONT = Path(__file__).resolve().parent / "fake_front.py"
@@ -773,6 +773,8 @@ def test_length_fit_after_user_edit() -> None:
     msg = chat_agent.run_turn(job_dir, "6번 더 친근하게", lambda d: None, dub_state="script", model_override=m,
                               fitter=fitter)
     assert [x["id"] for x in asked] == [6] and asked[0]["ko"] == long_ko, asked
+    # 다시 쓰는 쪽이 사용자 의도(이번 말)와 고치기 전 대사를 받는다
+    assert asked[0]["request"] == "6번 더 친근하게" and asked[0]["before"] == seg6["translated_ko"], asked[0]
     lo, hi = length_fit.window(target)
     assert asked[0]["min"] == lo and asked[0]["max"] == hi, asked[0]
     assert msg["changes"][0]["after"] == fitted_ko and "길이를 맞췄어요" in msg["note"], msg
@@ -792,82 +794,6 @@ def test_length_fit_after_user_edit() -> None:
         assert chat_agent.load_script(job_dir)[5]["translated_ko"] == long_ko
 
 
-def _wait_dead(work: Path, timeout: float = 60.0) -> None:
-    import preview
-
-    t0 = time.time()
-    while preview.state(work)["status"] == "running":
-        assert time.time() - t0 < timeout, "미리듣기 프로세스가 안 끝남"
-        time.sleep(0.2)
-
-
-def test_preview_lines_spawn_and_stale() -> None:
-    import preview
-
-    job_dir = make_job(f"{VID}_120-150")
-    work = job_dir / "work"
-    for name in ("vocals.wav", "ref.wav"):
-        (work / name).write_bytes(b"RIFF")
-    st = read_json(job_dir / "state.json")
-    st.update(vocals_wav=str(work / "vocals.wav"), ref_wav=str(work / "ref.wav"))
-    write_json_atomic(job_dir / "state.json", st)
-    real = (preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing)
-    try:
-        preview.moss_missing = lambda: ["MOSS-TTS 가상환경 파이썬: 없음"]
-        code, out = preview.start(job_dir, [3])
-        assert code == 503 and "MOSS" in out["error"], (code, out)
-        preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing = Path(sys.executable), FAKE_MOSS, lambda: []
-        code, out = preview.start(job_dir, [3, 4, 999])
-        assert code == 202 and out["ids"] == [3, 4], (code, out)
-        _wait_dead(work)
-        script = chat_agent.load_script(job_dir)
-        ready = preview.ready(work, script)
-        assert set(ready) == {3, 4} and preview.state(work)["status"] == "idle", (ready, preview.state(work))
-        # 이미 들은 줄은 다시 만들지 않는다
-        assert preview.start(job_dir, [3]) == (200, {"status": "ready", "ids": [3]})
-        # 대사가 바뀐 줄은 옛 소리를 보여 주지 않는다
-        script[2]["translated_ko"] += " 바뀜"
-        write_json_atomic(work / "manifest_translate.json", {"segments": script})
-        assert set(preview.ready(work, chat_agent.load_script(job_dir))) == {4}
-        code, out = preview.start(job_dir, [3])
-        assert code == 202, (code, out)
-        _wait_dead(work)
-        assert set(preview.ready(work, chat_agent.load_script(job_dir))) == {3, 4}  # 앞서 들은 4번도 남음
-        model = preview.MOSS_MODEL
-        try:  # 모델(또는 원본 목소리)이 바뀌면 옛 소리를 보여 주지 않는다
-            preview.MOSS_MODEL = "other/model"
-            assert preview.ready(work, chat_agent.load_script(job_dir)) == {}
-        finally:
-            preview.MOSS_MODEL = model
-        # 줄 구간이 바뀌면(받아쓰기를 다시 함) 대사가 같아도 옛 소리를 보여 주지 않는다
-        script = chat_agent.load_script(job_dir)
-        script[3]["start_sec"] += 0.5
-        write_json_atomic(work / "manifest_translate.json", {"segments": script})
-        assert set(preview.ready(work, chat_agent.load_script(job_dir))) == {3}
-        # 빈 소리로 끝난 줄은 실패로 알리고, 같은 대사로는 다시 띄우지 않는다
-        os.environ["FAKE_MOSS_FAIL"] = "5"
-        code, out = preview.start(job_dir, [5])
-        _wait_dead(work)
-        assert preview.lines(work, chat_agent.load_script(job_dir))[5] == {"failed": True}
-        assert preview.start(job_dir, [5])[0] == 200
-        # 끝 표시 없이 죽은 미리듣기는 failed
-        os.environ["FAKE_MOSS_CRASH"] = "1"
-        code, out = preview.start(job_dir, [6])
-        assert code == 202, (code, out)
-        _wait_dead(work)
-        assert preview.state(work)["status"] == "failed" and preview.state(work)["ids"] == [6], preview.state(work)
-        # 만들기·취소로 일부러 끈 것은 실패로 보이지 않는다
-        os.environ.pop("FAKE_MOSS_CRASH")
-        os.environ["FAKE_MOSS_SLEEP"] = "30"
-        code, out = preview.start(job_dir, [7])
-        assert code == 202 and preview.state(work)["status"] == "running", (code, out)
-        assert preview.kill(work) and preview.state(work)["status"] == "idle", preview.state(work)
-    finally:
-        for k in ("FAKE_MOSS_FAIL", "FAKE_MOSS_CRASH", "FAKE_MOSS_SLEEP"):
-            os.environ.pop(k, None)
-        preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing = real
-
-
 def _voiced_job(job_id: str) -> Path:
     job_dir = make_job(job_id)
     work = job_dir / "work"
@@ -877,59 +803,6 @@ def _voiced_job(job_id: str) -> Path:
     st.update(vocals_wav=str(work / "vocals.wav"), ref_wav=str(work / "ref.wav"))
     write_json_atomic(job_dir / "state.json", st)
     return job_dir
-
-
-def test_preview_waits_for_gpu_then_starts() -> None:
-    """그래픽카드가 바쁘면 고친 줄을 기다리는 줄로 남기고, 대본 보기를 부를 때 비어 있으면 이어서 만든다.
-    미리듣기는 전체에서 하나만 돌고, 기다려도 안 풀리는 거절은 남기지 않으며, 만들기를 누르면 기다림을 비운다."""
-    import preview
-    import server
-
-    job_dir = _voiced_job(f"{VID}_180-210")
-    work = job_dir / "work"
-    real = (preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing, server.gpu_used_mib)
-    try:
-        preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing = Path(sys.executable), FAKE_MOSS, lambda: []
-        runner = server.JobRunner()
-        server.gpu_used_mib = lambda: 9000
-        code, out = runner.preview_start(job_id := job_dir.name, [2, 3])
-        assert code == 409 and out["busy"] == "gpu", (code, out)
-        v = runner.chat_view(job_id, True)
-        assert v["preview"]["waiting"] == [2, 3] and v["preview_available"], v["preview"]
-        server.gpu_used_mib = lambda: 1000
-        runner._gpu_seen = (0.0, None)  # 10초 저장값 무효화
-        v = runner.chat_view(job_id, True)   # 비었으니 이어서 띄움
-        assert v["preview"]["waiting"] == [] and v["preview"]["status"] in ("running", "idle"), v["preview"]
-        _wait_dead(work)
-        v = runner.chat_view(job_id, True)
-        assert [x["n"] for x in v["script"] if x.get("audio")] == [2, 3], [x.get("audio") for x in v["script"]]
-        assert "/preview/line_0002.wav?t=" in v["script"][1]["audio"]
-        # 원본 목소리가 없는 작업(기다려도 안 풀림)은 기다리는 줄로 남기지 않는다
-        bare = make_job(f"{VID}_210-240")
-        code, out = runner.preview_start(bare.name, [2])
-        assert code == 409 and not out.get("busy") and bare.name not in runner.preview_wait, (code, out)
-        # 다른 구간 미리듣기가 도는 동안은 띄우지 않고 기다린다(모델 올리는 동안엔 메모리로 못 막음)
-        other = _voiced_job(f"{VID}_240-270")
-        os.environ["FAKE_MOSS_SLEEP"] = "30"
-        assert runner.preview_start(job_id, [5])[0] == 202
-        code, out = runner.preview_start(other.name, [2])
-        assert code == 409 and out["busy"] == "preview" and runner.preview_wait[other.name] == [2], (code, out)
-        # 만들기를 누르면 기다리던 미리듣기는 버린다(실행기 스레드가 실제로 돌리지 않게 다른 작업이 도는 척)
-        with runner.lock:
-            runner.current = ("dummy", False)
-        try:
-            assert runner.submit({"url": f"https://www.youtube.com/watch?v={VID}", "start": 240, "end": 270,
-                                  "lipsync": False})[0] == 200
-            assert other.name not in runner.preview_wait, runner.preview_wait
-        finally:
-            with runner.lock:
-                runner.queue.clear()
-                runner.current = None
-        runner._stop_previews()
-        assert preview.state(work)["status"] == "idle", preview.state(work)
-    finally:
-        os.environ.pop("FAKE_MOSS_SLEEP", None)
-        preview.MOSS_PY, preview.TTS_SCRIPT, preview.moss_missing, server.gpu_used_mib = real
 
 
 def test_stage_tts_moss_subprocess() -> None:
@@ -966,8 +839,7 @@ def test_stage_tts_moss_subprocess() -> None:
 
 
 def test_tts_cache_records_and_source() -> None:
-    """pipeline/tts.py 를 가짜 processor·모델(CPU)로: 바뀐 줄만 생성, 깨진 캐시는 다시, 원본 소리가 바뀌면 전부 다시,
-    미리듣기는 본 합성과 캐시를 같이 쓰고 앞서 들은 줄 기록을 남긴다."""
+    """pipeline/tts.py 를 가짜 processor·모델(CPU)로: 바뀐 줄만 생성, 깨진 캐시는 다시, 원본 소리가 바뀌면 전부 다시."""
     import numpy as np
     import soundfile as sf
     import torch
@@ -1040,15 +912,6 @@ def test_tts_cache_records_and_source() -> None:
         assert all(r["gen"].startswith(f"gen_{r['segment_id']:04d}_") and r["duration_sec"] == 0.1 for r in rows), rows
         run()
         assert calls["gen"] == 2, calls  # 그대로면 생성·복원 둘 다 건너뜀
-        # 미리듣기: 바뀐 2번만 생성, 1번은 캐시. 미리 들은 2번은 본 합성에서 다시 생성하지 않는다
-        segs[1]["translated_ko"] = "바뀐 대사"
-        write_script()
-        run("--only", "1,2", "--out", str(work / "preview"))
-        assert calls["gen"] == 3, calls
-        prev = {r["segment_id"]: r["text"] for r in read_json(work / "preview" / "result.json")["lines"]}
-        assert prev == {1: "대사 1", 2: "바뀐 대사"}, prev
-        run("--only", "1", "--out", str(work / "preview"))
-        assert len(read_json(work / "preview" / "result.json")["lines"]) == 2  # 앞서 들은 2번 기록도 남음
         run()
         assert calls["gen"] == 3, calls
         assert read_json(work / "s4_tts" / "result.json")["lines"][1]["text"] == "바뀐 대사"

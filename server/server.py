@@ -20,14 +20,12 @@ API (POST 는 머리글 X-Dubapp: 1 이 있어야 받는다. 다른 사이트가
   POST /api/jobs/<id>/chat       {message, lipsync}   대본 대화(답·고치기·전체 다시 쓰기·되돌리기·만들기)
   POST /api/jobs/<id>/undo       한 단계 되돌리기
   POST /api/jobs/<id>/render     {lipsync}   대본까지 이어서 / 목소리부터 만들기
-  POST /api/jobs/<id>/preview    {ids}       고친 줄만 MOSS-TTS 로 미리 합성(대본 확인 중, 결과는 대본 보기의 audio)
   GET  /api/videos/<영상id>        이 영상으로 돌린 작업 목록
   GET  /api/videos/<영상id>/chat   시작 전 대화(요구사항 받기)
   POST /api/videos/<영상id>/chat   {message, title, current_time, duration, is_live, platform}
 
 영상 id 는 유튜브(일반·쇼츠) 11자 id.
   GET  /media/<id>/<result.mp4|result_ls.mp4>?t=   (Range 지원, &dl=1 이면 파일로 받기)
-  GET  /media/<id>/preview/line_XXXX.wav?t=        줄 미리듣기 소리
   GET  /play/<id>/<file>?t=      새 탭용 재생 화면(확장이 작업이 끝나면 이 주소를 새 탭으로 연다)
   GET  /                         다 만든 더빙 목록(재생 화면으로 가는 링크)
   GET  /extension.zip            이 서버 주소가 미리 들어간 크롬 확장(노트북에 올릴 때)
@@ -59,16 +57,15 @@ APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 
 from config import (  # noqa: E402
-    BIND, CONTAINER, EXTENSION_DIR, GPU_BUSY_MIB, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, WORKER_SCRIPT, latentsync_missing,
+    BIND, CONTAINER, EXTENSION_DIR, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, WORKER_SCRIPT, latentsync_missing,
     progress_name, result_name)
 from jsonio import read_json, write_json_atomic  # noqa: E402
-from winproc import gpu_used_mib, kill_tree, live_owner, new_group_kwargs  # noqa: E402
+from winproc import kill_tree, live_owner, new_group_kwargs  # noqa: E402
 from remote import DockerGate, Tailnet, in_tailnet_or_local  # noqa: E402
 import chat_agent  # noqa: E402
 import face_prep  # noqa: E402
 import intake_agent  # noqa: E402
 import llm  # noqa: E402
-import preview  # noqa: E402
 
 # 영상 id: 유튜브(일반·쇼츠) 11자 id. 작업 id = <영상 id>_<시작초>-<끝초|end>.
 # 유튜브 id 에도 '_' 가 들어가므로 영상 id 는 앞에서 자르지 않고 뒤의 구간을 떼어 얻는다.
@@ -163,9 +160,6 @@ class JobRunner:
         self.current: tuple[str, bool] | None = None
         self.proc: subprocess.Popen | None = None
         self.canceled = False
-        self.previews: set[str] = set()  # 미리듣기를 띄운 작업(작업을 돌리기 전에 끔)
-        self.preview_wait: dict[str, list[int]] = {}  # 작업별로 그래픽카드가 비면 만들 고친 줄
-        self._gpu_seen: tuple[float, int | None] = (0.0, None)
         self.chat_busy: dict[str, dict] = {}  # job_id → {"detail": ...}: 대화 에이전트가 대본을 고치는 중
         self.intake_busy: dict[str, dict] = {}  # 영상 id → {"detail": ...}: 시작 전 대화를 처리하는 중
         self.wake = threading.Event()
@@ -280,7 +274,6 @@ class JobRunner:
                 job["style"] = str(body.get("style") or "").strip()
             job.setdefault("created", time.time())
             write_json_atomic(job_dir / "job.json", job)
-            self.preview_wait.pop(job_id, None)  # 만들기·받아쓰기 재실행 뒤에는 기다리던 미리듣기가 쓸모없거나 줄 뜻이 바뀜
             self.queue.append((job_id, lipsync, from_stage, until))
             st = self.status(job_id, lipsync)
         self.wake.set()
@@ -303,12 +296,10 @@ class JobRunner:
                     kill_tree(int(owner["pid"]))
                     mark = True
         if mark or lipsync:
-            # 대본 확인 동안 따로 띄워 둔 얼굴 전처리·미리듣기(실행기가 끝나도 살아 있음)도 같이 끈다
+            # 대본 확인 동안 따로 띄워 둔 얼굴 전처리(실행기가 끝나도 살아 있음)도 같이 끈다
             if face_prep.kill(job_dir / "work"):
                 print(f"[취소] {job_id} 얼굴 전처리도 껐습니다.", flush=True)
                 mark = True
-            if preview.kill(job_dir / "work"):
-                print(f"[취소] {job_id} 미리듣기도 껐습니다.", flush=True)
         if mark:
             p = job_dir / progress_name(lipsync)
             d = read_json(p) or {"stages": []}
@@ -349,94 +340,7 @@ class JobRunner:
             busy = self.chat_busy.get(job_id)
         d.update(job_id=job_id, lipsync=lipsync, busy=busy is not None, detail=(busy or {}).get("detail", ""),
                  in_use=self.job_in_use(job_id), job=self.status(job_id, lipsync))
-        if d.get("script"):  # 미리 합성해 둔 줄(지금 대사·구간과 같을 때만)
-            work = job_dir / "work"
-            pv = preview.state(work)
-            with self.lock:
-                waiting = list(self.preview_wait.get(job_id) or [])
-            if waiting and pv["status"] != "running" and not busy and not d["in_use"]:
-                # 앞 미리듣기·얼굴 준비·다른 작업 때문에 미뤄 둔 고친 줄: 그래픽카드가 비면 이어서 만든다
-                code, _ = self.preview_start(job_id, waiting)
-                if code in (200, 202):
-                    pv = preview.state(work)
-            done = preview.lines(work, chat_agent.load_script(job_dir) or [])
-            base = request_base()
-            for line in d["script"]:
-                x = done.get(line["n"]) or {}
-                if "file" in x:
-                    line["audio"] = f"{base}/media/{job_id}/preview/{x['file']}?t={MEDIA_TOKEN}"
-                elif x.get("failed"):
-                    line["audio_failed"] = True
-            with self.lock:
-                pv["waiting"] = list(self.preview_wait.get(job_id) or [])
-            d["preview"] = pv
-            d["preview_available"] = preview.available()
         return d
-
-    def preview_start(self, job_id: str, ids: list) -> tuple[int, dict]:
-        """고친 줄 미리듣기(대본 확인 중에만). 그래픽카드가 바쁘면(409) 그 줄을 기다리는 줄로 남겨 두고,
-        사이드 패널이 대본 보기를 부를 때 그래픽카드가 비면 이어서 만든다(chat_view)."""
-        job_dir = JOBS_DIR / job_id
-        err = self._chat_guard(job_id)
-        if err:
-            return err
-        try:
-            want = list(dict.fromkeys(int(x) for x in ids))
-        except (TypeError, ValueError):
-            return 400, {"error": "줄 번호가 맞지 않습니다."}
-        if not want:
-            return 400, {"error": "들어 볼 줄이 없습니다."}
-        used = self._gpu_used()  # nvidia-smi 는 느려서 잠금 밖에서
-        with self.lock:
-            code, out = self._preview_try(job_dir, job_id, want, used)
-            pending = list(dict.fromkeys(self.preview_wait.get(job_id, []) + want))
-            if not (code == 409 and out.get("busy")):
-                # 띄웠거나 이미 있거나, 기다려도 풀리지 않는 오류: 이번 줄은 기다림에서 뺀다(한 번에 못 넣은 줄만 남김)
-                pending = [i for i in pending if i not in want or i in out.get("left", [])]
-            if pending:
-                self.preview_wait[job_id] = pending
-            else:
-                self.preview_wait.pop(job_id, None)
-        return code, out
-
-    def _gpu_used(self) -> int | None:
-        """그래픽카드 사용량. 패널이 1.5초마다 부르므로 10초 동안은 재 둔 값을 쓴다."""
-        at, used = self._gpu_seen
-        if time.time() - at > 10:
-            used = gpu_used_mib()
-            self._gpu_seen = (time.time(), used)
-        return used
-
-    def _preview_try(self, job_dir: Path, job_id: str, want: list[int], used: int | None) -> tuple[int, dict]:
-        """잠금 안에서. 409 에 busy 가 있으면 기다리면 풀리는 경우(그 줄을 기다리는 줄로 남김)."""
-        if self.current or self.job_in_use(job_id):
-            return 409, {"error": "다른 더빙을 만드는 중이라 그래픽카드가 비면 들어 볼 수 있어요.", "busy": "job"}
-        fp = face_prep.state(job_dir / "work")
-        if fp["status"] == "running":
-            done, total = fp.get("frames_done") or 0, fp.get("frames_total") or 0
-            return 409, {"error": f"입모양용 얼굴 준비가 끝나면 들어 볼 수 있어요({done}/{total} 프레임).",
-                         "busy": "face_prep"}
-        # 미리듣기는 전체에서 하나만: 모델을 올리기 전 1분쯤은 그래픽카드 메모리를 거의 안 써서 사용량으로는 못 막는다
-        for other in list(self.previews):
-            if preview.state(JOBS_DIR / other / "work")["status"] != "running":
-                self.previews.discard(other)
-            elif other != job_id:
-                return 409, {"error": "다른 구간의 미리듣기를 만드는 중이에요. 끝나면 이어서 만들어요.", "busy": "preview"}
-        if job_id not in self.previews and used is not None and used > GPU_BUSY_MIB:
-            return 409, {"error": f"그래픽카드를 다른 프로그램이 쓰고 있어요({used} MiB). 끝나면 들어 볼 수 있어요.",
-                         "busy": "gpu"}
-        code, out = preview.start(job_dir, want)
-        if code == 202:
-            self.previews.add(job_id)
-        return code, out
-
-    def _stop_previews(self) -> None:
-        """작업을 돌리기 전: 띄워 둔 미리듣기를 모두 끈다(그래픽카드를 하나만 쓰므로)."""
-        with self.lock:
-            ids, self.previews = list(self.previews), set()
-        for job_id in ids:
-            if preview.kill(JOBS_DIR / job_id / "work"):
-                print(f"[미리듣기] {job_id} 멈춤(작업 시작)", flush=True)
 
     def chat_post(self, job_id: str, body: dict) -> tuple[int, dict]:
         message = str(body.get("message") or "").strip()
@@ -512,10 +416,6 @@ class JobRunner:
             chat_agent.append_message(job_dir, msg)
             if msg.get("action") == "make":  # "이대로 만들어": 대화가 끝나기 전에 차례에 넣어 버튼과 겹치지 않게
                 self._make_from_chat(job_dir, job_id, lipsync)
-            elif msg.get("action") == "edit" and msg.get("changes"):  # 고친 줄은 바로 미리 합성해 들려준다
-                code, out = self.preview_start(job_id, [c["id"] for c in msg["changes"]])
-                if code not in (200, 202):
-                    print(f"[미리듣기] {job_id} 기다림: {out.get('error')}", flush=True)
         finally:
             with self.lock:
                 self.chat_busy.pop(job_id, None)
@@ -568,7 +468,6 @@ class JobRunner:
                     continue
                 job_id, lipsync, from_stage, until = self.queue.popleft()
                 self.current, self.canceled = (job_id, lipsync), False
-            self._stop_previews()
             try:
                 self._run(job_id, lipsync, from_stage, until)
             except Exception as e:  # 이 스레드가 죽으면 이후 작업이 영영 대기라서 여기서 막는다
@@ -1006,11 +905,6 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(403, {"error": "결과 주소가 맞지 않습니다(서버가 다시 켜졌으면 더빙 버튼에서 다시 여세요)."})
             dl = f"{parts[1]}_dub.mp4" if (q.get("dl") or [""])[0] == "1" else None
             return self._send_file(JOBS_DIR / parts[1] / parts[2], head, download_name=dl)
-        if (len(parts) == 4 and parts[0] == "media" and JOB_ID_RE.match(parts[1]) and parts[2] == "preview"
-                and re.fullmatch(r"line_\d{4}\.wav", parts[3])):
-            if not token_ok(q):
-                return self._send_json(403, {"error": "주소가 맞지 않습니다."})
-            return self._send_file(JOBS_DIR / parts[1] / "work" / "preview" / parts[3], head, content_type="audio/wav")
         if len(parts) == 3 and parts[0] == "play" and JOB_ID_RE.match(parts[1]) and parts[2] in RESULT_FILES:
             if not token_ok(q):
                 return self._send_html(page("한국어 더빙 결과", '<h1>결과 주소가 맞지 않습니다</h1><div class="meta">더빙 서버가 다시 '
@@ -1047,10 +941,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(code, data)
         if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "render" and JOB_ID_RE.match(parts[2]):
             code, data = RUNNER.render(parts[2], bool(body.get("lipsync", True)))
-            return self._send_json(code, data)
-        if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "preview" and JOB_ID_RE.match(parts[2]):
-            ids = body.get("ids")
-            code, data = RUNNER.preview_start(parts[2], ids if isinstance(ids, list) else [])
             return self._send_json(code, data)
         self._send_json(404, {"error": "없는 주소"})
 

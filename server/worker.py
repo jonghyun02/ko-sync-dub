@@ -342,13 +342,6 @@ def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
         raise StageError("받아쓰기 결과(s2_asr/asr.json)나 참고 목소리가 없습니다. 로그를 확인하세요.")
     st["asr_engine"] = res.get("engine")
     save_manifest(work, "asr", manifest)
-    # 받아쓰기를 다시 하면 줄 구간이 바뀌므로 대본 확인 때 미리 들은 소리는 버린다
-    # (MOSS 합성 캐시는 pipeline/tts.py 가 원본 소리·구간 지문으로 스스로 가린다)
-    import preview
-
-    preview.kill(work)
-    shutil.rmtree(preview.preview_dir(work), ignore_errors=True)
-    (work / preview.INFO_FILE).unlink(missing_ok=True)
     st["ref_wav"] = str(ref)
     st["segments"] = len(manifest)
 
@@ -407,16 +400,12 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
 def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
     """MOSS-TTS 4B 로 대본 전체를 합성한다(pipeline/tts.py 를 MOSS 가상환경에서 띄움).
 
-    미리 들은 줄은 같은 합성 캐시(work/s4_moss)를 써서 다시 생성하지 않는다. device 는 다른 단계와 맞춘 자리(MOSS 는 GPU 만)."""
+    합성 캐시(work/s4_moss)가 있으면 같은 줄은 다시 생성하지 않는다. device 는 다른 단계와 맞춘 자리(MOSS 는 GPU 만)."""
     from config import MOSS_CODEC, MOSS_MODEL, MOSS_PY, TTS_SCRIPT, moss_missing
-
-    import preview
 
     lack = moss_missing()
     if lack:
         raise StageError("목소리 합성(MOSS-TTS)이 준비되지 않았습니다. 없음: " + "; ".join(lack))
-    if preview.kill(work):  # 대본 확인 중 띄운 미리듣기가 남아 있으면 그래픽카드를 비운다
-        print("[목소리] 돌던 미리듣기를 멈춤", flush=True)
     manifest = load_manifest(work, "translate")
     out = work / "s4_tts"
     out.mkdir(parents=True, exist_ok=True)

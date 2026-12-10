@@ -12,14 +12,17 @@ import json
 import math
 from typing import Callable
 
-LOW, HIGH = 0.85, 1.15      # target 대비 이 안이면 맞음(번역 단계의 음절 허용 폭과 같음)
+LOW, HIGH = 0.75, 1.0       # target 대비 이 안이면 맞음. 위쪽은 1.0: 넘기면 말이 빨라져 립싱크가 깨지므로 짧은 쪽만 허용
 FIT_SYSTEM = """당신은 한국어 더빙 대사를 다듬는 작가입니다. 사용자가 뜻과 말투를 정해 고친 대사를, 성우가 그 줄 시간 안에
 자연스럽게 말할 수 있는 길이로 맞춥니다.
+줄마다 user_request(사용자가 이번에 한 말)와 before_edit(고치기 전 대사)가 함께 옵니다. before_edit 과 ko 를 견주면
+사용자 요청으로 무엇이 바뀌었는지 알 수 있습니다.
 규칙
-1. 지금 대사(ko)에 담긴 뜻, 말투(존댓말·반말·감정), 용어와 고유명사는 그대로 지킵니다. 사용자가 고친 부분이 가장 중요합니다.
+1. 지금 대사(ko)에 담긴 뜻, 말투(존댓말·반말·감정), 용어와 고유명사는 그대로 지킵니다. user_request 가 바라는 것과
+   before_edit 에서 ko 로 바뀐 부분이 가장 중요하므로 그 부분은 남깁니다.
 2. 음절 수(공백·문장부호를 뺀 한글 글자 수)를 min_syllables 이상 max_syllables 이하로 씁니다.
-3. 길면 덜 중요한 꾸밈말, 반복, 군말부터 뺍니다. 짧으면 원문(en)에 있는 뜻을 더 살리거나 말끝을 자연스럽게 늘립니다.
-   원문에 없는 내용을 지어내지 않습니다.
+3. 길면 바뀌지 않은 부분의 덜 중요한 꾸밈말, 반복, 군말부터 뺍니다. 짧으면 원문(en)에 있는 뜻을 더 살리거나 말끝을
+   자연스럽게 늘립니다. 원문에 없는 내용을 지어내지 않습니다.
 4. 앞뒤 줄(context)과 자연스럽게 이어지게 씁니다."""
 FIT_SCHEMA = {
     "type": "object",
@@ -56,11 +59,12 @@ def _distance(text: str, target: int) -> int:
 
 
 def make_llm_fitter(title: str = "") -> Fitter:
-    """줄 목록({id, en, ko, target, min, max, context})을 받아 {id: 맞춘 대사} 를 돌려주는 함수."""
+    """줄 목록({id, en, ko, before, request, min, max, context})을 받아 {id: 맞춘 대사} 를 돌려주는 함수."""
     import llm
 
     def fit(lines: list[dict]) -> dict[int, str]:
         rows = [{"id": x["id"], "en": x["en"], "ko": x["ko"], "syllables": syllables(x["ko"]),
+                 "before_edit": x.get("before", ""), "user_request": x.get("request", ""),
                  "min_syllables": x["min"], "max_syllables": x["max"], "context": x["context"]} for x in lines]
         user = (f"영상 제목: {title}\n" if title else "") + json.dumps({"lines": rows}, ensure_ascii=False, indent=1)
         data, _meta = llm.structured(FIT_SYSTEM, user, FIT_SCHEMA, purpose="length_fit")
@@ -69,8 +73,11 @@ def make_llm_fitter(title: str = "") -> Fitter:
     return fit
 
 
-def fit_lines(script: list[dict], ids: list[int], fitter: Fitter) -> dict:
+def fit_lines(script: list[dict], ids: list[int], fitter: Fitter, before: dict[int, str] | None = None,
+              request: str = "") -> dict:
     """script 에서 ids 줄 중 target 을 벗어난 줄만 맞춘다(script 를 그 자리에서 고침).
+    before 는 {줄 id: 사용자가 고치기 전 대사}, request 는 사용자가 이번에 한 말. 다시 쓰는 LLM 이 무엇을 왜 고쳤는지
+    알아야 고친 부분을 깎지 않으므로 같이 넘긴다.
     돌려주는 것: {"fitted": [{id, before, after}], "still_off": [id...]} (before 는 사용자가 고친 대사)."""
     idx = {s["segment_id"]: k for k, s in enumerate(script)}
     todo = [script[idx[i]] for i in ids if i in idx and off_target(script[idx[i]])]
@@ -82,6 +89,7 @@ def fit_lines(script: list[dict], ids: list[int], fitter: Fitter) -> dict:
         lo, hi = window(s["target_ko_syllables"])
         ctx = [script[j].get("translated_ko", "") for j in (k - 1, k + 1) if 0 <= j < len(script)]
         lines.append({"id": s["segment_id"], "en": s.get("source_en", ""), "ko": s.get("translated_ko", ""),
+                      "before": (before or {}).get(s["segment_id"], ""), "request": request,
                       "min": lo, "max": hi, "context": ctx})
     try:
         out = fitter(lines)
