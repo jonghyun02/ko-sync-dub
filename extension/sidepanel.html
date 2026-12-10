@@ -21,7 +21,6 @@
   <div id="empty" class="empty" hidden></div>
 
   <main id="main" hidden>
-    <section id="guide" class="guide" hidden></section>
     <section id="scriptWrap" class="script-wrap">
       <div class="section-head">대본 <span class="hint">줄을 누르면 영상이 그 위치로 갑니다</span></div>
       <ol id="script" class="script"></ol>
@@ -37,11 +36,10 @@
         <button id="overlayBtn" class="btn ghost" title="원래 영상 탭의 플레이어 위에서 재생합니다" hidden>영상 위에서</button>
         <button id="renderBtn" class="btn primary" hidden></button>
       </div>
-      <div class="input-row">
+      <div id="inputRow" class="input-row">
         <textarea id="input" rows="2" maxlength="1000"></textarea>
         <div class="input-btns">
           <button id="send" class="btn send">보내기</button>
-          <button id="undo" class="btn ghost" title="대화로 바꾼 것을 한 단계 되돌립니다">되돌리기</button>
         </div>
       </div>
     </footer>

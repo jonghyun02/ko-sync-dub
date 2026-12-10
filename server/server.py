@@ -14,9 +14,7 @@ API (POST 는 머리글 X-Dubapp: 1 이 있어야 받는다. 다른 사이트가
   POST /api/jobs                 {url, start, end, lipsync, force, from, until, style}
   GET  /api/jobs/<id>?lipsync=1
   POST /api/jobs/<id>/cancel     {lipsync}
-  GET  /api/jobs/<id>/chat?lipsync=1   대본·대화·상태(사이드 패널)
-  POST /api/jobs/<id>/chat       {message, lipsync}   대본 대화(답·고치기·전체 다시 쓰기·되돌리기·만들기)
-  POST /api/jobs/<id>/undo       한 단계 되돌리기
+  GET  /api/jobs/<id>/chat?lipsync=1   대본·대화·상태(사이드 패널, 대본은 보기만)
   POST /api/jobs/<id>/render     {lipsync}   대본까지 이어서 / 목소리부터 만들기
   GET  /api/videos/<영상id>        이 영상으로 돌린 작업 목록
   GET  /api/videos/<영상id>/chat   시작 전 대화(요구사항 받기)
@@ -57,7 +55,7 @@ from config import (  # noqa: E402
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import kill_tree, live_owner, new_group_kwargs  # noqa: E402
 from access import DockerGate, LocalGate  # noqa: E402
-import chat_agent  # noqa: E402
+import chat_log  # noqa: E402
 import face_prep  # noqa: E402
 import intake_agent  # noqa: E402
 import llm  # noqa: E402
@@ -154,7 +152,6 @@ class JobRunner:
         self.current: tuple[str, bool] | None = None
         self.proc: subprocess.Popen | None = None
         self.canceled = False
-        self.chat_busy: dict[str, dict] = {}  # job_id → {"detail": ...}: 대화 에이전트가 대본을 고치는 중
         self.intake_busy: dict[str, dict] = {}  # 영상 id → {"detail": ...}: 시작 전 대화를 처리하는 중
         self.wake = threading.Event()
         JOBS_DIR.mkdir(parents=True, exist_ok=True)
@@ -199,12 +196,6 @@ class JobRunner:
         st = read_json(JOBS_DIR / job_id / "state.json") or {}
         d["title"] = st.get("title", "")
         d["style"] = job.get("style", "")
-        sa = st.get("style_agent")
-        if isinstance(sa, dict):  # 스타일 에이전트가 정한 지침·용어·고친 줄(확장 완료 화면에 보여 줌)
-            d["style_agent"] = {k: sa.get(k) for k in ("request", "summary", "speech_level", "rules", "glossary",
-                                                       "check_error", "source")}
-            d["style_agent"]["fixed"] = [{k: f.get(k) for k in ("id", "problem", "before", "after")}
-                                         for f in (sa.get("fixed") or [])][:20]
         d["start"] = job.get("start", 0)
         d["end"] = job.get("end")
         if d.get("state") == "done":
@@ -220,7 +211,7 @@ class JobRunner:
         return d
 
     # ------------------------------------------------ 요청
-    def submit(self, body: dict, from_chat: bool = False) -> tuple[int, dict]:
+    def submit(self, body: dict) -> tuple[int, dict]:
         vid = youtube_id(str(body.get("url", "")))
         if not vid:
             return 400, {"error": "유튜브(쇼츠 포함) 주소가 아닙니다."}
@@ -246,8 +237,6 @@ class JobRunner:
         job_dir = JOBS_DIR / job_id
 
         with self.lock:  # 상태 판정과 차례 넣기를 한 번에(두 번 눌러도 한 번만 들어감)
-            if job_id in self.chat_busy and not from_chat:
-                return 409, {"error": "에이전트가 대본을 고치는 중입니다. 끝난 뒤 다시 눌러 주세요."}
             st = self.status(job_id, lipsync)
             if st["state"] in ("running", "queued"):
                 st["note"] = "이미 돌고 있어서 요청을 새로 넣지 않았습니다."
@@ -317,7 +306,7 @@ class JobRunner:
         out.sort(key=lambda s: s.pop("_t"), reverse=True)
         return out
 
-    # ------------------------------------------------ 대본 대화(사이드 패널)
+    # ------------------------------------------------ 대본 보기(사이드 패널)
     def job_in_use(self, job_id: str) -> bool:
         """이 구간(립싱크 켬/끔 어느 쪽이든)을 worker 가 돌리고 있거나 차례를 기다리는 중."""
         with self.lock:
@@ -329,123 +318,26 @@ class JobRunner:
 
     def chat_view(self, job_id: str, lipsync: bool) -> dict:
         job_dir = JOBS_DIR / job_id
-        d = chat_agent.view(job_dir, lipsync, (job_dir / result_name(lipsync)).is_file())
-        with self.lock:
-            busy = self.chat_busy.get(job_id)
-        d.update(job_id=job_id, lipsync=lipsync, busy=busy is not None, detail=(busy or {}).get("detail", ""),
-                 in_use=self.job_in_use(job_id), job=self.status(job_id, lipsync))
+        d = chat_log.view(job_dir, (job_dir / result_name(lipsync)).is_file())
+        d.update(job_id=job_id, lipsync=lipsync, in_use=self.job_in_use(job_id), job=self.status(job_id, lipsync))
         return d
 
-    def chat_post(self, job_id: str, body: dict) -> tuple[int, dict]:
-        message = str(body.get("message") or "").strip()
-        if not message:
-            return 400, {"error": "보낼 말이 비어 있습니다."}
-        if len(message) > chat_agent.MAX_MESSAGE_CHARS:
-            return 400, {"error": f"한 번에 {chat_agent.MAX_MESSAGE_CHARS}자까지 보낼 수 있습니다."}
-        job_dir = JOBS_DIR / job_id
-        err = self._chat_guard(job_id)
-        if err:
-            return err
-        with self.lock:
-            if job_id in self.chat_busy:
-                return 409, {"error": "앞의 말을 아직 처리하고 있습니다."}
-            if self.job_in_use(job_id):
-                return 409, {"error": "지금 이 구간의 더빙을 만드는 중이라, 끝난 뒤에 대본을 고칠 수 있어요."}
-            self.chat_busy[job_id] = {"detail": "생각하는 중"}
-        try:
-            chat_agent.append_message(job_dir, {"role": "user", "text": message, "time": time.time()})
-        except Exception as e:  # noqa: BLE001  저장 실패로 '처리 중'이 영영 남지 않게
-            with self.lock:
-                self.chat_busy.pop(job_id, None)
-            return 500, {"error": f"대화 기록을 저장하지 못했습니다: {e}"}
-        lipsync = bool(body.get("lipsync", True))
-        threading.Thread(target=self._chat_turn, args=(job_id, message, lipsync), daemon=True).start()
-        return 202, {"busy": True}
-
-    def _chat_guard(self, job_id: str) -> tuple[int, dict] | None:
-        if not chat_agent.load_script(JOBS_DIR / job_id):
-            return 409, {"error": "아직 번역된 대본이 없습니다. 더빙이 번역 단계를 지난 뒤에 대화할 수 있어요."}
-        if not chat_agent.script_ready(JOBS_DIR / job_id):
-            return 409, {"error": "번역이 도중에 멈춘 대본이에요. 대화창 아래 '다시 시도'로 대본부터 끝내 주세요."}
-        return None
-
-    def chat_undo(self, job_id: str) -> tuple[int, dict]:
-        """되돌리기 버튼(바로 처리)."""
-        job_dir = JOBS_DIR / job_id
-        err = self._chat_guard(job_id)
-        if err:
-            return err
-        with self.lock:
-            if job_id in self.chat_busy:
-                return 409, {"error": "앞의 말을 아직 처리하고 있습니다."}
-            if self.job_in_use(job_id):
-                return 409, {"error": "지금 이 구간의 더빙을 만드는 중이라, 끝난 뒤에 되돌릴 수 있어요."}
-            self.chat_busy[job_id] = {"detail": "되돌리는 중"}
-        try:
-            chat_agent.append_message(job_dir, {"role": "user", "text": "(되돌리기 버튼)", "time": time.time()})
-            chat_agent.append_message(job_dir, chat_agent.undo_now(job_dir))
-        except Exception as e:  # noqa: BLE001
-            return 500, {"error": f"되돌리지 못했습니다: {e}"}
-        finally:
-            with self.lock:
-                self.chat_busy.pop(job_id, None)
-        return 200, {"ok": True}
-
-    def _chat_turn(self, job_id: str, message: str, lipsync: bool = True) -> dict:
-        job_dir = JOBS_DIR / job_id
-
-        def set_detail(detail: str) -> None:
-            with self.lock:
-                if job_id in self.chat_busy:
-                    self.chat_busy[job_id]["detail"] = detail
-
-        try:
-            msg = chat_agent.run_turn(job_dir, message, set_detail, dub_state=self.status(job_id, lipsync).get("state", ""),
-                                      lipsync=lipsync)
-        except Exception as e:  # noqa: BLE001  대화가 끊기지 않게 오류도 답으로 남긴다
-            traceback.print_exc()
-            msg = {"role": "agent", "text": f"처리하지 못했어요: {e}"[:500], "action": "error", "changes": [],
-                   "time": time.time()}
-        try:
-            chat_agent.append_message(job_dir, msg)
-            if msg.get("action") == "make":  # "이대로 만들어": 대화가 끝나기 전에 차례에 넣어 버튼과 겹치지 않게
-                self._make_from_chat(job_dir, job_id, lipsync)
-        finally:
-            with self.lock:
-                self.chat_busy.pop(job_id, None)
-        print(f"[대화] {job_id} {msg.get('action')} 바뀐 줄 {len(msg.get('changes') or [])}", flush=True)
-        return msg
-
-    def _make_from_chat(self, job_dir: Path, job_id: str, lipsync: bool) -> None:
-        code, st = self.render(job_id, lipsync, from_chat=True)
-        note = None
-        if code != 200 and "재생 중" in str(st.get("error", "")):
-            note = "결과 영상을 재생 중이라 바로 만들 수 없어요. 아래 버튼을 누르면 재생을 닫고 만들어요."
-        elif code != 200:
-            note = f"만들기를 시작하지 못했어요: {st.get('error', code)}"
-        elif st.get("state") == "done":
-            note = "지금 대본으로 만든 더빙이 이미 있어요. 아래 '▶ 결과 보기'로 볼 수 있어요."
-        if note:
-            chat_agent.append_message(job_dir, {"role": "agent", "text": note, "action": "status", "time": time.time()})
-
-    def render(self, job_id: str, lipsync: bool, from_chat: bool = False) -> tuple[int, dict]:
-        """고친 대본을 소리·입모양에 반영. 대본이 바뀌었으면 목소리 합성부터, 아니면 남은 단계만 이어서."""
+    def render(self, job_id: str, lipsync: bool) -> tuple[int, dict]:
+        """확인한 대본으로 소리·입모양을 만든다. 대본이 바뀌었으면(다시 번역함) 목소리 합성부터, 아니면 남은 단계만 이어서."""
         job_dir = JOBS_DIR / job_id
         job = read_json(job_dir / "job.json")
         if not job:
             return 404, {"error": "작업이 없습니다."}
         with self.lock:
-            if job_id in self.chat_busy and not from_chat:
-                return 409, {"error": "에이전트가 대본을 고치는 중입니다. 끝난 뒤 다시 눌러 주세요."}
             if self.job_in_use(job_id):
                 return 409, {"error": "이 구간의 더빙을 이미 만드는 중입니다."}
             st = read_json(job_dir / "state.json") or {}
             body = {"url": job["url"], "start": job.get("start", 0), "end": job.get("end"), "lipsync": lipsync}
-            if not chat_agent.script_ready(job_dir):
+            if not chat_log.script_ready(job_dir):
                 body["until"] = "translate"  # 대본이 아직 없으면(앞 단계 실패 등) 대본까지 이어서 하고 다시 멈춘다
-            elif chat_agent.script_changed_since_tts(job_dir) or "tts" not in (st.get("done") or []):
+            elif chat_log.script_changed_since_tts(job_dir) or "tts" not in (st.get("done") or []):
                 body["from"] = "tts"
-            return self.submit(body, from_chat=from_chat)
+            return self.submit(body)
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -531,14 +423,14 @@ class JobRunner:
         job_dir = JOBS_DIR / job_id
         state = d.get("state")
         if state == "script":
-            n = len(chat_agent.load_script(job_dir) or [])
-            text = (f"대본이 나왔어요({n}줄). 줄을 누르면 그 위치를 들어 볼 수 있어요. 고칠 곳을 말해 주시고, "
-                    "괜찮으면 '이대로 만들어'라고 하거나 아래 버튼을 누르세요.")
+            n = len(chat_log.load_script(job_dir) or [])
+            text = (f"대본이 나왔어요({n}줄). 줄을 누르면 그 위치를 들어 볼 수 있어요. "
+                    "확인하셨으면 아래 '이대로 만들기'를 누르세요.")
         elif state == "done":
             text = f"더빙을 다 만들었어요(입모양 {'O' if lipsync else 'X'}). 아래 '▶ 결과 보기'로 볼 수 있어요."
             failed = (read_json(job_dir / "state.json") or {}).get("tts_failed") or []
             if failed:  # MOSS-TTS 가 세 번 다 빈 소리를 낸 줄(짧은 무음으로 채움)
-                text += f" {', '.join(map(str, failed[:10]))}번 줄은 목소리를 만들지 못해 비어 있어요. 그 줄을 조금 고친 뒤 다시 만들어 주세요."
+                text += f" {', '.join(map(str, failed[:10]))}번 줄은 목소리를 만들지 못해 비어 있어요."
         elif state == "canceled":
             text = "취소했어요."
         elif state == "error":
@@ -546,55 +438,25 @@ class JobRunner:
         else:
             return
         try:
-            chat_agent.append_message(job_dir, {"role": "agent", "text": text, "action": "status", "state": state,
+            chat_log.append_message(job_dir, {"role": "agent", "text": text, "action": "status", "state": state,
                                                 "time": time.time()})
         except Exception:  # noqa: BLE001
             traceback.print_exc()
 
     # ------------------------------------------------ 시작 전 대화(요구사항 받기)
     def _job_style(self, job_id: str) -> str:
-        """시작 전 에이전트에게 보여 줄 그 구간의 번역 요구: 대본이 있으면 지금 대본이 따르는 것, 없으면 요청한 것."""
-        job_dir = JOBS_DIR / job_id
-        if chat_agent.script_ready(job_dir):
-            return chat_agent.current_style(job_dir)
-        return ((read_json(job_dir / "job.json") or {}).get("style") or "").strip()
+        """시작 전 에이전트에게 보여 줄 그 구간의 번역 요구(지금 대본이 따르는 것)."""
+        return ((read_json(JOBS_DIR / job_id / "job.json") or {}).get("style") or "").strip()
 
-    def _intake_to_existing(self, vid: str, job_id: str, out: dict, msg: dict) -> None:
-        """대본이 이미 있는 구간: 대화를 그 작업으로 옮기고, 새 번역 요구가 지금 지침과 다르면 대본 대화로 바로 반영한다."""
-        job_dir = JOBS_DIR / job_id
-        current = chat_agent.current_style(job_dir)  # 대본 대화의 다시 쓰기·되돌리기까지 따라가는 값
+    def _intake_to_existing(self, vid: str, job_id: str, out: dict, msg: dict) -> tuple[int, dict]:
+        """대본이 이미 있는 구간: 번역 요구가 같으면 그 대본으로 이어 가고, 다르면 새 요구로 번역부터 다시 한다."""
         style = out["style"]
-        restyle = bool(style) and style != current
-        hand = sum(1 for s in chat_agent.load_script(job_dir) or [] if s.get("edited_in_chat"))
-        msg["request"] = {k: out[k] for k in ("start", "end", "lipsync", "style")}
-        msg["note"] = "이 구간은 대본이 이미 있어서 그 대본으로 이어 가요."
-        go = False
-        if restyle and hand:  # 손으로 고친 줄을 말없이 덮지 않는다
-            msg["note"] += f" 대화로 직접 고친 줄이 {hand}개 있어서 말투는 아직 바꾸지 않았어요. 바꾸려면 대본 대화에서 다시 말해 주세요."
-        elif restyle:
-            with self.lock:
-                busy = job_id in self.chat_busy or self.job_in_use(job_id)
-                if not busy:
-                    self.chat_busy[job_id] = {"detail": "번역 요구를 반영하는 중"}
-                    go = True
-            msg["note"] += (" 말씀하신 번역 요구는 대본 대화로 바로 반영할게요." if go else
-                            " 지금 다른 일을 하는 중이라, 번역 요구는 끝난 뒤 대본 대화에서 다시 말해 주세요.")
-        text = f"{chat_agent.RESTYLE_PREFIX}{style}"
-        try:
-            chat_agent.append_message(intake_agent.intake_dir(vid), msg)
-            intake_agent.move_to_job(vid, job_dir, {"job_id": job_id, "lipsync": out["lipsync"]})
-            if go:
-                chat_agent.append_message(job_dir, {"role": "user", "text": text, "time": time.time()})
-        except Exception:
-            if go:  # _chat_turn 에 넘기기 전에 실패하면 잡아 둔 대화 잠금을 직접 푼다
-                with self.lock:
-                    self.chat_busy.pop(job_id, None)
-            raise
-        print(f"[시작 대화] {vid} → 이미 있는 대본 {job_id} 스타일 반영={go}", flush=True)
-        if go:
-            with self.lock:  # 시작 전 대화는 끝남: 패널이 바로 작업 화면으로 넘어가 진행을 보게
-                self.intake_busy.pop(vid, None)
-            self._chat_turn(job_id, text, out["lipsync"])  # chat_busy 는 _chat_turn 이 끝나며 비운다
+        if not style or style == self._job_style(job_id):
+            msg["note"] = "이 구간은 대본이 이미 있어서 그 대본으로 이어 가요."
+            return 200, {"job_id": job_id}
+        msg["note"] = "이 구간은 대본이 이미 있지만, 번역 요구가 달라서 새로 번역해요."
+        return self.submit({"url": video_url(vid), "start": out["start"], "end": out["end"], "lipsync": out["lipsync"],
+                            "style": style, "from": "translate", "until": "translate"})
 
     def intake_view(self, vid: str) -> dict:
         d = intake_agent.view(vid)
@@ -608,8 +470,8 @@ class JobRunner:
         message = str(body.get("message") or "").strip()
         if not message:
             return 400, {"error": "보낼 말이 비어 있습니다."}
-        if len(message) > chat_agent.MAX_MESSAGE_CHARS:
-            return 400, {"error": f"한 번에 {chat_agent.MAX_MESSAGE_CHARS}자까지 보낼 수 있습니다."}
+        if len(message) > chat_log.MAX_MESSAGE_CHARS:
+            return 400, {"error": f"한 번에 {chat_log.MAX_MESSAGE_CHARS}자까지 보낼 수 있습니다."}
         ctx = {k: body.get(k) for k in ("title", "current_time", "duration", "is_live", "platform")}
         with self.lock:
             if vid in self.intake_busy:
@@ -635,35 +497,35 @@ class JobRunner:
             if out.get("long_warn"):
                 msg["long_warn"] = out["long_warn"]
             if out["action"] != "start":
-                chat_agent.append_message(d, msg)
+                chat_log.append_message(d, msg)
                 return
             job_id = job_id_for(vid, out["start"], out["end"])
-            if chat_agent.script_ready(JOBS_DIR / job_id):  # 이 구간은 대본이 이미 있음: 다시 돌리지 않고 그 작업으로
-                self._intake_to_existing(vid, job_id, out, msg)
-                return
             body = {"url": video_url(vid), "start": out["start"], "end": out["end"],
                     "lipsync": out["lipsync"], "style": out["style"], "until": "translate"}
             if self.job_in_use(job_id):  # 같은 구간을 다른 설정(입모양 켬/끔)이 만드는 중: 그 작업의 말투를 건드리지 않는다
-                cur_style = ((read_json(JOBS_DIR / job_id / "job.json") or {}).get("style") or "").strip()
-                if out["style"] and out["style"] != cur_style:
-                    msg.update(action="answer", text=f"{out['reply']}\n\n이 구간은 지금 다른 설정으로 대본을 만드는 중이라 말투 요청을 "
-                                                     "바로 반영할 수 없어요. 대본이 나오면 대본 대화에서 말투를 바꿔 주세요.")
-                    chat_agent.append_message(d, msg)
+                if out["style"] and out["style"] != self._job_style(job_id):
+                    msg.update(action="answer", text=f"{out['reply']}\n\n이 구간은 지금 다른 설정으로 대본을 만드는 중이라 번역 요구를 "
+                                                     "바로 반영할 수 없어요. 끝난 뒤 다시 말해 주세요.")
+                    chat_log.append_message(d, msg)
                     return
                 body.pop("style")  # 말투를 말하지 않았으면 앞 요청의 말투를 그대로 둔다
-            code, st = self.submit(body)
+                code, st = self.submit(body)
+            elif chat_log.script_ready(JOBS_DIR / job_id):  # 이 구간은 대본이 이미 있음
+                code, st = self._intake_to_existing(vid, job_id, out, msg)
+            else:
+                code, st = self.submit(body)
             if code != 200:
                 msg.update(action="error", text=f"{out['reply']}\n\n시작하지 못했어요: {st.get('error', code)}")
-                chat_agent.append_message(d, msg)
+                chat_log.append_message(d, msg)
                 return
             msg["request"] = {k: out[k] for k in ("start", "end", "lipsync", "style")}
-            chat_agent.append_message(d, msg)
+            chat_log.append_message(d, msg)
             intake_agent.move_to_job(vid, JOBS_DIR / st["job_id"], {"job_id": st["job_id"], "lipsync": out["lipsync"]})
             print(f"[시작 대화] {vid} → {st['job_id']} 립싱크={out['lipsync']} 스타일={out['style'][:40]!r}", flush=True)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             try:
-                chat_agent.append_message(d, {"role": "agent", "text": f"처리하지 못했어요: {e}"[:500], "action": "error",
+                chat_log.append_message(d, {"role": "agent", "text": f"처리하지 못했어요: {e}"[:500], "action": "error",
                                               "time": time.time()})
             except Exception:  # noqa: BLE001
                 traceback.print_exc()
@@ -878,12 +740,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(code, data)
         if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel" and JOB_ID_RE.match(parts[2]):
             return self._send_json(200, RUNNER.cancel(parts[2], bool(body.get("lipsync", True))))
-        if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "chat" and JOB_ID_RE.match(parts[2]):
-            code, data = RUNNER.chat_post(parts[2], body)
-            return self._send_json(code, data)
-        if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "undo" and JOB_ID_RE.match(parts[2]):
-            code, data = RUNNER.chat_undo(parts[2])
-            return self._send_json(code, data)
         if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "render" and JOB_ID_RE.match(parts[2]):
             code, data = RUNNER.render(parts[2], bool(body.get("lipsync", True)))
             return self._send_json(code, data)

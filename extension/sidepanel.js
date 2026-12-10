@@ -111,7 +111,7 @@ async function load() {
   if (seq !== P.seq) return;
   if (!what) {
     P.mode = null;
-    showEmpty('유튜브 영상·쇼츠를 열고 오른쪽 아래 "한국어 더빙" 버튼을 누르세요.\n여기서 구간과 말투 같은 요구사항을 말하면 대본까지 만들어 드리고, 대본을 함께 다듬은 뒤 더빙을 만듭니다.');
+    showEmpty('유튜브 영상·쇼츠를 열고 오른쪽 아래 "한국어 더빙" 버튼을 누르세요.\n여기서 구간과 말투 같은 요구사항을 말하면 대본까지 만들어 드리고, 대본을 확인한 뒤 더빙을 만듭니다.');
     return;
   }
   const key = what.mode === 'job' ? `job:${what.job.id}` : `intake:${what.intake.vid}`;
@@ -151,7 +151,7 @@ async function load() {
   if (!P.view.in_use && P.followed === runKey) P.followed = '';
   renderJob();
   const st = P.view.job?.state;
-  const active = P.view.busy || P.view.in_use || st === 'running' || st === 'queued';
+  const active = P.view.in_use || st === 'running' || st === 'queued';
   P.timer = setTimeout(load, active ? 1500 : 8000);
 }
 
@@ -200,14 +200,13 @@ function renderIntake() {
   $('newBtn').hidden = true;
   $('jobTitle').textContent = P.intake.title || P.intake.vid;
   $('jobMeta').textContent = '새 더빙 · 요구사항을 말해 주세요';
-  $('guide').hidden = true;
   $('scriptWrap').hidden = true;
-  $('undo').hidden = true;
+  $('inputRow').hidden = false;
   const key = JSON.stringify(['intake', P.intake.vid, v.messages?.length, v.busy, v.detail, P.err, (v.jobs || []).length, waiting()]);
   if (key !== P.chatKey) {
     P.chatKey = key;
     const nodes = [];
-    nodes.push(h('div', { class: 'chat-intro', text: '어떻게 더빙할지 말해 주세요. 구간, 말투, 용어, 입모양 여부를 한 번에 말해도 돼요. 대본이 나오면 같이 다듬은 뒤에 목소리를 만들어요.' }));
+    nodes.push(h('div', { class: 'chat-intro', text: '어떻게 더빙할지 말해 주세요. 구간, 말투, 용어, 입모양 여부를 한 번에 말해도 돼요. 대본이 나오면 확인한 뒤에 목소리를 만들어요.' }));
     nodes.push(h('div', { class: 'chips' }, [
       '지금부터 30초, 친근한 반말로 더빙해줘',
       '처음부터 1분, 차분한 다큐 내레이션처럼',
@@ -239,50 +238,23 @@ function renderIntake() {
   $('input').placeholder = '예: 지금부터 30초, 반말로, action 은 작용으로';
 }
 
-// ------------------------------------------------------------ 작업(대본 다듬기·만들기)
+// ------------------------------------------------------------ 작업(대본 확인·만들기)
 function renderJob() {
   const v = P.view;
   showMain();
   $('newBtn').hidden = false;
   $('jobTitle').textContent = v.title || P.job.title || P.job.id;
-  $('jobMeta').textContent = `${rangeText(v.start, v.end)} · 입모양 ${P.job.lipsync ? 'O' : 'X'}`;
+  $('jobMeta').textContent = `${rangeText(v.start, v.end)} · 입모양 ${P.job.lipsync ? 'O' : 'X'}${v.style ? ` · 번역: ${v.style}` : ''}`;
   $('scriptWrap').hidden = false;
-  $('undo').hidden = false;
-  renderGuide(v.guide);
+  $('inputRow').hidden = true;  // 대본은 확인만 한다(고치는 대화 없음)
   renderScript(v);
   renderChat(v);
   renderBar(v);
-  const locked = v.busy || P.sending || !v.script || !v.ready || v.in_use;
-  $('input').disabled = locked;
-  $('send').disabled = locked;
-  $('undo').disabled = locked || !v.can_undo;
-  $('input').placeholder = !v.script || !v.ready ? '대본이 나오면 대화할 수 있어요'
-    : v.in_use ? '더빙을 만드는 동안은 기다려 주세요'
-      : "예: 3번 줄 더 짧게 / action 은 '작용'으로 / 전체를 반말로 / 이대로 만들어";
-}
-
-function renderGuide(g) {
-  const el = $('guide');
-  if (!g) { el.hidden = true; return; }
-  const terms = Object.entries(g.glossary || {});
-  el.replaceChildren(
-    g.speech_level ? h('span', {}, h('b', { text: '말투 ' }), g.speech_level) : null,
-    terms.length ? h('span', {}, g.speech_level ? ' · ' : '', h('b', { text: '용어 ' }),
-      terms.slice(0, 8).map(([en, ko]) => `${en}=${ko}`).join(', ') + (terms.length > 8 ? ` 외 ${terms.length - 8}개` : '')) : null,
-  );
-  el.title = (g.rules || []).map((r) => `· ${r}`).join('\n');
-  el.hidden = !g.speech_level && !terms.length;
-}
-
-function lastChangedIds(v) {
-  const last = [...(v.messages || [])].reverse().find((m) => m.role === 'agent' && m.action !== 'status');
-  return new Set((last?.changes || []).map((c) => c.id));
 }
 
 function renderScript(v) {
   const el = $('script');
-  const recent = lastChangedIds(v);
-  const key = JSON.stringify([v.script, [...recent], v.job?.stage_label, v.in_use]);
+  const key = JSON.stringify([v.script, v.job?.stage_label, v.in_use]);
   if (key === P.scriptKey) return;  // 그대로면 다시 그리지 않음(스크롤 유지)
   P.scriptKey = key;
   if (!v.script) {
@@ -294,7 +266,7 @@ function renderScript(v) {
   el.replaceChildren(...v.script.map((line) => {
     const far = line.target && (line.syllables < line.target * 0.5 || line.syllables > line.target * 1.5);
     return h('li', {
-      class: [line.pending && v.rendered ? 'pending' : '', recent.has(line.n) ? 'recent' : ''].join(' ').trim(),
+      class: line.pending && v.rendered ? 'pending' : '',
       title: `${line.syllables}음절 (알맞은 길이 ${line.target ?? '?'}음절)`,
       onclick: () => toTab({ type: 'ksd-seek', t: line.t }),
     },
@@ -309,17 +281,10 @@ function msgNode(m) {
   if (m.action === 'status') {
     return h('div', { class: `msg agent status${m.state === 'error' ? ' err' : ''}`, text: m.text });
   }
-  const changes = m.changes || [];
   const req = m.request;
   return h('div', { class: `msg agent${m.action === 'error' ? ' error' : ''}` },
     m.text,
     req ? h('div', { class: 'req', text: `구간 ${rangeText(req.start, req.end)} · 입모양 ${req.lipsync ? 'O' : 'X'}${req.style ? ` · 번역: ${req.style}` : ''}` }) : null,
-    changes.length ? h('ul', { class: 'changes' },
-      changes.slice(0, 8).map((c) => h('li', {},
-        h('span', { class: 'no', text: `${c.id}번` }),
-        h('span', { class: 'before', text: c.before }), ' → ',
-        h('span', { class: 'after', text: c.after }))),
-      (m.changed_total || changes.length) > 8 ? h('li', { text: `외 ${(m.changed_total || changes.length) - 8}줄` }) : null) : null,
     m.note ? h('div', { class: 'note', text: m.note }) : null);
 }
 
@@ -330,15 +295,14 @@ function renderChat(v) {
   const progress = v.in_use || st.state === 'running' || st.state === 'queued'
     ? (st.state === 'queued' ? '앞 작업이 끝나길 기다리는 중' : `${st.stage_label || '준비'} ${Math.round(st.percent || 0)}%${st.detail ? ` · ${st.detail}` : ''}`)
     : '';
-  const key = JSON.stringify([msgs.length, v.busy, v.detail, P.err, progress]);
+  const key = JSON.stringify([msgs.length, P.err, progress]);
   if (key === P.chatKey) return;
   P.chatKey = key;
   const nodes = msgs.map(msgNode);
   if (!msgs.length && v.script) {
-    nodes.push(h('div', { class: 'chat-intro', text: '대본을 보면서 고치고 싶은 걸 말해 주세요. 괜찮으면 "이대로 만들어"라고 하면 돼요.' }));
+    nodes.push(h('div', { class: 'chat-intro', text: '대본을 확인하고 아래 "이대로 만들기"를 누르세요.' }));
   }
   if (progress) nodes.push(h('div', { class: 'msg agent busy', text: progress }));
-  if (v.busy) nodes.push(h('div', { class: 'msg agent busy', text: `${v.detail || '생각하는 중'}…` }));
   if (P.err) nodes.push(h('div', { class: 'msg agent error', text: P.err }));
   el.replaceChildren(...nodes);
   el.scrollTop = el.scrollHeight;
@@ -366,7 +330,7 @@ function renderBar(v) {
     text.className = cls;
     btn.hidden = false;
     btn.textContent = label;
-    btn.disabled = v.busy || P.rendering;
+    btn.disabled = P.rendering;
     btn.onclick = onclick;
   };
   if (!v.script || !v.ready) {  // 대본 전에 멈춤(받기 실패 등)
@@ -380,7 +344,7 @@ function renderBar(v) {
   const lsBox = () => {
     $('lsWrap').hidden = false;
     $('ls').checked = !!P.job.lipsync;
-    $('ls').disabled = v.busy || P.rendering;
+    $('ls').disabled = P.rendering;
   };
   if (!v.rendered && st.state !== 'done') {  // 대본만 나온 상태: 확인하고 만들기
     lsBox();
@@ -395,14 +359,14 @@ function renderBar(v) {
   }
   if (st.state === 'error' || st.state === 'canceled') {
     lsBox();
-    text.textContent = `${st.error || '만들다 멈췄어요.'}${n ? ` (고친 ${n}줄도 함께 반영해요)` : ''}`;
-    show(n ? '더빙에 반영' : '이어서 만들기', renderJob_, 'render-text err');
+    text.textContent = st.error || '만들다 멈췄어요.';
+    show('이어서 만들기', renderJob_, 'render-text err');
     return;
   }
   if (v.script_dirty) {
     lsBox();
-    text.textContent = n ? `고친 ${n}줄이 아직 소리에 반영되지 않았어요.` : '이 설정으로는 아직 만들지 않았어요.';
-    show(n ? '더빙에 반영' : '만들기', renderJob_, 'render-text warn');
+    text.textContent = n ? `새로 번역한 대본이 아직 소리에 반영되지 않았어요.` : '이 설정으로는 아직 만들지 않았어요.';
+    show('만들기', renderJob_, 'render-text warn');
     return;
   }
   if (st.state === 'done') {
@@ -451,8 +415,6 @@ async function send() {
       });
       if (r.ok) P.awaitStart = { vid, sentAt };
     }
-  } else if (P.mode === 'job' && P.job) {
-    r = await api('POST', `/api/jobs/${P.job.id}/chat`, { message: text, lipsync: P.job.lipsync });
   }
   P.sending = false;
   if (r?.ok) $('input').value = '';
@@ -483,18 +445,6 @@ async function cancelJob() {
   load();
 }
 
-async function undo() {
-  if (!P.job || P.sending) return;
-  P.sending = true;
-  P.err = '';
-  $('undo').disabled = true;
-  const r = await api('POST', `/api/jobs/${P.job.id}/undo`, {});
-  P.sending = false;
-  if (!r.ok) P.err = errText(r);
-  P.chatKey = '';
-  load();
-}
-
 function newRange() {
   // 이 영상의 다른 구간을 새로: 유튜브 쪽 작업 연결을 풀면 저장소가 바뀌고 시작 전 대화로 넘어간다
   if (!P.job) return;
@@ -503,7 +453,6 @@ function newRange() {
 }
 
 $('send').addEventListener('click', send);
-$('undo').addEventListener('click', undo);
 $('overlayBtn').addEventListener('click', () => { if (P.job) toTab({ type: 'ksd-open-result' }); });
 $('settingsBtn').addEventListener('click', () => chrome.runtime.openOptionsPage());
 $('cancelBtn').addEventListener('click', cancelJob);

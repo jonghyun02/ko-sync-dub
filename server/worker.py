@@ -347,53 +347,22 @@ def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
 
 
 def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -> None:
-    """번역. 스타일 요청이 있으면 스타일 에이전트(지침 만들기 → 번역 → 점검·고치기)가 맡는다."""
+    """번역. 시작 전 대화에서 받은 번역 요구(style)를 번역 요청에 그대로 넣고 한 번에 번역한다."""
     import pipeline.translate as s3
     from claude_translate import make_cli_translator
 
     manifest = load_manifest(work, "asr")
-    style = (job.get("style") or "").strip()
-    # 대본을 새로 번역하므로 사이드 패널 대화의 되돌리기 기록은 더 이상 이 대본의 이전 단계가 아니다
-    shutil.rmtree(work / "chat_snap", ignore_errors=True)
-    user_glossary = job.get("glossary") or {}
-    import fewshot
 
-    # 같은 채널에서 사용자가 대화로 확정한 예시·용어를 이어받는다(애니메이션 다음 화의 캐릭터 이름 등)
-    known = fewshot.seed_from_channel(work, st.get("channel", ""), work.parent.name)
-    if known:
-        print(f"[예시] 채널 기억: 용어 {len(known)}개, 예시 {len(fewshot.load(work))}개", flush=True)
+    def on_progress(done: int, total: int) -> None:
+        prog.update(done / total, f"묶음 {done}/{total}")
 
-    def rerank(segs: list, translator, terms: dict) -> None:
-        # pipeline/translate.py 가 부르는 번역 함수를 묶음 번역(claude_translate) 판으로 바꿔 끼우고, 후보 생성·재순위는 그대로
-        s3.translate_all_segments_with_claude = translator
-        s3.stage3_translate_and_rerank(segs, anthropic_api_key="", claude_model_id=CLAUDE_MODEL,
-                                       max_concurrency=3, glossary=terms, k_candidates=3)
-
-    if style:
-        import style_agent
-
-        prev = load_manifest(work, "translate") if (work / "manifest_translate.json").is_file() else None
-        st["style_agent"] = style_agent.run(style, manifest, prev, st.get("title", ""), user_glossary, work, gen,
-                                            rerank, prog.update, known_terms=known)
-    else:
-        st.pop("style_agent", None)
-
-        def on_progress(done: int, total: int) -> None:
-            prog.update(done / total, f"묶음 {done}/{total}")
-
-        prog.update(0.02, f"{len(manifest)}문장 번역 중")
-        strict = {g["en"]: g["ko"] for g in known if not g.get("note")}
-        strict.update(user_glossary)
-        if known:  # 이어받은 용어(note 포함)를 기본 지침으로 남긴다: 대화·전체 다시 쓰기·다음 번역이 이어받게
-            import style_agent
-
-            style_agent.save_plan(work, {"request": "", "gen": gen, "summary": "같은 채널에서 확정한 용어를 이어받음",
-                                         "speech_level": "", "rules": [], "glossary": known})
-        rerank(manifest, make_cli_translator(title=st.get("title", ""), log_dir=work / "s3_claude",
-                                             on_progress=on_progress, model=CLAUDE_MODEL, salt=str(gen),
-                                             term_notes=[g for g in known if g.get("note")],
-                                             examples=fewshot.load(work)),
-               strict)
+    prog.update(0.02, f"{len(manifest)}문장 번역 중")
+    # pipeline/translate.py 가 부르는 번역 함수를 묶음 번역(claude_translate) 판으로 바꿔 끼우고, 후보 생성·재순위는 그대로
+    s3.translate_all_segments_with_claude = make_cli_translator(
+        title=st.get("title", ""), style=(job.get("style") or "").strip(), log_dir=work / "s3_claude",
+        on_progress=on_progress, model=CLAUDE_MODEL, salt=str(gen))
+    s3.stage3_translate_and_rerank(manifest, anthropic_api_key="", claude_model_id=CLAUDE_MODEL,
+                                   max_concurrency=3, glossary=job.get("glossary") or {}, k_candidates=3)
     save_manifest(work, "translate", manifest)
 
 

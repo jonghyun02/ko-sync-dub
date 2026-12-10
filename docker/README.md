@@ -63,7 +63,7 @@ conda activate latentsync             # 입모양 쪽 환경
 
 | 볼륨 | 컨테이너 안 경로 | 내용 |
 |---|---|---|
-| `jobs` | `/data/jobs` | 작업 폴더(결과 영상, 대본, 대화, 채널별 기억) |
+| `jobs` | `/data/jobs` | 작업 폴더(결과 영상, 대본, 대화, 시작 전 대화의 장기 기억) |
 | `cache` | `/root/.cache` | Hugging Face·torch 모델 캐시(MOSS-TTS, WhisperX, RoFormer, VAE) |
 | `latentsync` | `/opt/LatentSync/checkpoints` | LatentSync 1.5 가중치, 얼굴 검출 모델 |
 

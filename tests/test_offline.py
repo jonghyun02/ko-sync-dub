@@ -26,7 +26,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402,F401  (server/agents 와 pipeline 을 sys.path 에 넣는다)
 
 import agent_kit  # noqa: E402
-import chat_agent  # noqa: E402
+import chat_log  # noqa: E402
 import intake_agent  # noqa: E402
 import llm  # noqa: E402
 import media_tools  # noqa: E402
@@ -116,64 +116,10 @@ def test_intake_call_limit_stops_loop() -> None:
     assert time.time() - t0 < 30
 
 
-# ---------------------------------------------------------------- 대본 대화
-
-def test_chat_find_edit_reflect() -> None:
-    job_dir = make_job(f"{VID}_0-30")
-    orig = chat_agent.load_script(job_dir)
-    long_ko = "그것은 입자의 질량과 그 입자가 이동하는 동안 겪는 모든 일과 관련이 있는 아주 길고 긴 대사입니다 정말로요"
-    m = ScriptedChat(script=[
-        [call("find_lines", text="action")],
-        [call("edit_lines", edits=[{"n": 6, "ko": long_ko}], glossary=[{"en": "action", "ko": "작용"}])],
-        [call("edit_lines", edits=[{"n": 6, "ko": "작용이라는 양을 써요."}])],
-        "6번 줄을 '작용'으로 고쳤어요.",
-    ])
-    msg = chat_agent.run_turn(job_dir, "action 은 작용으로", lambda d: None, dub_state="script", lipsync=True,
-                              model_override=m)
-    assert msg["action"] == "edit", msg
-    assert msg["tools"] == ["find_lines", "edit_lines", "edit_lines"], msg["tools"]
-    first_edit_obs = [x for x in m.seen[2] if x.type == "tool"][-1]
-    assert '"verdict": "long"' in str(first_edit_obs.content), first_edit_obs.content  # 검사 결과를 보고 다시 고침
-    assert len(msg["changes"]) == 1 and msg["changes"][0]["before"] == orig[5]["translated_ko"], msg["changes"]
-    assert msg["changes"][0]["after"] == "작용이라는 양을 써요."
-    now = chat_agent.load_script(job_dir)
-    assert now[5]["translated_ko"] == "작용이라는 양을 써요." and now[5].get("edited_in_chat")
-    st = read_json(job_dir / "state.json")
-    assert st["style_agent"]["glossary"] == {"action": "작용"}, st.get("style_agent")
-    assert len(chat_agent._snaps(job_dir / "work")) == 1  # 한 차례에 되돌리기 기록은 하나
-    # 다음 차례: 고친 상태가 [지금 상태] 에 보인다(previous_ko 포함)
-    m2 = ScriptedChat(script=["네, 6번은 이제 작용이에요."])
-    chat_agent.run_turn(job_dir, "6번 어떻게 됐어?", lambda d: None, dub_state="script", model_override=m2)
-    assert "previous_ko" in m2.systems[0] and "작용이라는 양을 써요." in m2.systems[0]
-
-
-def test_chat_make_refused_after_edit_same_turn() -> None:
-    job_dir = JOBS_DIR / f"{VID}_0-30"
-    m = ScriptedChat(script=[
-        [call("edit_lines", edits=[{"n": 1, "ko": "제가 아는 가장 기본은 파인만 버전이에요"}])],
-        [call("make_dub", reply="만들게요.")],
-    ])
-    msg = chat_agent.run_turn(job_dir, "1번 고치고 바로 만들어", lambda d: None, dub_state="script",
-                              model_override=m)
-    assert msg["action"] == "edit" and "확인" in msg["text"], msg
-
-
-def test_chat_undo_and_make() -> None:
-    job_dir = JOBS_DIR / f"{VID}_0-30"
-    before = chat_agent.load_script(job_dir)[0]["translated_ko"]
-    m = ScriptedChat(script=[[call("undo", reply="되돌렸어요.")]])
-    msg = chat_agent.run_turn(job_dir, "방금 거 되돌려", lambda d: None, dub_state="script", model_override=m)
-    assert msg["action"] == "undo" and msg["changes"], msg
-    assert chat_agent.load_script(job_dir)[0]["translated_ko"] != before
-    m = ScriptedChat(script=[[call("make_dub", reply="입모양까지 만들게요.")]])
-    msg = chat_agent.run_turn(job_dir, "이대로 만들어", lambda d: None, dub_state="script", lipsync=True,
-                              model_override=m)
-    assert msg["action"] == "make" and msg["text"] == "입모양까지 만들게요.", msg
-
+# ---------------------------------------------------------------- 추적 기록
 
 def test_trace_written() -> None:
-    job_dir = JOBS_DIR / f"{VID}_0-30"
-    lines = (job_dir / "work" / "trace.jsonl").read_text(encoding="utf-8").splitlines()
+    lines = (intake_agent.intake_dir(VID) / "trace.jsonl").read_text(encoding="utf-8").splitlines()
     events = [json.loads(x)["event"] for x in lines]
     assert "agent_start" in events and "tool_end" in events and "llm" in events, set(events)
 
@@ -282,10 +228,8 @@ def test_llm_openai_structured_and_tools() -> None:
             assert isinstance(llm.chat_model(), ChatOpenAI)
             with llm.turn_deadline(100):
                 assert llm._deadline_kwargs({})["timeout"] <= 50  # 한 번 다시 해도 마감 안
-            job_dir = JOBS_DIR / f"{VID}_0-30"
-            msg = chat_agent.run_turn(job_dir, "action 어디 나와?", lambda d: None, dub_state="script")
-            assert msg["tools"] == ["find_lines"] and msg["text"] == "도구 결과를 봤어요.", msg
-            assert msg["backends"] == ["openai"], msg
+            out = intake_agent.run(VID, "챕터 알려줘", CTX, [])
+            assert out["tools"] == ["video_overview"] and out["reply"] == "도구 결과를 봤어요.", out
             agent_req = _Stub.calls[-1]
             assert agent_req["_path"].endswith("/responses") and agent_req["model"] == "gpt-test", agent_req
             assert agent_req["reasoning"] == {"effort": llm.OPENAI_AGENT_EFFORT}, agent_req
@@ -344,92 +288,7 @@ def test_graph_pause_and_resume() -> None:
     assert job_graph.history(job_dir)[0]["next"] == ["script_gate"]
 
 
-# ---------------------------------------------------------------- 리뷰에서 나온 결함의 되풀이 시험
-
-def _texts(job_dir: Path) -> dict[int, str]:
-    return {x["segment_id"]: x["translated_ko"] for x in chat_agent.load_script(job_dir)}
-
-
-def _snap_count(job_dir: Path) -> int:
-    return len(list((job_dir / "work" / "chat_snap").glob("*.json")))
-
-
-def test_chat_make_with_edit_same_response() -> None:
-    # 한 응답에 만들기와 고치기(도구는 동시에 돈다): 고친 줄은 반영되고, 만들기는 '먼저 확인' 으로 바뀐다
-    for _ in range(3):
-        job_dir = make_job(f"{VID}_60-90")
-        shutil.rmtree(job_dir / "work" / "chat_snap", ignore_errors=True)
-        m = ScriptedChat(script=[[call("make_dub", reply="만들게요."),
-                                  call("edit_lines", edits=[{"n": 2, "ko": "바꾼 줄"}])], "네."])
-        msg = chat_agent.run_turn(job_dir, "2번 고치고 만들어", lambda d: None, dub_state="script", model_override=m)
-        assert msg["action"] == "edit" and "확인" in msg["text"], msg
-        assert [c["id"] for c in msg["changes"]] == [2] and _texts(job_dir)[2] == "바꾼 줄", msg
-
-
-def test_chat_undo_with_edit_same_response_is_consistent() -> None:
-    # 앞 차례에 1번을 고쳐 둔 뒤, 한 응답에 되돌리기와 2번 고치기. 어느 쪽이 먼저 돌든 파일·보고·되돌리기 기록이 맞아야 한다
-    seen = set()
-    for k in range(6):
-        job_dir = make_job(f"{VID}_60-90")
-        shutil.rmtree(job_dir / "work" / "chat_snap", ignore_errors=True)
-        orig = _texts(job_dir)
-        m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 1, "ko": "첫번째 수정"}])], "고쳤어요."])
-        chat_agent.run_turn(job_dir, "1번 고쳐", lambda d: None, dub_state="script", model_override=m)
-        assert _snap_count(job_dir) == 1
-        pre = _texts(job_dir)
-        pair = [call("undo", reply="되돌렸어요."), call("edit_lines", edits=[{"n": 2, "ko": "둘"}])]
-        m = ScriptedChat(script=[pair if k % 2 == 0 else pair[::-1], "네."])  # 부르는 순서를 바꿔 가며
-        msg = chat_agent.run_turn(job_dir, "되돌리고 2번 고쳐", lambda d: None, dub_state="script", model_override=m)
-        now = _texts(job_dir)
-        for c in msg["changes"]:  # 보고한 변경은 파일과 같다
-            assert now[c["id"]] == c["after"] and pre[c["id"]] == c["before"], (c, now)
-        untouched = set(now) - {c["id"] for c in msg["changes"]}
-        assert all(now[i] == pre[i] for i in untouched), (msg, now)
-        assert "하지 않았어요" in msg["note"], msg
-        seen.add(msg["action"])
-        if msg["action"] == "undo":  # 되돌리기가 먼저: 1번은 원본, 2번은 그대로, 기록 하나 씀
-            assert now[1] == orig[1] and now[2] == pre[2] and _snap_count(job_dir) == 0, (msg, now)
-        else:  # 고치기가 먼저: 되돌리기는 거절, 앞 차례 기록(원본)은 남고 새 기록이 하나 더
-            assert msg["action"] == "edit" and now[1] == "첫번째 수정" and now[2] == "둘", (msg, now)
-            assert _snap_count(job_dir) == 2
-            m = ScriptedChat(script=[[call("undo", reply="되돌렸어요.")]])
-            chat_agent.run_turn(job_dir, "되돌려", lambda d: None, dub_state="script", model_override=m)
-            m = ScriptedChat(script=[[call("undo", reply="되돌렸어요.")]])
-            chat_agent.run_turn(job_dir, "한 번 더 되돌려", lambda d: None, dub_state="script", model_override=m)
-            assert _texts(job_dir) == orig  # 두 번 되돌리면 원본까지 돌아간다
-    assert seen == {"undo", "edit"}, seen  # 두 경우를 다 봤다
-
-
-def test_chat_error_after_edit_keeps_report() -> None:
-    # 줄을 고친 뒤 다음 모델 호출 전에 차례 마감이 지나면: 오류로 버리지 않고 바뀐 줄을 그대로 보고한다
-    job_dir = make_job(f"{VID}_60-90")
-    shutil.rmtree(job_dir / "work" / "chat_snap", ignore_errors=True)
-    calls = {"n": 0}
-    real = llm.deadline_left
-
-    def fake_left():
-        calls["n"] += 1
-        return None if calls["n"] == 1 else 0.0
-
-    llm.deadline_left = fake_left
-    try:
-        m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 3, "ko": "셋째 줄"}])], "고쳤어요."])
-        msg = chat_agent.run_turn(job_dir, "3번 고쳐", lambda d: None, dub_state="script", model_override=m)
-    finally:
-        llm.deadline_left = real
-    assert [c["id"] for c in msg["changes"]] == [3] and "도중에 멈췄어요" in msg["note"], msg
-    assert _texts(job_dir)[3] == "셋째 줄"
-    # 바꾼 것이 없으면 그대로 오류(서버가 '처리하지 못했어요'로 알림)
-    llm.deadline_left = lambda: 0.0
-    try:
-        chat_agent.run_turn(job_dir, "안녕", lambda d: None, dub_state="script",
-                            model_override=ScriptedChat(script=["안녕하세요"]))
-        raise AssertionError("마감이 지났는데 모델을 불렀습니다")
-    except llm.LLMError:
-        pass
-    finally:
-        llm.deadline_left = real
-
+# ---------------------------------------------------------------- Claude API 메시지 모양
 
 def test_claude_chat_api_messages() -> None:
     # LangChain 메시지가 Claude API 모양으로 바뀌는지(도구 결과 합치기, thinking 빼기), 답이 tool_calls 로 오는지
@@ -514,284 +373,10 @@ def test_history_merges_consecutive_agent_messages() -> None:
     assert "[알림] 다 만들었어요" in msgs[1].content
 
 
-# ---------------------------------------------------------------- 퓨샷 예시·문맥 용어(이름 Knife 와 물건 knife)
-
-def test_fewshot_select_and_terms() -> None:
-    import fewshot
-    import style_agent
-
-    assert fewshot.term_in("Knife", "i can't find knife anywhere.") and not fewshot.term_in("Al", "also fine")
-    pool = [{"en": f"Unrelated line number {i} about weather.", "ko": f"날씨 {i}"} for i in range(10)]
-    pool += [{"en": "Knife, run!", "ko": "나이프, 도망쳐!"}, {"en": "The battery is dead.", "ko": "배터리가 다 됐어."}]
-    notes = [{"en": "Knife", "ko": "나이프", "note": "캐릭터 이름일 때만"}]
-    got = fewshot.select(pool, ["tell knife to charge the battery."], k=2, notes=notes)
-    assert [g["en"] for g in got] == ["Knife, run!", "The battery is dead."], got  # 문맥 용어 예시가 먼저
-    assert fewshot.relevant_notes(notes, ["battery only"]) == []
-    plan = style_agent.normalize_plan({"summary": "s", "speech_level": "반말", "rules": ["r"],
-                                       "glossary": [{"en": "Knife", "ko": "나이프", "note": "캐릭터 이름일 때만"},
-                                                    {"en": "TED", "ko": "테드", "note": ""}]})
-    assert style_agent.strict_terms(plan) == {"TED": "테드"}
-    assert style_agent.noted_terms(plan) == [{"en": "Knife", "ko": "나이프", "note": "캐릭터 이름일 때만"}]
-    merged = style_agent.merge_entries(plan["glossary"], [{"en": "knife", "ko": "나이프 형"}])
-    assert {"en": "knife", "ko": "나이프 형", "note": "캐릭터 이름일 때만"} in merged and len(merged) == 2  # note 는 지킴
-
-
-def test_translator_payload_has_notes_and_examples() -> None:
-    import asyncio
-
-    import claude_translate
-
-    seen = []
-
-    def fake(system, user, schema, *, thinking=False, purpose=""):
-        req = json.loads(user)
-        seen.append(req)
-        return {"lines": [{"id": x["id"], "candidates": ["가", "나", "다"]} for x in req["lines"]]}, {"duration_s": 0}
-
-    real = llm.structured
-    llm.structured = fake
-    try:
-        tr = claude_translate.make_cli_translator(
-            title="Ep 3", salt="t", term_notes=[{"en": "Knife", "ko": "나이프", "note": "캐릭터 이름일 때만"},
-                                                {"en": "Rose", "ko": "로즈", "note": "사람 이름일 때만"}],
-            examples=[{"en": "Knife, run!", "ko": "나이프, 도망쳐!"}])
-        segs = [{"segment_id": 1, "source_en": "knife is gone.", "allowed_duration_sec": 2, "target_ko_syllables": 8},
-                {"segment_id": 2, "source_en": "give me that.", "allowed_duration_sec": 2, "target_ko_syllables": 8}]
-        asyncio.run(tr(segs, glossary={"TED": "테드"}))
-    finally:
-        llm.structured = real
-    req = seen[0]
-    assert req["glossary"] == {"TED": "테드"}  # 재순위기 용어표에는 문맥 용어가 없다
-    assert [n["en"] for n in req["glossary_notes"]] == ["Knife"], req  # 나오는 문맥 용어만
-    assert req["examples"] == [{"en": "Knife, run!", "ko": "나이프, 도망쳐!"}], req
-    assert "glossary_notes" in claude_translate.SYSTEM_PROMPT and "examples" in claude_translate.SYSTEM_PROMPT
-
-
-def test_chat_teaches_name_and_remembers_for_channel() -> None:
-    import fewshot
-
-    job_dir = make_job(f"{VID}_120-150")
-    shutil.rmtree(job_dir / "work" / "chat_snap", ignore_errors=True)
-    (job_dir / "work" / fewshot.EX_FILE).unlink(missing_ok=True)
-    segs = chat_agent.load_script(job_dir)
-    segs[0].update(source_en="knife is gone.", translated_ko="칼이 없어졌어.")
-    segs[1].update(source_en="don't touch the knife.", translated_ko="그 칼 만지지 마.")
-    write_json_atomic(job_dir / "work" / "manifest_translate.json", {"segments": segs})
-    st = read_json(job_dir / "state.json")
-    st["channel"] = "Anime Channel"
-    write_json_atomic(job_dir / "state.json", st)
-    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 1, "ko": "나이프가 없어졌어."}],
-                                   glossary=[{"en": "Knife", "ko": "나이프", "note": "캐릭터 이름일 때만. 물건 칼은 칼"}])],
-                             [call("check_lines")], "1번만 이름이라 고쳤어요."])
-    msg = chat_agent.run_turn(job_dir, "knife 는 캐릭터 이름이야", lambda d: None, dub_state="script", model_override=m)
-    assert [c["id"] for c in msg["changes"]] == [1], msg
-    check = next(json.loads(x.content) for x in m.seen[-1]
-                 if x.type == "tool" and "problem_lines" in str(x.content))  # 2번(물건 칼)은 용어 위반이 아님
-    assert not any(x["n"] == 2 and x.get("glossary_missing") for x in check["problem_lines"]), check
-    plan = chat_agent.current_plan(job_dir / "work", read_json(job_dir / "state.json"))
-    assert {"en": "Knife", "ko": "나이프", "note": "캐릭터 이름일 때만. 물건 칼은 칼"} in plan["glossary"], plan
-    ex = fewshot.load(job_dir / "work")
-    assert ex and ex[-1]["en"] == "knife is gone." and ex[-1]["ko"] == "나이프가 없어졌어.", ex
-    # 확정 전에는 채널 기억에 없다. 목소리를 만들 때(대본 확정) 들어가고, 같은 채널의 다음 영상이 이어받는다
-    nxt = TMP / "next_ep" / "work"
-    nxt.mkdir(parents=True, exist_ok=True)
-    assert fewshot.seed_from_channel(nxt, "Anime Channel", "next") == []
-    fewshot.commit_to_channel(job_dir / "work", "Anime Channel", job_dir.name)
-    terms = fewshot.seed_from_channel(nxt, "Anime Channel", "next")
-    assert any(t["en"] == "Knife" and t.get("note") for t in terms), terms
-    assert [x["en"] for x in fewshot.load(nxt)] == ["knife is gone."]
-    assert fewshot.seed_from_channel(TMP / "other", "Other Channel", "x") == []
-    assert fewshot.seed_from_channel(job_dir / "work", "Anime Channel", job_dir.name) == []  # 자기 몫은 빼고 읽음
-
-
-def _knife_job(name: str, channel: str) -> Path:
-    import fewshot
-
-    job_dir = make_job(name)
-    shutil.rmtree(job_dir / "work" / "chat_snap", ignore_errors=True)
-    shutil.rmtree(job_dir / "work" / "s3_agent", ignore_errors=True)
-    (job_dir / "work" / fewshot.EX_FILE).unlink(missing_ok=True)
-    segs = chat_agent.load_script(job_dir)
-    segs[0].update(source_en="knife is gone.", translated_ko="칼이 없어졌어.")
-    segs[1].update(source_en="don't touch the knife.", translated_ko="그 칼 만지지 마.")
-    write_json_atomic(job_dir / "work" / "manifest_translate.json", {"segments": segs})
-    st = read_json(job_dir / "state.json")
-    st["channel"] = channel
-    write_json_atomic(job_dir / "state.json", st)
-    return job_dir
-
-
-def test_review_note_kept_in_channel_memory() -> None:
-    import fewshot
-    import style_agent
-
-    job_dir = _knife_job(f"{VID}_150-180", "Chan A")
-    note = "캐릭터 이름일 때만. 물건 칼은 칼"
-    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 1, "ko": "나이프가 없어졌어."}],
-                                   glossary=[{"en": "Knife", "ko": "나이프", "note": note}])], "네."])
-    chat_agent.run_turn(job_dir, "knife 는 이름", lambda d: None, dub_state="script", model_override=m)
-    # 다음 차례에 note 없이 한국어만 바꿈: 지침·가르친 용어·채널 기억 모두 note 를 지켜야 한다
-    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 1, "ko": "나이프맨이 없어졌어."}],
-                                   glossary=[{"en": "Knife", "ko": "나이프맨"}])], "네."])
-    chat_agent.run_turn(job_dir, "이름은 나이프맨으로", lambda d: None, dub_state="script", model_override=m)
-    assert fewshot.taught_terms(job_dir / "work") == [{"en": "Knife", "ko": "나이프맨", "note": note}]
-    fewshot.commit_to_channel(job_dir / "work", "Chan A", job_dir.name)
-    nxt = TMP / "chan_a_next" / "work"
-    nxt.mkdir(parents=True, exist_ok=True)
-    known = fewshot.seed_from_channel(nxt, "Chan A", "next")
-    assert known == [{"en": "Knife", "ko": "나이프맨", "note": note}], known
-    assert style_agent.strict_terms({"glossary": known}) == {}  # 다음 화에서 글자로 강요되지 않음
-    # note 를 '-' 로 주면 조건이 지워진다(늘 이 한국어)
-    m = ScriptedChat(script=[[call("edit_lines", edits=[], glossary=[{"en": "Knife", "ko": "나이프맨", "note": "-"}])],
-                             "네."])
-    chat_agent.run_turn(job_dir, "knife 는 늘 나이프맨", lambda d: None, dub_state="script", model_override=m)
-    plan = chat_agent.current_plan(job_dir / "work", read_json(job_dir / "state.json"))
-    assert style_agent.strict_terms(plan) == {"Knife": "나이프맨"}, plan
-
-
-def test_review_undo_forgets_learned_examples() -> None:
-    import fewshot
-
-    job_dir = _knife_job(f"{VID}_180-210", "Chan B")
-    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 2, "ko": "그 나이프 만지지 마."}],
-                                   glossary=[{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}])], "네."])
-    chat_agent.run_turn(job_dir, "2번 고쳐", lambda d: None, dub_state="script", model_override=m)
-    assert fewshot.load(job_dir / "work") and fewshot.taught_terms(job_dir / "work")
-    m = ScriptedChat(script=[[call("undo", reply="되돌렸어요.")]])
-    chat_agent.run_turn(job_dir, "아니 되돌려", lambda d: None, dub_state="script", model_override=m)
-    assert fewshot.load(job_dir / "work") == [] and fewshot.taught_terms(job_dir / "work") == []
-    fewshot.commit_to_channel(job_dir / "work", "Chan B", job_dir.name)
-    nxt = TMP / "chan_b_next" / "work"
-    nxt.mkdir(parents=True, exist_ok=True)
-    assert fewshot.seed_from_channel(nxt, "Chan B", "next") == [] and fewshot.load(nxt) == []
-    # 확정한 뒤에 되돌리고 다시 확정하면 그 작업 몫이 지금 상태로 바뀐다
-    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 1, "ko": "나이프가 없어졌어."}],
-                                   glossary=[{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}])], "네."])
-    chat_agent.run_turn(job_dir, "1번 고쳐", lambda d: None, dub_state="script", model_override=m)
-    fewshot.commit_to_channel(job_dir / "work", "Chan B", job_dir.name)
-    assert [x["en"] for x in __import__("memory").channel_examples("Chan B")] == ["knife is gone."]
-    m = ScriptedChat(script=[[call("undo", reply="되돌렸어요.")]])
-    chat_agent.run_turn(job_dir, "되돌려", lambda d: None, dub_state="script", model_override=m)
-    fewshot.commit_to_channel(job_dir / "work", "Chan B", job_dir.name)
-    assert __import__("memory").channel_examples("Chan B") == []
-
-
-def test_review_other_job_undo_keeps_earlier_commit() -> None:
-    import memory
-
-    ep1 = [{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}]
-    memory.commit_job("Chan E", "ep1", [{"en": "Knife, run!", "ko": "나이프, 도망쳐!"}], ep1)
-    memory.commit_job("Chan E", "ep2", [{"en": "Knife, run!", "ko": "나이프, 튀어!"}],
-                      [{"en": "knife", "ko": "나이프맨", "note": "이름일 때만"}])
-    assert memory.channel_terms("Chan E") == [{"en": "knife", "ko": "나이프맨", "note": "이름일 때만"}]  # 최근 것
-    assert memory.channel_examples("Chan E") == [{"en": "Knife, run!", "ko": "나이프, 튀어!"}]
-    memory.commit_job("Chan E", "ep2", [], [])  # 2화가 되돌리고 다시 확정: 1화 확정분이 다시 보인다
-    assert memory.channel_terms("Chan E") == ep1
-    assert memory.channel_examples("Chan E") == [{"en": "Knife, run!", "ko": "나이프, 도망쳐!"}]
-    assert memory.channel_terms("Chan E", exclude_job="ep1") == []
-
-def test_review_plan_keeps_known_note_when_llm_drops_it() -> None:
-    import style_agent
-
-    def fake(system, user, schema, *, thinking=False, purpose=""):
-        return {"summary": "반말", "speech_level": "반말", "rules": ["반말로"],
-                "glossary": [{"en": "Knife", "ko": "나이프"}]}, {"duration_s": 0}
-
-    real = llm.structured
-    llm.structured = fake
-    try:
-        d = TMP / "plan_test"
-        d.mkdir(parents=True, exist_ok=True)
-        plan = style_agent.make_plan("반말로", [{"source_en": "knife is gone."}], None, "Ep", {}, d, 1,
-                                     known_terms=[{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}])
-    finally:
-        llm.structured = real
-    assert style_agent.noted_terms(plan) == [{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}], plan
-    assert style_agent.strict_terms(plan) == {}
-
-
-def test_review_default_translation_saves_known_terms_as_plan() -> None:
-    import fewshot
-    import pipeline.translate as s3
-    import memory
-    import worker
-
-    memory.commit_job("Chan D", "other_job", [{"en": "Knife, run!", "ko": "나이프, 도망쳐!"}],
-                      [{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}])
-    job_dir = make_job(f"{VID}_210-240")
-    work = job_dir / "work"
-    shutil.rmtree(work / "s3_agent", ignore_errors=True)
-    (work / fewshot.EX_FILE).unlink(missing_ok=True)
-    segs = chat_agent.load_script(job_dir)
-    write_json_atomic(work / "manifest_asr.json", {"segments": segs})
-    seen = {}
-
-    def fake_rerank(segs_, **kw):
-        seen["glossary"] = kw.get("glossary")
-        for x in segs_:
-            x["translated_ko"] = "번역"
-
-    class P:
-        def update(self, *a, **k):
-            pass
-
-    real = s3.stage3_translate_and_rerank
-    s3.stage3_translate_and_rerank = fake_rerank
-    try:
-        st = {"channel": "Chan D", "title": "Ep 4"}
-        worker.stage_translate({}, work, st, P(), 0)
-    finally:
-        s3.stage3_translate_and_rerank = real
-    assert seen["glossary"] == {}, seen  # 조건 붙은 이름은 재순위에서 글자로 강요하지 않음
-    plan = chat_agent.current_plan(work, {"translate_gen": 0})
-    assert plan and style_agent_noted(plan) == [{"en": "Knife", "ko": "나이프", "note": "이름일 때만"}], plan
-    assert [x["en"] for x in fewshot.load(work)] == ["Knife, run!"]
-
-
-# ---------------------------------------------------------------- 역할 나누기: 길이 맞추기·MOSS 합성 단계
+# ---------------------------------------------------------------- MOSS 합성 단계
 
 FAKE_MOSS = Path(__file__).resolve().parent / "fake_moss.py"
 FAKE_FRONT = Path(__file__).resolve().parent / "fake_front.py"
-
-
-def test_length_fit_after_user_edit() -> None:
-    """사용자는 뜻만 고치고(길이 무시), target 을 벗어난 줄은 시스템이 맞춘다. 판정은 코드, 다시 쓰기만 LLM."""
-    import length_fit
-
-    job_dir = make_job(f"{VID}_90-120")
-    seg6 = next(x for x in chat_agent.load_script(job_dir) if x["segment_id"] == 6)
-    target = seg6["target_ko_syllables"]
-    long_ko = "그것은 입자의 질량과 그 입자가 이동하는 동안 겪는 모든 일과 관련이 있는 아주 길고 긴 대사입니다 정말로요"
-    fitted_ko = "가" * target
-    asked = []
-
-    def fitter(lines):
-        asked.extend(lines)
-        return {x["id"]: fitted_ko for x in lines}
-
-    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 6, "ko": long_ko}])], "6번을 고쳤어요."])
-    msg = chat_agent.run_turn(job_dir, "6번 더 친근하게", lambda d: None, dub_state="script", model_override=m,
-                              fitter=fitter)
-    assert [x["id"] for x in asked] == [6] and asked[0]["ko"] == long_ko, asked
-    # 다시 쓰는 쪽이 사용자 의도(이번 말)와 고치기 전 대사를 받는다
-    assert asked[0]["request"] == "6번 더 친근하게" and asked[0]["before"] == seg6["translated_ko"], asked[0]
-    lo, hi = length_fit.window(target)
-    assert asked[0]["min"] == lo and asked[0]["max"] == hi, asked[0]
-    assert msg["changes"][0]["after"] == fitted_ko and "길이를 맞췄어요" in msg["note"], msg
-    obs = [x for x in m.seen[1] if x.type == "tool"][-1].content
-    assert "length_fitted" in str(obs) and '"verdict": "ok"' in str(obs), obs
-    assert chat_agent.load_script(job_dir)[5]["translated_ko"] == fitted_ko
-    # 범위 안의 고침은 LLM 을 부르지 않는다
-    asked.clear()
-    ok_ko = "나" * target
-    m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 6, "ko": ok_ko}])], "고쳤어요."])
-    chat_agent.run_turn(job_dir, "6번 말투만", lambda d: None, dub_state="script", model_override=m, fitter=fitter)
-    assert not asked and chat_agent.load_script(job_dir)[5]["translated_ko"] == ok_ko
-    # 맞추기가 실패하거나 더 나빠지면 사용자가 고친 대사를 그대로 둔다
-    for bad in (lambda lines: (_ for _ in ()).throw(RuntimeError("llm down")), lambda lines: {6: long_ko + "더"}):
-        m = ScriptedChat(script=[[call("edit_lines", edits=[{"n": 6, "ko": long_ko}])], "고쳤어요."])
-        chat_agent.run_turn(job_dir, "6번 길게", lambda d: None, dub_state="script", model_override=m, fitter=bad)
-        assert chat_agent.load_script(job_dir)[5]["translated_ko"] == long_ko
 
 
 def _voiced_job(job_id: str) -> Path:
@@ -835,7 +420,6 @@ def test_stage_tts_moss_subprocess() -> None:
     finally:
         worker.BASE_ENV.pop("FAKE_MOSS_FAIL", None)
         config.MOSS_PY, config.TTS_SCRIPT, config.moss_missing = real
-
 
 
 def test_tts_cache_records_and_source() -> None:
@@ -1006,10 +590,76 @@ def test_front_stages_subprocess() -> None:
          pipeline.media.stage0_extract_media) = real
 
 
-def style_agent_noted(plan: dict) -> list[dict]:
-    import style_agent
+# ---------------------------------------------------------------- 번역: 시작 전 대화의 번역 요구를 그대로 넣고 한 번에
 
-    return style_agent.noted_terms(plan)
+def test_translator_payload_has_style() -> None:
+    import asyncio
+
+    import claude_translate
+
+    seen = []
+
+    def fake(system, user, schema, *, thinking=False, purpose=""):
+        req = json.loads(user)
+        seen.append(req)
+        return {"lines": [{"id": x["id"], "candidates": ["가", "나", "다"]} for x in req["lines"]]}, {"duration_s": 0}
+
+    real = llm.structured
+    llm.structured = fake
+    try:
+        tr = claude_translate.make_cli_translator(title="Ep 3", style="친근한 반말로", salt="t")
+        segs = [{"segment_id": 1, "source_en": "knife is gone.", "allowed_duration_sec": 2, "target_ko_syllables": 8},
+                {"segment_id": 2, "source_en": "give me that.", "allowed_duration_sec": 2, "target_ko_syllables": 8}]
+        asyncio.run(tr(segs, glossary={"TED": "테드"}))
+    finally:
+        llm.structured = real
+    req = seen[0]
+    assert req["style_request"] == "친근한 반말로" and req["glossary"] == {"TED": "테드"}, req
+    assert len(seen) == 1 and [x["id"] for x in req["lines"]] == [1, 2], seen  # 점검·고치기 없이 한 번
+    assert all(set(x) == {"id", "en", "seconds", "target_syllables"} for x in req["lines"]), req["lines"]
+    assert segs[0]["generated_candidates"] == ["가", "나", "다"]
+
+
+def test_stage_translate_uses_job_style() -> None:
+    import pipeline.translate as s3
+    import worker
+
+    job_dir = make_job(f"{VID}_210-240")
+    work = job_dir / "work"
+    write_json_atomic(work / "manifest_asr.json", {"segments": chat_log.load_script(job_dir)})
+    seen = {}
+
+    def fake_rerank(segs_, **kw):
+        seen["glossary"] = kw.get("glossary")
+        seen["translator"] = s3.translate_all_segments_with_claude
+        for x in segs_:
+            x["translated_ko"] = "번역"
+
+    class P:
+        def update(self, *a, **k):
+            pass
+
+    real = s3.stage3_translate_and_rerank, s3.translate_all_segments_with_claude
+    s3.stage3_translate_and_rerank = fake_rerank
+    try:
+        st = {"title": "Ep 4"}
+        worker.stage_translate({"style": "반말로"}, work, st, P(), 0)
+    finally:
+        s3.stage3_translate_and_rerank, s3.translate_all_segments_with_claude = real
+    assert seen["glossary"] == {} and "style_agent" not in st, (seen, st)
+    assert all(x["translated_ko"] == "번역" for x in chat_log.load_script(job_dir))
+    assert not (work / "s3_agent").exists()  # 지침·점검 단계 없음
+
+
+def test_script_view_is_read_only() -> None:
+    job_dir = make_job(f"{VID}_240-270")
+    v = chat_log.view(job_dir, False)
+    assert v["ready"] and v["script"] and v["script_dirty"] and not v.get("rendered"), v
+    assert "can_undo" not in v and "guide" not in v, v.keys()
+    assert chat_log.script_changed_since_tts(job_dir)
+    write_json_atomic(job_dir / "work" / "manifest_tts.json", {"segments": chat_log.load_script(job_dir)})
+    assert not chat_log.script_changed_since_tts(job_dir)
+
 
 
 def main() -> int:

@@ -13,7 +13,6 @@ import json
 from pathlib import Path
 from typing import Any, Callable
 
-import fewshot
 import llm
 from config import CLAUDE_CHUNK, CLAUDE_MODEL, CLAUDE_PARALLEL
 from jsonio import read_json, write_json_atomic
@@ -29,10 +28,7 @@ SYSTEM_PROMPT = """당신은 영어 영상을 한국어로 더빙하는 전문 �
 4. 원문 한 줄이 문장 중간에서 끊겨 다음 줄로 이어지면, 한국어도 그 줄 시간 안에 말할 만큼만 담되 이어 들었을 때 자연스럽게 하세요.
 5. 각 줄마다 후보 3개를 쓰세요. 소리 내어 읽을 때의 음절 수가 target_syllables 의 세 값(가장 짧게, 짧게, 기준)에 각각 맞도록 길이를 조절하세요. 어떤 후보도 그 값을 넘기지 마세요(넘기면 말이 빨라져 립싱크가 깨집니다).
 6. context 줄은 참고용입니다. lines 에 있는 줄만 번역해서 id 를 그대로 돌려주세요.
-7. 줄에 fix_request 가 있으면 previous_ko 의 그 문제를 고친 후보를 쓰세요. 고칠 점 말고는 previous_ko 를 크게 바꾸지 마세요.
-   neighbors 는 바로 앞뒤 줄의 원문과 지금 한국어입니다. 문장이 줄에 걸쳐 이어지면 옆 줄과 내용이 겹치거나 빠지지 않게 하세요.
-8. glossary_notes 의 용어는 note 의 조건에 맞을 때만 그 한국어로 쓰세요. 같은 영어 낱말이 조건과 다른 뜻이면(예: 인물 이름이 아니라 물건) 뜻대로 옮기세요. 받아쓰기가 이름을 소문자로 적었을 수 있습니다.
-9. examples 는 이 영상이나 같은 채널에서 사용자가 확정한 번역입니다. 이름, 호칭, 용어를 옮기는 방식은 예시를 따르되, 말투는 style_request 가 있으면 그것을 따르세요. 예시 문장을 그대로 베끼지는 마세요."""
+7. style_request 가 있으면 사용자가 더빙을 시작할 때 말한 번역 요구(말투, 분위기, 용어)입니다. 1번 규칙보다 앞서 따르세요."""
 
 SCHEMA = {
     "type": "object",
@@ -88,18 +84,8 @@ def cached_claude(cache_dir: Path | None, system: str, user: str, schema: dict, 
     return data, meta
 
 
-def _neighbors(all_segs: list[dict], seg_id: int, n: int = 2) -> list[dict]:
-    """고칠 줄의 바로 앞뒤 n줄(원문과 지금 한국어)."""
-    i = next(k for k, s in enumerate(all_segs) if s["segment_id"] == seg_id)
-    out = []
-    for s in all_segs[max(0, i - n) : i] + all_segs[i + 1 : i + 1 + n]:
-        out.append({"id": s["segment_id"], "en": s["source_en"], "ko": s.get("translated_ko", "")})
-    return out
-
-
 def _build_user_message(chunk: list[dict], all_segs: list[dict], title: str, style: str,
-                        glossary: dict[str, str], fixes: dict[int, str] | None = None,
-                        notes: list[dict] | None = None, examples: list[dict] | None = None) -> str:
+                        glossary: dict[str, str]) -> str:
     ids = [s["segment_id"] for s in chunk]
     first = next(i for i, s in enumerate(all_segs) if s["segment_id"] == ids[0])
     last = next(i for i, s in enumerate(all_segs) if s["segment_id"] == ids[-1])
@@ -112,10 +98,6 @@ def _build_user_message(chunk: list[dict], all_segs: list[dict], title: str, sty
         payload["style_request"] = style
     if glossary:
         payload["glossary"] = glossary
-    if notes:
-        payload["glossary_notes"] = notes
-    if examples:
-        payload["examples"] = examples
     payload["context_before"] = [s["source_en"] for s in before]
     payload["lines"] = [
         {
@@ -123,9 +105,6 @@ def _build_user_message(chunk: list[dict], all_segs: list[dict], title: str, sty
             "en": s["source_en"],
             "seconds": s["allowed_duration_sec"],
             "target_syllables": [max(6, s["target_ko_syllables"] + d) for d in DELTAS],
-            **({"previous_ko": s.get("translated_ko", ""), "fix_request": fixes[s["segment_id"]],
-                "neighbors": _neighbors(all_segs, s["segment_id"])}
-               if fixes and s["segment_id"] in fixes else {}),
         }
         for s in chunk
     ]
@@ -135,15 +114,10 @@ def _build_user_message(chunk: list[dict], all_segs: list[dict], title: str, sty
 
 def make_cli_translator(title: str = "", style: str = "", log_dir: Path | None = None,
                         on_progress: Callable[[int, int], None] | None = None,
-                        model: str = CLAUDE_MODEL, salt: str = "",
-                        fixes: dict[int, str] | None = None, context_all: list[dict] | None = None,
-                        term_notes: list[dict] | None = None, examples: list[dict] | None = None):
+                        model: str = CLAUDE_MODEL, salt: str = ""):
     """pipeline/translate.py 의 translate_all_segments_with_claude 와 같은 모양의 함수를 만든다.
 
-    salt: 번역 세대(cached_claude 참고). fixes: 문장 id 별 고칠 점(점검에서 걸린 줄만 다시 쓸 때).
-    context_all: 일부 줄만 다시 쓸 때 앞뒤 문맥을 가져올 전체 문장 목록.
-    term_notes: 문맥 용어(조건 note 가 붙은 용어). 파이프라인 재순위의 용어 검사에는 넣지 않고 번역 모델에만 준다.
-    examples: 퓨샷 예시 모음. 묶음마다 그 줄에 가까운 것만 골라 넣는다(fewshot.select).
+    style: 시작 전 대화에서 받은 번역 요구(없으면 빈 문자열). salt: 번역 세대(cached_claude 참고).
     """
 
     async def translate_all_segments_with_claude(
@@ -171,10 +145,7 @@ def make_cli_translator(title: str = "", style: str = "", log_dir: Path | None =
         def run_chunk(ci: int, chunk: list[dict]) -> None:
             pending = list(chunk)
             for attempt in (1, 2):
-                texts = [seg["source_en"] for seg in pending]
-                user = _build_user_message(pending, context_all or manifest_list, title, style, glossary_map, fixes,
-                                           notes=fewshot.relevant_notes(term_notes, texts),
-                                           examples=fewshot.select(examples or [], texts, notes=term_notes))
+                user = _build_user_message(pending, manifest_list, title, style, glossary_map)
                 data, meta = ask(user, {seg["segment_id"] for seg in pending})
                 got = {}
                 for item in data.get("lines", []):

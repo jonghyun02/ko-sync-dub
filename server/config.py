@@ -8,14 +8,14 @@ from pathlib import Path
 
 APP_DIR = Path(__file__).resolve().parent          # server/
 REPO_DIR = APP_DIR.parent
-AGENTS_DIR = APP_DIR / "agents"                      # 대화·스타일 에이전트
+AGENTS_DIR = APP_DIR / "agents"                      # 시작 전 대화 에이전트·번역
 PIPELINE_DIR = REPO_DIR / "pipeline"                 # 구조도 단계(import pipeline.xxx)
 # 도커 없이 직접 돌릴 때 쓰는 저장소 가상환경. 도커는 conda 환경이라 없음.
 VENV_DIR = REPO_DIR / ".venv"
 # 모델 가중치를 받아 두는 자리(MOSS-TTS 등). 도커는 볼륨을 DUBAPP_MODELS_DIR 로 준다.
 MODELS_DIR = Path(os.environ.get("DUBAPP_MODELS_DIR", REPO_DIR / "models"))
 
-# 서버 모듈은 서로를 이름으로 부른다(import chat_agent). 에이전트를 agents/ 에 나눠 두어도 같은 이름으로
+# 서버 모듈은 서로를 이름으로 부른다(import intake_agent). 에이전트를 agents/ 에 나눠 두어도 같은 이름으로
 # 찾도록 server/agents 를, pipeline 패키지를 찾도록 저장소 루트를 sys.path 에 넣는다.
 for _p in (APP_DIR, AGENTS_DIR, REPO_DIR):
     if str(_p) not in sys.path:

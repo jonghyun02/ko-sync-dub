@@ -26,7 +26,7 @@ from langchain_core.messages import HumanMessage
 from langchain_core.tools import tool
 
 import agent_kit
-import chat_agent
+import chat_log
 import media_tools
 import memory
 from config import JOBS_DIR
@@ -66,8 +66,8 @@ def intake_dir(vid: str) -> Path:
 
 def view(vid: str) -> dict[str, Any]:
     d = intake_dir(vid)
-    data = read_json(d / chat_agent.CHAT_FILE) or {}
-    return {"messages": (data.get("messages") or [])[-chat_agent.VIEW_MESSAGES:], "started": data.get("started")}
+    data = read_json(d / chat_log.CHAT_FILE) or {}
+    return {"messages": (data.get("messages") or [])[-chat_log.VIEW_MESSAGES:], "started": data.get("started")}
 
 
 def _num(v: Any) -> float | None:
@@ -99,7 +99,7 @@ def _decide_start(vid: str, data: dict, duration: float | None, current: float, 
     length = (end if end is not None else int(duration or 0)) - start
     if length > LONG_SECONDS:
         # 서버가 직접 확인한다: 바로 앞 답이 같은 구간의 경고였고 사용자가 괜찮다고 했을 때(long_ok)만 시작
-        warned = next((m.get("long_warn") for m in reversed(chat_agent.read_chat(intake_dir(vid))["messages"])
+        warned = next((m.get("long_warn") for m in reversed(chat_log.read_chat(intake_dir(vid))["messages"])
                        if m.get("role") == "agent"), None)
         if not (data.get("long_ok") and warned == {"start": start, "end": end}):
             rng = f"{_mmss(start)}~{_mmss(end) if end is not None else '끝'}"
@@ -173,7 +173,7 @@ def run(vid: str, message: str, ctx: dict, previous_jobs: list[dict], model_over
     agent, model_name = agent_kit.build_agent(
         tools, lambda: INTAKE_SYSTEM + _context_text(video, previous_jobs),
         model_calls=5, tool_calls=6, model_override=model_override)
-    history = agent_kit.history_messages(chat_agent.read_chat(intake_dir(vid))["messages"][:-1])
+    history = agent_kit.history_messages(chat_log.read_chat(intake_dir(vid))["messages"][:-1])
     res = agent_kit.run_agent(agent, [*history, HumanMessage(message)], agent_name="intake",
                               trace_path=intake_dir(vid) / "trace.jsonl", model_name=model_name,
                               deadline_s=300)
@@ -199,13 +199,13 @@ def _mmss(sec: float) -> str:
 def add_user_message(vid: str, text: str) -> None:
     """사용자 말을 시작 전 대화에 더한다. 시작 기록(started)은 그대로 둔다: 패널은 자기가 보낸 시각보다 뒤의
     started 만 따라가므로 옛 기록에 끌려가지 않고, 같은 영상을 연 다른 창의 기록도 지우지 않는다."""
-    chat_agent.append_message(intake_dir(vid), {"role": "user", "text": text, "time": time.time()})
+    chat_log.append_message(intake_dir(vid), {"role": "user", "text": text, "time": time.time()})
 
 
 def move_to_job(vid: str, job_dir: Path, started: dict) -> None:
     """시작 전 대화를 작업 대화로 옮기고, 시작 전 대화는 비운다(패널은 started 를 보고 작업으로 넘어감)."""
-    with chat_agent.CHAT_LOCK:
-        for m in chat_agent.read_chat(intake_dir(vid))["messages"]:
-            chat_agent.append_message(job_dir, m)
-        write_json_atomic(intake_dir(vid) / chat_agent.CHAT_FILE,
+    with chat_log.CHAT_LOCK:
+        for m in chat_log.read_chat(intake_dir(vid))["messages"]:
+            chat_log.append_message(job_dir, m)
+        write_json_atomic(intake_dir(vid) / chat_log.CHAT_FILE,
                           {"messages": [], "started": dict(started, time=time.time())})
