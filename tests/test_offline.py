@@ -663,6 +663,7 @@ def test_review_default_translation_saves_known_terms_as_plan() -> None:
 # ---------------------------------------------------------------- 역할 나누기: 길이 맞추기·줄 미리듣기·MOSS 합성 단계
 
 FAKE_MOSS = Path(__file__).resolve().parent / "fake_moss.py"
+FAKE_FRONT = Path(__file__).resolve().parent / "fake_front.py"
 
 
 def test_length_fit_after_user_edit() -> None:
@@ -981,6 +982,77 @@ def test_tts_cache_records_and_source() -> None:
         assert [r["segment_id"] for r in read_json(work / "s4_tts" / "result.json")["lines"]] == [1]
     finally:
         tts.DEV, tts.load_processor, tts.load_lm = real
+
+
+def test_asr_manifest_rules() -> None:
+    """받아쓰기 결과 → 줄 목록: 빈 문장은 빼고, 시각 없는 문장은 앞 문장 끝에 붙이며, 허용 시간·목표 음절은 옛 규칙 그대로."""
+    from pipeline.transcribe import build_manifest
+
+    m = build_manifest([
+        {"start": 1.0, "end": 3.0, "text": " First line. "},
+        {"start": 3.4, "end": 3.4, "text": "Hi."},           # 길이 0 → 0.2초
+        {"start": None, "end": None, "text": "Lost timing."},  # 정렬이 시각을 못 줌 → 앞 문장 끝
+        {"start": 9.0, "end": 10.0, "text": "   "},           # 빈 문장
+        {"start": 12.0, "end": 14.5, "text": "Last."},
+    ])
+    assert [x["segment_id"] for x in m] == [1, 2, 3, 4] and m[0]["source_en"] == "First line.", m
+    assert m[0]["allowed_duration_sec"] == 2.2 and m[0]["target_ko_syllables"] == 11, m[0]  # 2.0 + min(0.4/2, 0.6)
+    assert (m[1]["start_sec"], m[1]["end_sec"]) == (3.4, 3.6) and m[1]["target_ko_syllables"] == 6, m[1]  # 최소 6음절
+    assert m[2]["start_sec"] == 3.6 and m[2]["end_sec"] == 3.8, m[2]
+    assert m[3]["allowed_duration_sec"] == 2.9, m[3]  # 마지막 줄은 다음 쉼을 0.8 로 보고 그 절반 0.4 를 더함
+
+
+def test_front_stages_subprocess() -> None:
+    """분리·받아쓰기 단계: 앞단 환경의 도구를 따로 띄우고 결과 파일로 상태·manifest_asr 를 채운다. 없거나 실패하면 멈춤."""
+    import numpy as np
+    import soundfile as sf
+
+    import pipeline.media
+    import worker
+
+    job_dir = make_job(f"{VID}_270-300")
+    work = job_dir / "work"
+    raw = work / "input" / "raw_44k.wav"
+    raw.parent.mkdir(parents=True, exist_ok=True)
+    t = np.arange(44100 * 6) / 44100
+    sf.write(str(raw), (0.2 * np.sin(2 * np.pi * 220 * t)).astype(np.float32), 44100)
+    st = {"input_video": str(work / "input" / "video.mp4")}
+
+    class P:
+        def update(self, *a, **k):
+            pass
+
+    real = (config.FRONT_PY, config.SEPARATE_SCRIPT, config.ASR_SCRIPT, config.front_missing,
+            pipeline.media.stage0_extract_media)
+    try:
+        config.front_missing = lambda: ["앞단 가상환경 파이썬: 없음"]
+        try:
+            worker.stage_separate(work, st, "cpu", P())
+            raise AssertionError("앞단 환경 없이 넘어감")
+        except worker.StageError as e:
+            assert "앞단 환경" in str(e), e
+        config.FRONT_PY, config.SEPARATE_SCRIPT, config.ASR_SCRIPT = Path(sys.executable), FAKE_FRONT, FAKE_FRONT
+        config.front_missing = lambda: []
+        pipeline.media.stage0_extract_media = lambda video, w: (raw, work / "input" / "silent.mp4")
+        worker.stage_separate(work, st, "cpu", P())
+        assert Path(st["vocals_wav"]).name == "vocals.wav" and Path(st["bgm_wav"]).is_file(), st
+        assert st["separate_engine"] == "fake roformer" and st["raw_44k_wav"] == str(raw), st
+        worker.stage_asr(work, st, "cpu", P())
+        segs = read_json(work / "manifest_asr.json")["segments"]
+        assert [x["source_en"] for x in segs] == ["Hello there.", "This is a test.", "Goodbye."], segs
+        assert Path(st["ref_wav"]).is_file() and st["segments"] == 3 and st["asr_engine"] == "fake whisperx", st
+        # 받아쓰기 입력은 분리 전 원본 소리
+        assert Path(read_json(work / "s2_asr" / "asr.json")["audio"]) == raw.resolve()
+        worker.BASE_ENV["FAKE_FRONT_FAIL"] = "1"
+        try:
+            worker.stage_asr(work, st, "cpu", P())
+            raise AssertionError("받아쓰기 실패를 넘김")
+        except worker.StageError as e:
+            assert "받아쓰기" in str(e), e
+    finally:
+        worker.BASE_ENV.pop("FAKE_FRONT_FAIL", None)
+        (config.FRONT_PY, config.SEPARATE_SCRIPT, config.ASR_SCRIPT, config.front_missing,
+         pipeline.media.stage0_extract_media) = real
 
 
 def style_agent_noted(plan: dict) -> list[dict]:

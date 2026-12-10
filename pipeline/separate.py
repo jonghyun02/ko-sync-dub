@@ -1,72 +1,80 @@
-"""Stage 1: Demucs(htdemucs) 보컬 / 배경음 분리."""
+"""1단계: Mel-Band RoFormer(Kim, vocals_mel_band_roformer.ckpt) 로 목소리와 배경음을 나눈다(audio-separator).
+
+앞단 환경(pipeline/requirements-front.txt)에서 실행기(server/worker.py)가 띄운다.
+
+    python pipeline/separate.py --input work/input/raw_44k.wav --out work/s1_preprocess/roformer
+                                [--model vocals_mel_band_roformer.ckpt] [--model-dir models/audio-separator]
+
+- 목소리(vocals.wav)는 참고 목소리 고르기와 MOSS-TTS 의 줄별 참고 음성에, 배경음(no_vocals.wav)은 더빙 소리와 섞는 데 쓴다.
+- 모델 파일은 처음 쓸 때 --model-dir 에 받는다(약 0.9GB, 그 뒤로는 그대로 씀).
+결과: <out>/vocals.wav, <out>/no_vocals.wav (44.1kHz 스테레오), <out>/result.json
+"""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
 
-from .utils import log_vram
+_REPO = str(Path(__file__).resolve().parents[1])
+if sys.path and Path(sys.path[0] or ".").resolve() == Path(__file__).resolve().parent:
+    sys.path[0] = _REPO
+elif _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
+
+import argparse  # noqa: E402
+import json  # noqa: E402
+import time  # noqa: E402
+
+from pipeline.config import SEPARATOR_MODEL  # noqa: E402
+
+# 이 모델의 두 갈래 이름(판에 따라 Instrumental 이나 Other)을 고정 파일 이름으로
+STEM_NAMES = {"Vocals": "vocals", "Instrumental": "no_vocals", "Other": "no_vocals"}
 
 
-def stage1_separate_vocals(
-    raw_44k_wav: Path,
-    work_dir: Path,
-    device_str: str,
-) -> tuple[Path, Path]:
-    import numpy as np
-    import soundfile as sf
-    import torch
-    from demucs.apply import apply_model
-    from demucs.pretrained import get_model
+def log(msg: str) -> None:
+    print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
 
-    s1_out_dir = work_dir / "s1_preprocess" / "htdemucs" / "raw_44k"
-    s1_out_dir.mkdir(parents=True, exist_ok=True)
-    vocals_wav = s1_out_dir / "vocals.wav"
-    bgm_wav = s1_out_dir / "no_vocals.wav"
 
-    device = torch.device(device_str)
-    print(f"Demucs (htdemucs, segment=7.0s, shifts=0, device={device}) 보컬/배경음 분리 실행 중...")
+def separate(input_wav: Path, out_dir: Path, model: str, model_dir: Path) -> tuple[Path, Path]:
+    import torch  # noqa: F401  (윈도에서 cuDNN 을 먼저 올림)
+    from audio_separator.separator import Separator
 
-    demucs_model = get_model("htdemucs")
-    demucs_model.to(device)
-    demucs_model.eval()
-    log_vram("Loading Demucs")
+    out_dir.mkdir(parents=True, exist_ok=True)
+    model_dir.mkdir(parents=True, exist_ok=True)
+    for name in ("vocals.wav", "no_vocals.wav"):
+        (out_dir / name).unlink(missing_ok=True)  # 지난 결과가 남아 성공처럼 보이지 않게
+    # use_soundfile: 기본 pydub 쓰기는 한 시간 넘는 소리에서 메모리가 모자란다(audio-separator 안내). 결과는 같은 16비트 wav
+    sep = Separator(output_dir=str(out_dir), model_file_dir=str(model_dir), output_format="WAV", sample_rate=44100,
+                    use_soundfile=True)
+    log(f"Mel-Band RoFormer ({model}) 불러오는 중, 모델 폴더 {model_dir}")
+    sep.load_model(model_filename=model)
+    log(f"분리 시작: {input_wav.name}")
+    files = sep.separate(str(input_wav), custom_output_names=STEM_NAMES)
+    vocals, bgm = out_dir / "vocals.wav", out_dir / "no_vocals.wav"
+    if not (vocals.is_file() and bgm.is_file()):
+        raise RuntimeError(f"분리 결과 파일이 예상과 다릅니다: {files}")
+    return vocals, bgm
 
-    audio_np, sr = sf.read(str(raw_44k_wav), dtype="float32")
-    if audio_np.ndim == 1:
-        audio_np = np.column_stack([audio_np, audio_np])
-    wav_tensor = torch.from_numpy(audio_np.T).unsqueeze(0).to(device)
 
-    # 정규화 및 7.0초 청크 분할 추론 (htdemucs 최대 허용 segment <= 7.8초)
-    ref = wav_tensor.mean(0)
-    wav_norm = (wav_tensor - ref.mean()) / (ref.std() + 1e-8)
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--input", type=Path, required=True, help="원본 소리(44.1kHz wav)")
+    ap.add_argument("--out", type=Path, required=True)
+    ap.add_argument("--model", default=SEPARATOR_MODEL)
+    ap.add_argument("--model-dir", type=Path, default=Path(_REPO) / "models" / "audio-separator")
+    ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"], help="cpu 면 실행기가 GPU 를 가린 채 띄움")
+    args = ap.parse_args()
 
-    with torch.no_grad():
-        sources = apply_model(
-            demucs_model,
-            wav_norm,
-            segment=7.0,
-            shifts=0,
-            overlap=0.25,
-            device=device,
-        )[0]
-        sources = sources * (ref.std() + 1e-8) + ref.mean()
+    t0 = time.time()
+    vocals, bgm = separate(args.input, args.out, args.model, args.model_dir)
+    res = {"engine": f"Mel-Band RoFormer ({args.model})", "vocals": str(vocals.resolve()), "no_vocals": str(bgm.resolve()),
+           "secs": round(time.time() - t0, 1)}
+    tmp = args.out / "result.json.tmp"
+    tmp.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+    tmp.replace(args.out / "result.json")
+    log(f"분리 끝 {res['secs']}초: 목소리 {vocals}, 배경음 {bgm}")
+    return 0
 
-    vocal_idx = demucs_model.sources.index("vocals")
-    vocals_np = sources[vocal_idx].cpu().numpy().T
-    bgm_np = sum(
-        sources[i] for i in range(len(demucs_model.sources)) if i != vocal_idx
-    ).cpu().numpy().T
 
-    sf.write(str(vocals_wav), np.clip(vocals_np, -0.99, 0.99), sr)
-    sf.write(str(bgm_wav), np.clip(bgm_np, -0.99, 0.99), sr)
-
-    demucs_model.to("cpu")
-    del demucs_model, wav_tensor, wav_norm, sources, ref
-    log_vram("Unloading Demucs")
-
-    print("=" * 80)
-    print(" INPUT  ) 혼합 오디오    :", raw_44k_wav.name)
-    print("OUTPUT 1) 순수 영어 보컬 :", vocals_wav)
-    print("OUTPUT 2) 분리된 배경음  :", bgm_wav)
-    print("=" * 80)
-    return vocals_wav, bgm_wav
+if __name__ == "__main__":
+    sys.exit(main())

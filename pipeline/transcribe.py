@@ -1,120 +1,180 @@
-"""Stage 2: Faster-Whisper 영어 음성 전사 & AutoRefSelector."""
+"""2단계: WhisperX large-v3 영어 받아쓰기 + 낱말 단위 정렬(wav2vec2), 그리고 MOSS 가 흉내 낼 참고 목소리 고르기.
+
+whisperx 3.8.6 이 torch 2.8 을 요구해서 앞단 환경(pipeline/requirements-front.txt)에서 실행기(server/worker.py)가 띄운다.
+
+    python pipeline/transcribe.py --audio work/input/raw_44k.wav --vocals vocals.wav --work work [--device cuda]
+
+- 받아쓰기 입력은 분리 전 원본 소리. 공식 자막 기준 영상 20개 측정(낱말 오류율 5.19%)이 원본 소리로 잰 값이다.
+- 낱말 정렬은 빼지 않는다. 받아쓰기만으로는 VAD 조각(중앙 24초) 시각뿐이라 문장 시작·끝이 없고, 문장 시각이 틀리면
+  그 문장의 목표 음절 수(허용 시간 x 4.9)가 틀어진다(정렬 없이 나누면 문장 53% 가 25% 넘게 틀림).
+- 참고 목소리는 분리한 목소리에서 SNR 이 가장 높은 문장을 잘라 쓴다.
+
+결과: work/s2_asr/asr.json {"engine", "segments": [줄마다 시각·허용 시간·원문·목표 음절]},
+      work/s2_asr/whisperx.json(낱말 시각까지 든 정렬 결과), work/s2_refs/ref_SPEAKER_00.wav
+"""
 
 from __future__ import annotations
 
+import sys
 from pathlib import Path
-from typing import Any
 
-from .config import DEFAULT_WHISPER_MODEL, KOREAN_SPS
-from .utils import estimate_snr_db, log_vram, register_windows_cuda_dll_dirs
+# 이 파일을 스크립트로 띄우면 sys.path[0] 이 pipeline/ 이라 같은 이름의 모듈이 표준 모듈을 가릴 수 있다 → 저장소 루트로
+_REPO = str(Path(__file__).resolve().parents[1])
+if sys.path and Path(sys.path[0] or ".").resolve() == Path(__file__).resolve().parent:
+    sys.path[0] = _REPO
+elif _REPO not in sys.path:
+    sys.path.insert(0, _REPO)
+
+import argparse  # noqa: E402
+import json  # noqa: E402
+import math  # noqa: E402
+import time  # noqa: E402
+from typing import Any  # noqa: E402
+
+from pipeline.config import ASR_BATCH, ASR_LANGUAGE, ASR_MODEL, KOREAN_SPS  # noqa: E402
+
+ENGINE = f"WhisperX {ASR_MODEL} + wav2vec2 낱말 정렬"
 
 
-def stage2_transcribe_and_select_ref(
-    vocals_wav: Path,
-    work_dir: Path,
-    device_str: str,
-    whisper_model_name: str = DEFAULT_WHISPER_MODEL,
-    compute_type_override: str | None = None,
-) -> tuple[list[dict[str, Any]], Path]:
-    import librosa
-    import numpy as np
-    import soundfile as sf
+def log(msg: str) -> None:
+    print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
 
-    if device_str == "cuda":
-        dll_dirs = register_windows_cuda_dll_dirs()
-        if dll_dirs:
-            print(f"[Stage 2] Windows CUDA DLL 경로 자동 등록 ({len(dll_dirs)}개): {'; '.join(dll_dirs)}")
 
-    from faster_whisper import WhisperModel
-
-    vocal_audio, v_sr = sf.read(str(vocals_wav), dtype="float32")
-    if vocal_audio.ndim > 1:
-        vocal_audio = np.mean(vocal_audio, axis=1)
-    vocal_16k_np = (
-        librosa.resample(vocal_audio, orig_sr=v_sr, target_sr=16000)
-        if v_sr != 16000
-        else vocal_audio
-    )
-
-    compute_type = compute_type_override or ("int8_float16" if device_str == "cuda" else "int8")
-    print(
-        f"[Stage 2] Faster-Whisper ({whisper_model_name}, device={device_str}, "
-        f"compute_type={compute_type}, lang='en') 전사 시작..."
-    )
-
-    whisper_model = WhisperModel(whisper_model_name, device=device_str, compute_type=compute_type)
+def _sec(v: Any) -> float | None:
+    """정렬 결과의 시각. 없거나 숫자가 아니면(NaN 포함) None."""
     try:
-        segs, _ = whisper_model.transcribe(
-            vocal_16k_np,
-            language="en",
-            beam_size=3,
-            word_timestamps=True,
-            vad_filter=True,
-        )
-        raw_stt = [
-            {
-                "start": round(float(s.start), 2),
-                "end": round(float(s.end), 2),
-                "text": s.text.strip(),
-            }
-            for s in segs
-            if s.text and s.text.strip()
-        ]
-    finally:
-        del whisper_model
-        log_vram("Unloading Faster-Whisper")
+        f = float(v)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
 
-    # 허용 시간(T_allow) 및 목표 한국어 음절 수(초당 4.9음절) 산출
-    segments_manifest: list[dict[str, Any]] = []
-    for idx, item in enumerate(raw_stt):
-        orig_dur = round(item["end"] - item["start"], 2)
-        gap = (
-            round(max(0.0, raw_stt[idx + 1]["start"] - item["end"]), 2)
-            if idx + 1 < len(raw_stt)
-            else 0.8
-        )
-        allowed_dur = round(orig_dur + min(gap * 0.5, 0.6), 2)
-        target_ko_syllables = max(6, int(round(allowed_dur * KOREAN_SPS)))
-        segments_manifest.append({
+
+def build_manifest(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """정렬된 문장 [{start, end, text}] → 줄 목록. 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과
+    목표 한국어 음절 수(허용 시간 x 4.9, 최소 6)를 붙인다. 시각이 없거나 거꾸로 된 문장은 앞 문장 끝에 붙여 둔다."""
+    clean: list[dict[str, Any]] = []
+    last_end = 0.0
+    for r in rows:
+        text = str(r.get("text") or "").strip()
+        if not text:
+            continue
+        start, end = _sec(r.get("start")), _sec(r.get("end"))
+        start = start if start is not None else last_end
+        end = end if end is not None else start
+        start = max(start, 0.0)
+        if end <= start:
+            end = start + 0.2
+        clean.append({"start": round(start, 2), "end": round(end, 2), "text": text})
+        last_end = end
+    out: list[dict[str, Any]] = []
+    for idx, item in enumerate(clean):
+        orig = round(item["end"] - item["start"], 2)
+        gap = round(max(0.0, clean[idx + 1]["start"] - item["end"]), 2) if idx + 1 < len(clean) else 0.8
+        allowed = round(orig + min(gap * 0.5, 0.6), 2)
+        out.append({
             "segment_id": idx + 1,
             "speaker_id": "SPEAKER_00",
             "start_sec": item["start"],
             "end_sec": item["end"],
-            "orig_duration_sec": orig_dur,
-            "allowed_duration_sec": allowed_dur,
+            "orig_duration_sec": orig,
+            "allowed_duration_sec": allowed,
             "source_en": item["text"],
-            "target_ko_syllables": target_ko_syllables,
+            "target_ko_syllables": max(6, int(round(allowed * KOREAN_SPS))),
         })
+    return out
 
-    if not segments_manifest:
-        raise RuntimeError("전사된 영어 문장(raw_stt)이 비어 있습니다. vocals.wav 음성을 확인해 주세요.")
 
-    # AutoRefSelector: SNR이 가장 높은 원화자 참조 음성 자동 추출
-    best_snr, best_seg = -999.0, segments_manifest[0]
-    for seg in segments_manifest:
-        clip = vocal_audio[int(seg["start_sec"] * v_sr) : int(seg["end_sec"] * v_sr)]
-        snr = estimate_snr_db(clip, v_sr)
+def pick_ref(manifest: list[dict[str, Any]], vocals_wav: Path, out_wav: Path) -> tuple[int, float]:
+    """분리한 목소리에서 SNR 이 가장 높은 문장을 참고 목소리로 잘라 쓴다. (문장 번호, SNR) 을 돌려준다."""
+    import numpy as np
+    import soundfile as sf
+
+    from pipeline.utils import estimate_snr_db
+
+    vocal, sr = sf.read(str(vocals_wav), dtype="float32")
+    if vocal.ndim > 1:
+        vocal = np.mean(vocal, axis=1)
+    best_snr, best = -999.0, manifest[0]
+    for seg in manifest:
+        clip = vocal[int(seg["start_sec"] * sr): int(seg["end_sec"] * sr)]
+        if len(clip) == 0:
+            continue
+        snr = estimate_snr_db(clip, sr)
         if snr > best_snr:
-            best_snr, best_seg = snr, seg
+            best_snr, best = snr, seg
+    out_wav.parent.mkdir(parents=True, exist_ok=True)
+    sf.write(str(out_wav), vocal[int(best["start_sec"] * sr): int(best["end_sec"] * sr)], sr)
+    return int(best["segment_id"]), float(best_snr)
 
-    ref_wav_path = work_dir / "s2_refs" / "ref_SPEAKER_00.wav"
-    ref_clip = vocal_audio[int(best_seg["start_sec"] * v_sr) : int(best_seg["end_sec"] * v_sr)]
-    sf.write(str(ref_wav_path), ref_clip, v_sr)
 
-    print("=" * 95)
-    print(f"OUTPUT 1) 문장 병합 및 한국어 음절 예산 산출 결과 (총 {len(segments_manifest)}문장):")
-    print("-" * 95)
-    for s in segments_manifest:
-        print(
-            f"  Seg #{s['segment_id']} | [{s['start_sec']:5.2f}s ~ {s['end_sec']:5.2f}s] "
-            f"(원본 {s['orig_duration_sec']:.2f}s -> 허용 {s['allowed_duration_sec']:.2f}s "
-            f"| 목표 한국어: {s['target_ko_syllables']}음절)"
-        )
-        print(f'         └─ EN 원문: "{s["source_en"]}"')
-    print("-" * 95)
-    print(
-        f"OUTPUT 2) AutoRefSelector 최적 참조 음성: {ref_wav_path} "
-        f"(Seg #{best_seg['segment_id']}, SNR={best_snr} dB)"
-    )
-    print("=" * 95)
-    return segments_manifest, ref_wav_path
+def transcribe(audio_path: Path, device: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    """WhisperX 받아쓰기 → 낱말 정렬. (문장 [{start,end,text}], 낱말 시각까지 든 정렬 결과) 를 돌려준다."""
+    import gc
+
+    import torch  # whisperx(ctranslate2)보다 먼저: 윈도에서 torch 가 받아 온 cuDNN·cuBLAS 를 DLL 경로에 올린다
+    import whisperx
+
+    from pipeline.utils import register_windows_cuda_dll_dirs
+
+    if device == "cuda":
+        register_windows_cuda_dll_dirs()
+    compute = "float16" if device == "cuda" else "int8"
+    log(f"WhisperX {ASR_MODEL} ({device}, {compute}, language={ASR_LANGUAGE}, batch={ASR_BATCH}) 받아쓰기")
+    audio = whisperx.load_audio(str(audio_path))
+    model = whisperx.load_model(ASR_MODEL, device, compute_type=compute, language=ASR_LANGUAGE)
+    res = model.transcribe(audio, batch_size=ASR_BATCH)
+    del model
+    gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    log(f"VAD 조각 {len(res['segments'])}개 → 낱말 정렬(wav2vec2)")
+    model_a, meta = whisperx.load_align_model(language_code=ASR_LANGUAGE, device=device)
+    al = whisperx.align(res["segments"], model_a, meta, audio, device, return_char_alignments=False)
+    del model_a
+    gc.collect()
+    if device == "cuda":
+        torch.cuda.empty_cache()
+    sents, detail = [], []
+    for s in al["segments"]:
+        sents.append({"start": s.get("start"), "end": s.get("end"), "text": s.get("text", "")})
+        # 시각이 없거나 NaN 인 낱말은 None 으로(JSON 에 NaN 을 쓰지 않게)
+        words = [{"start": _sec(w.get("start")), "end": _sec(w.get("end")), "word": w.get("word", "")}
+                 for w in s.get("words") or []]
+        detail.append({"start": _sec(s.get("start")), "end": _sec(s.get("end")), "text": s.get("text", ""), "words": words})
+    log(f"문장 {len(sents)}개 ({len(audio) / 16000:.0f}초 소리)")
+    return sents, detail
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
+    ap.add_argument("--audio", type=Path, required=True, help="받아쓸 소리(분리 전 원본)")
+    ap.add_argument("--vocals", type=Path, required=True, help="참고 목소리를 자를 분리한 목소리")
+    ap.add_argument("--work", type=Path, required=True)
+    ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"])
+    args = ap.parse_args()
+
+    out = args.work / "s2_asr"
+    out.mkdir(parents=True, exist_ok=True)
+    sents, detail = transcribe(args.audio, args.device)
+    (out / "whisperx.json").write_text(json.dumps({"engine": ENGINE, "segments": detail}, ensure_ascii=False),
+                                       encoding="utf-8")
+    manifest = build_manifest(sents)
+    if not manifest:
+        log("받아쓴 영어 문장이 없습니다. 영상에 말소리가 있는지 확인해 주세요.")
+        return 3
+    ref = args.work / "s2_refs" / "ref_SPEAKER_00.wav"
+    sid, snr = pick_ref(manifest, args.vocals, ref)
+    tmp = out / "asr.json.tmp"
+    tmp.write_text(json.dumps({"engine": ENGINE, "segments": manifest, "ref_wav": str(ref.resolve()),
+                               "ref_segment": sid, "ref_snr_db": round(snr, 1)}, ensure_ascii=False, indent=1),
+                   encoding="utf-8")
+    tmp.replace(out / "asr.json")
+    for s in manifest:
+        log(f"  #{s['segment_id']} [{s['start_sec']:6.2f}~{s['end_sec']:6.2f}] 허용 {s['allowed_duration_sec']:.2f}s "
+            f"목표 {s['target_ko_syllables']}음절 | {s['source_en']}")
+    log(f"참고 목소리: 문장 #{sid} (SNR {snr:.1f} dB) → {ref}")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

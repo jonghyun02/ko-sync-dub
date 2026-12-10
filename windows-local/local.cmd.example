@@ -7,6 +7,9 @@ rem as ANSI in Notepad if a path has Korean letters (a UTF-8 file turns them int
 rem LatentSync already installed somewhere else (setup then only fills in what is missing there):
 rem set "DUBAPP_LATENTSYNC_DIR=D:\path\to\LatentSync"
 
+rem Front env (Mel-Band RoFormer separation + WhisperX ASR, torch 2.8) made somewhere else:
+rem set "DUBAPP_FRONT_PY=D:\path\to\front\.venv\Scripts\python.exe"
+rem set "DUBAPP_SEPARATOR_MODELS=D:\path\to\models\audio-separator"
 rem MOSS-TTS 4B (voice) already downloaded or its venv made somewhere else:
 rem set "DUBAPP_MOSS_PY=D:\path\to\MOSS-TTS\.venv\Scripts\python.exe"
 rem set "DUBAPP_MOSS_MODEL=D:\path\to\weights\MOSS-TTS-Local-Transformer-v1.5"

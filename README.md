@@ -7,7 +7,7 @@
 ## 흐름
 
 1. **시작 전 대화**(`server/agents/intake_agent.py`): 영상 정보와 자막을 찾아 보고 구간·입모양 여부·번역 요구를 정한다.
-2. **받기·분리·전사**(`pipeline/media.py`, `separate.py`, `transcribe.py`): yt-dlp 로 받고, 목소리와 배경음을 나누고, 영어 문장과 시각을 얻는다.
+2. **받기·분리·전사**(`pipeline/media.py`, `separate.py`, `transcribe.py`): yt-dlp 로 받고, Mel-Band RoFormer 로 목소리와 배경음을 나누고, WhisperX large-v3 받아쓰기와 낱말 단위 정렬로 영어 문장과 그 시각을 얻는다. 목소리는 MOSS-TTS 의 참고 음성에, 배경음은 섞기에 쓴다.
 3. **번역**(`pipeline/translate.py`, `server/agents/style_agent.py`): 원본 구간 길이로 줄마다 알맞은 음절 수를 정하고, 후보 중 음절 수·입모양 모음이 맞는 것을 고른다.
 4. **대본 확인**(LangGraph `interrupt`): 사용자는 뜻과 말투(고유명사, 존댓말·반말, 감정)만 말한다. 고친 줄이 알맞은 음절 수의 ±15% 를 벗어나면 길이 맞춤 단계(`server/agents/length_fit.py`)가 고친 뜻을 지키며 다시 쓰고, 그 줄만 MOSS-TTS 로 미리 합성해 들려준다(`server/preview.py`).
 5. **목소리**(`pipeline/tts.py`): MOSS-TTS 4B 로 원래 화자 목소리를 복제해 확정 대본을 합성한다. 줄마다 허용 길이를 합성 길이로 준다.
@@ -24,11 +24,11 @@
 | `server/` | 더빙 서버(`server.py`)와 작업 실행기(`worker.py`, `job_graph.py`), 미리듣기, MCP 서버, LLM 연결 |
 | `server/agents/` | 에이전트: 시작 전 대화, 대본 대화, 번역 스타일, 길이 맞춤, 번역 예시, 자막 검색 |
 | `server/devkit/` | GPU 없이 대화 에이전트만 개발하는 모드(견본 대본) |
-| `pipeline/` | 더빙 단계: 받기, 분리, 전사, 번역, 목소리(MOSS-TTS), 섞기 |
+| `pipeline/` | 더빙 단계: 받기, 분리(RoFormer), 전사(WhisperX), 번역, 목소리(MOSS-TTS), 섞기 |
 | `pipeline/lipsync/` | LatentSync 1.5 얼굴 전처리와 립싱크 실행 도구 |
-| `pipeline/front/` | 앞단 교체 구현: Mel-Band RoFormer 분리, WhisperX 전사, InsightFace 얼굴 |
+| `pipeline/front/` | 앞단 후보 비교용 원본 스크립트(RoFormer 분리, WhisperX 전사, InsightFace 얼굴). 앞의 둘은 `separate.py`·`transcribe.py` 로 채택 |
 | `tests/` | LLM·GPU 없이 도는 시험(가짜 모델·가짜 합성기) |
-| `docker/`, `Dockerfile`, `compose.yaml` | 실행 환경(conda 환경 셋: dub, moss, latentsync) |
+| `docker/`, `Dockerfile`, `compose.yaml` | 실행 환경(conda 환경 넷: dub, front, moss, latentsync) |
 | `docs/` | 구조도(`pipeline.puml`, `pipeline.png`) |
 
 `windows-local/`(개발 PC 에서 도커 없이 돌리는 실행 파일)과 `musetalk-colab/`(립싱크 모델 비교 실험)은 제출 구조 밖의 보조 폴더다.
@@ -45,5 +45,6 @@
 
 ## 구현 상태
 
-- 분리는 지금 Demucs(htdemucs)로 돈다. 구조도의 Mel-Band RoFormer 는 `pipeline/front/separate_roformer.py` 에 있고, 분리 단계를 유지할지(빼면 배경음 섞기도 빠짐)는 비교 결과를 보고 정한다.
-- 전사는 WhisperX large-v3 + 낱말 단위 정렬로 정했다(공식 자막 기준 20개 영상 낱말 오류율 5.19%, 자동 자막 7.88%). 지금 서버는 faster-whisper large-v3-turbo 로 돌고, WhisperX 는 `pipeline/front/asr_whisperx.py` 에 있다.
+- 환경은 torch 판이 달라 넷으로 나뉜다: 서버·번역·섞기(dub), 분리·전사(front, torch 2.8, `pipeline/requirements-front.txt`), 목소리(moss, `pipeline/requirements-moss.txt`), 립싱크(latentsync). 실행기는 단계마다 그 환경의 파이썬을 따로 띄운다.
+- 전사는 WhisperX large-v3 + 낱말 단위 정렬이다(공식 자막 기준 영상 20개 낱말 오류율 5.19%, 유튜브 자동 자막 7.88%, 옛 faster-whisper turbo 7.80%). 이 측정은 분리 전 원본 소리로 했기 때문에 전사 입력은 원본 소리이고, 참고 목소리는 분리한 목소리에서 자른다. 낱말 정렬을 빼면 문장 시각이 없어 목표 음절이 문장 절반 이상에서 25% 넘게 틀어진다.
+- 분리는 Mel-Band RoFormer(Kim 보컬 모델, audio-separator)다. 분리를 두는 까닭은 배경음 섞기와 MOSS 참고 음성이다(전사 정확도에는 분리가 필요 없었음).

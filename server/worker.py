@@ -49,8 +49,8 @@ from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import clear_owner, gpu_used_mib, write_owner  # noqa: E402,F401  (dev_worker 가 worker.gpu_used_mib 를 바꿔 끼움)
 
 
-# 전사 단계(pipeline/transcribe.py)가 PATH 앞에 자기 CUDA DLL 폴더를 끼워 넣는다. LatentSync(다른 torch·CUDA)에는
-# 그 PATH 를 물려주지 않으려고 시작할 때의 환경을 따로 둔다.
+# 실행기가 띄우는 다른 환경(앞단·MOSS·LatentSync, 저마다 다른 torch·CUDA)에는 이 프로세스가 도중에 바꾼 환경변수
+# (DLL 폴더를 붙인 PATH 등)를 물려주지 않으려고 시작할 때의 환경을 따로 둔다.
 BASE_ENV = dict(os.environ)
 GPU_STAGES = {"separate", "asr", "tts", "lipsync"}
 EXIT_LOCKED = 3
@@ -310,22 +310,67 @@ def stage_download(job: dict, work: Path, st: dict, prog: Progress) -> None:
     print(f"받기 끝: {st.get('title')} | {st['height']}p | {st['duration']:.1f}초", flush=True)
 
 
-def stage_separate(work: Path, st: dict, device: str, prog: Progress) -> None:
-    from pipeline.media import stage0_extract_media
-    from pipeline.separate import stage1_separate_vocals
+def need_front(what: str) -> None:
+    from config import front_missing
 
+    lack = front_missing()
+    if lack:
+        raise StageError(f"{what}에 쓸 앞단 환경이 준비되지 않았습니다. 없음: " + "; ".join(lack))
+
+
+def run_front(script: Path, args: list[str], device: str, what: str, reasons: dict[int, str] | None = None) -> None:
+    """앞단 환경(RoFormer·WhisperX, torch 2.8)의 파이썬으로 분리·받아쓰기 도구를 띄운다.
+    reasons 는 도구가 일부러 내는 종료 코드별 사용자 안내(예: 받아쓴 문장 없음)."""
+    from config import FRONT_PY
+
+    need_front(what)
+    cmd = [str(FRONT_PY), "-X", "utf8", "-u", str(script), *args, "--device", device]
+    env = dict(BASE_ENV, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
+    env.pop("VIRTUAL_ENV", None)
+    if device == "cpu":
+        env["CUDA_VISIBLE_DEVICES"] = ""  # 분리 도구는 GPU 가 보이면 스스로 쓰므로 가린다
+    rc = run_streaming(cmd, env=env)
+    if rc != 0:
+        raise StageError((reasons or {}).get(rc) or f"{what} 단계가 실패했습니다(exit {rc}). 로그를 확인하세요.")
+
+
+def stage_separate(work: Path, st: dict, device: str, prog: Progress) -> None:
+    """원본 소리를 뽑고 Mel-Band RoFormer 로 목소리·배경음을 나눈다(pipeline/separate.py, 앞단 환경)."""
+    from config import SEPARATE_SCRIPT, SEPARATOR_MODEL_DIR
+    from pipeline.media import stage0_extract_media
+
+    need_front("목소리 분리")  # 소리를 뽑기 전에 먼저 확인
     prog.update(0.05, "소리와 영상 나누는 중")
     raw, silent = stage0_extract_media(Path(st["input_video"]), work)
-    prog.update(0.2, "Demucs 로 목소리 분리 중")
-    vocals, bgm = stage1_separate_vocals(raw, work, device)
-    st.update(raw_44k_wav=str(raw), silent_video=str(silent), vocals_wav=str(vocals), bgm_wav=str(bgm))
+    out = work / "s1_preprocess" / "roformer"
+    (out / "result.json").unlink(missing_ok=True)
+    prog.update(0.2, "Mel-Band RoFormer 로 목소리 분리 중")
+    run_front(SEPARATE_SCRIPT, ["--input", str(Path(raw).resolve()), "--out", str(out.resolve()),
+                                "--model-dir", str(SEPARATOR_MODEL_DIR)], device, "목소리 분리")
+    res = read_json(out / "result.json") or {}
+    vocals, bgm = Path(res.get("vocals") or ""), Path(res.get("no_vocals") or "")
+    if not (vocals.is_file() and bgm.is_file()):
+        raise StageError("목소리 분리 결과(vocals.wav·no_vocals.wav)가 없습니다. 로그를 확인하세요.")
+    st.update(raw_44k_wav=str(raw), silent_video=str(silent), vocals_wav=str(vocals), bgm_wav=str(bgm),
+              separate_engine=res.get("engine"))
 
 
 def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
-    from pipeline.transcribe import stage2_transcribe_and_select_ref
+    """WhisperX large-v3 받아쓰기 + 낱말 정렬로 줄 시각을 잡고 참고 목소리를 고른다(pipeline/transcribe.py, 앞단 환경).
+    받아쓰기는 분리 전 원본 소리로(측정한 설정), 참고 목소리는 분리한 목소리에서 자른다."""
+    from config import ASR_SCRIPT
 
-    prog.update(0.1, "Whisper 로 받아쓰는 중")
-    manifest, ref = stage2_transcribe_and_select_ref(Path(st["vocals_wav"]), work, device)
+    out = work / "s2_asr"
+    (out / "asr.json").unlink(missing_ok=True)
+    prog.update(0.1, "WhisperX 로 받아쓰고 낱말 시각 맞추는 중")
+    run_front(ASR_SCRIPT, ["--audio", str(Path(st.get("raw_44k_wav") or st["vocals_wav"]).resolve()),
+                           "--vocals", str(Path(st["vocals_wav"]).resolve()), "--work", str(work.resolve())],
+              device, "받아쓰기", {3: "받아쓴 영어 문장이 없습니다. 이 구간에 말소리가 있는지 확인해 주세요."})
+    res = read_json(out / "asr.json") or {}
+    manifest, ref = res.get("segments") or [], Path(res.get("ref_wav") or "")
+    if not manifest or not ref.is_file():
+        raise StageError("받아쓰기 결과(s2_asr/asr.json)나 참고 목소리가 없습니다. 로그를 확인하세요.")
+    st["asr_engine"] = res.get("engine")
     save_manifest(work, "asr", manifest)
     # 받아쓰기를 다시 하면 줄 구간이 바뀌므로 대본 확인 때 미리 들은 소리는 버린다
     # (MOSS 합성 캐시는 pipeline/tts.py 가 원본 소리·구간 지문으로 스스로 가린다)

@@ -1,0 +1,11 @@
+# 'front' conda 환경: 앞단(분리 Mel-Band RoFormer, 받아쓰기 WhisperX large-v3 + 낱말 정렬). whisperx 3.8.6 이
+# torch~=2.8 을 요구해서 dub·moss 와 환경을 나눈다. 판은 pipeline/requirements-front.txt(개발 PC 의 앞단 가상환경과 같은 판).
+#   conda env create -f docker/conda/front.yml
+name: front
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - -r ../../pipeline/requirements-front.txt

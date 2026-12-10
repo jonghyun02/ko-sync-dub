@@ -26,12 +26,12 @@ note right
 end note
 :yt-dlp 영상 다운로드;
 :Mel-Band RoFormer
-목소리 · 배경음 분리; <<#FFF3CD>>
-:WhisperX large-v3 전사
+목소리 · 배경음 분리;
+:WhisperX large-v3 전사 (원본 소리)
 + 낱말 단위 정렬 (타임스탬프);
 note right
-  노란 칸(분리)은 유지할지 뺄지 결정 중
-  (분리를 빼면 배경음 섞기도 빠짐)
+  분리한 목소리 → MOSS 참고 음성
+  분리한 배경음 → 더빙과 섞기
 end note
 fork
   :영→한 번역 + 음절 수 맞춤
@@ -58,7 +58,7 @@ fork
   :체크포인트에서 이어 하기;
   :MOSS-TTS 4B
   (확정 대본 + 원본 목소리 복제);
-  :배경음과 섞기; <<#FFF3CD>>
+  :배경음과 섞기;
 fork again
   :얼굴 전처리
   (번역 · 대본 확인 동안 GPU 쉬는 틈에)

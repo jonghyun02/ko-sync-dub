@@ -26,9 +26,10 @@
 
 윈도와 NVIDIA GPU(VRAM 12GB 이상 권장) PC 한 대에서 받기부터 입모양까지 모두 돈다.
 
-0. **받을 자리**: `C:\dub` 처럼 짧은 로컬 경로에 저장소를 둔다. 설치물이 15GB 가 넘어서 OneDrive 폴더(바탕 화면·문서)는 피하고, LatentSync 가상환경 안 경로가 길어서 저장소 경로는 90자 안쪽이 안전하다. 경로에 한글·공백·`( )` 는 되지만 `[ ]` 는 안 된다(GPU 라이브러리 cuDNN 9 가 DLL 을 불러오지 못해 목소리 분리에서 멈춤, 1번·2번이 처음에 알려 주고 멈춘다).
-1. **설치**: `1_install_dubapp.cmd` 를 더블클릭한다(처음 약 20GB 받음, MOSS 모델은 첫 합성 때 16GB 더). 모든 단계가 끝나야 `third_party\.setup_ok` 에 설치 판 번호가 적히고, `2_run_dub_server.cmd` 는 이 표시가 없거나 판 번호가 옛것이면 설치부터 부른다. pip·uv 내려받기 캐시도 `third_party\.pip-cache`·`.uv-cache` 에 두어 저장소가 있는 드라이브를 쓴다(설치 뒤 지워도 됨).
-   - 파이썬 3.11 64비트(없으면 winget 으로 설치), 저장소 가상환경 `.venv`(torch cu128·Demucs·faster-whisper). `pipeline\requirements.txt` 는 버전이 열려 있어서 이 PC 에서 끝까지 돈 판을 `scripts\constraints-dubpipe.txt` 로 묶어 설치한다
+0. **받을 자리**: `C:\dub` 처럼 짧은 로컬 경로에 저장소를 둔다. 설치물이 30GB 가 넘어서 OneDrive 폴더(바탕 화면·문서)는 피하고, LatentSync 가상환경 안 경로가 길어서 저장소 경로는 90자 안쪽이 안전하다. 경로에 한글·공백·`( )` 는 되지만 `[ ]` 는 안 된다(GPU 라이브러리 cuDNN 9 가 DLL 을 불러오지 못해 목소리 분리에서 멈춤, 1번·2번이 처음에 알려 주고 멈춘다).
+1. **설치**: `1_install_dubapp.cmd` 를 더블클릭한다(처음 25GB 넘게 받음, 첫 더빙 때 MOSS 모델 16GB·WhisperX 약 3GB·RoFormer 약 0.9GB 더). 모든 단계가 끝나야 `third_party\.setup_ok` 에 설치 판 번호가 적히고, `2_run_dub_server.cmd` 는 이 표시가 없거나 판 번호가 옛것이면 설치부터 부른다. pip·uv 내려받기 캐시도 `third_party\.pip-cache`·`.uv-cache` 에 두어 저장소가 있는 드라이브를 쓴다(설치 뒤 지워도 됨).
+   - 파이썬 3.11 64비트(없으면 winget 으로 설치), 저장소 가상환경 `.venv`(torch cu128, 서버·번역·섞기). `pipeline\requirements.txt` 는 버전이 열려 있어서 이 PC 에서 끝까지 돈 판을 `scripts\constraints-dubpipe.txt` 로 묶어 설치한다
+   - 앞단(분리·받아쓰기): `third_party\front\.venv` 에 파이썬 3.11 가상환경(uv)과 `pipeline\requirements-front.txt`(torch 2.8.0 cu128, WhisperX 3.8.6, audio-separator 0.49.1). WhisperX large-v3(약 3GB)는 첫 받아쓰기 때 HF 캐시로, RoFormer 모델(약 0.9GB)은 첫 분리 때 `models\audio-separator` 에 받는다. 이미 만든 환경이 있으면 `local.cmd` 에 `DUBAPP_FRONT_PY` 를 적는다
    - MOSS-TTS 4B(목소리 합성): `third_party\MOSS-TTS\.venv` 에 파이썬 3.12 가상환경(uv)과 `pipeline\requirements-moss.txt`(torch 2.9.1 cu128, transformers 5.0.0). 모델(약 16GB)은 첫 합성 때 HF 캐시로 받는다. 이미 받아 둔 가중치·가상환경이 있으면 `local.cmd` 에 `DUBAPP_MOSS_MODEL`·`DUBAPP_MOSS_CODEC`(폴더)·`DUBAPP_MOSS_PY` 를 적는다
    - 에이전트 패키지(`server\requirements-agent.txt`, sentence-transformers), uv, deno(yt-dlp 가 유튜브를 풀 때 쓰는 JS 런타임), 최신 yt-dlp(dubapp 은 PATH 의 yt-dlp 보다 이것을 `python -m yt_dlp` 로 먼저 씀)
    - ffmpeg: PATH 에 없으면 `third_party\ffmpeg` 에 받는다(FFmpeg-Builds 의 n8.1 GPL 빌드, rubberband·libx264 포함). PATH 의 ffmpeg 에 libx264 가 없으면 PATH 에서 빼라는 안내와 함께 멈춘다

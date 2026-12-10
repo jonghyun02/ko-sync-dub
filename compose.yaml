@@ -30,7 +30,7 @@ services:
       - "127.0.0.1:${DUB_PORT:-8765}:8765"
     volumes:
       - jobs:/data/jobs                        # 작업 폴더(결과 영상·대본·대화·기억)
-      - cache:/root/.cache                     # Hugging Face·torch 모델 캐시(MOSS-TTS, Whisper, Demucs, VAE)
+      - cache:/root/.cache                     # Hugging Face·torch 모델 캐시(MOSS-TTS, WhisperX, RoFormer, VAE)
       - latentsync:/opt/LatentSync/checkpoints # LatentSync 1.5 가중치·얼굴 검출 모델
     shm_size: 2gb
     deploy:
