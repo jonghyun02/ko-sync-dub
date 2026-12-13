@@ -496,6 +496,8 @@ def test_tts_cache_records_and_source() -> None:
         assert all(r["gen"].startswith(f"gen_{r['segment_id']:04d}_") and r["duration_sec"] == 0.1 for r in rows), rows
         run()
         assert calls["gen"] == 2, calls  # 그대로면 생성·복원 둘 다 건너뜀
+        segs[1]["translated_ko"] = "바뀐 대사"
+        write_script()
         run()
         assert calls["gen"] == 3, calls
         assert read_json(work / "s4_tts" / "result.json")["lines"][1]["text"] == "바뀐 대사"

@@ -32,6 +32,22 @@ DEFAULT_MAX_CONCURRENCY = 10
 MIN_SEG_REF_SEC = 1.5
 MIN_SEG_SNR_DB = 12.0
 
+# MOSS-TTS v1.5 기본 샘플링·음색 통일 설정 (moss-tts-service A/B 검증값)
+MOSS_DEFAULT_TEMPERATURE = 1.4
+MOSS_DEFAULT_TOP_P = 0.8
+MOSS_DEFAULT_TOP_K = 25
+MOSS_DEFAULT_REPETITION_PENALTY = 1.0
+MOSS_DEFAULT_REF_STRATEGY = "speaker_first"  # speaker_first | segment_first
+
+# Stage 5 타임라인 정렬·리믹싱 기본 설정
+MIX_OUTPUT_SAMPLE_RATE = 48000
+MIX_BGM_VOLUME = 0.85
+MIX_VOCAL_VOLUME = 1.15
+MIX_TARGET_RMS_DB = -18.0
+MIX_MAX_SPEED_CLAMP = 1.10
+MIX_MIN_INTER_SEGMENT_PAUSE_SEC = 0.20
+MIX_MAX_HEADROOM_BORROW_SEC = 1.20
+
 # 한국어 발화 음절 계산기 & 영-한 모음 2D 조음 공간 DTW 상수
 JUNGSUNG_LIST = [
     "ㅏ", "ㅐ", "ㅑ", "ㅒ", "ㅓ", "ㅔ", "ㅕ", "ㅖ", "ㅗ", "ㅘ", "ㅙ",

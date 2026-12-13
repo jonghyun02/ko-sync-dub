@@ -20,8 +20,13 @@ from pipeline.utils import moss_source_key  # noqa: E402
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    for a in ("--work", "--vocals", "--ref", "--model", "--codec", "--out"):
+    for a in (
+        "--work", "--vocals", "--ref", "--model", "--codec", "--out",
+        "--ref-strategy", "--language", "--temperature", "--top-p", "--top-k", "--repetition-penalty", "--seed",
+    ):
         ap.add_argument(a)
+    ap.add_argument("--no-duration", action="store_true")
+    ap.add_argument("--no-duration-guard", action="store_true")
     ap.add_argument("--only", default="")
     args = ap.parse_args()
     time.sleep(float(os.environ.get("FAKE_MOSS_SLEEP") or 0))
