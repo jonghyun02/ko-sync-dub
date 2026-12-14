@@ -17,8 +17,27 @@
       <button id="mic" class="mic" title="누르면 이 영상을 한국어로 더빙합니다" aria-label="더빙 시작">
         <svg viewBox="0 0 24 24" width="44" height="44" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
       </button>
+      <!-- 마이크 아래: 이 안이 늘어도 마이크는 가운데에 그대로 -->
+      <div class="below">
       <div id="caption" class="caption"></div>
       <div id="stageBar" class="bar" hidden><i id="stageFill"></i></div>
+      <!-- 시작 전에만: 구간(전체/일부분)과 입모양 -->
+      <form id="opts" class="opts" hidden>
+        <div class="seg" role="radiogroup" aria-label="더빙할 구간">
+          <label><input type="radio" name="range" value="all" checked> 영상 전체</label>
+          <label><input type="radio" name="range" value="part"> 영상 일부분</label>
+        </div>
+        <div id="partRow" class="part" hidden>
+          <div class="times">
+            <label>시작 <input id="startIn" type="text" inputmode="numeric" placeholder="0:00" autocomplete="off"></label>
+            <span class="tilde">~</span>
+            <label>끝 <input id="endIn" type="text" inputmode="numeric" placeholder="끝까지" autocomplete="off"></label>
+          </div>
+          <button id="nowBtn" class="now" type="button" title="영상에서 지금 보는 위치를 시작 시각으로 넣습니다">현재 위치를 시작으로</button>
+        </div>
+        <label class="check"><input id="lipsyncIn" type="checkbox" checked> 입모양 맞추기</label>
+      </form>
+      </div>
     </section>
 
     <!-- 대본이 나온 뒤: 진행 상태 한 줄과 대본 -->
