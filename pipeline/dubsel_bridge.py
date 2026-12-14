@@ -217,11 +217,27 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
 
 # ---------------------------------------------------------------- run: dubsel 실행
 
+def dotenv_value(name: str, path: Path = REPO / ".env") -> str | None:
+    """저장소 맨 위 .env 에서 값 하나를 읽는다(값은 출력하지 않는다)."""
+    try:
+        for line in path.read_text(encoding="utf-8").splitlines():
+            k, sep, v = line.strip().partition("=")
+            if sep and k.strip() == name and v.strip():
+                return v.strip().strip("\"'")
+    except OSError:
+        pass
+    return None
+
+
 def run(work: Path, python: str | None = None, mock: bool = False) -> int:
     py = python or os.environ.get("DUBSEL_PY") or sys.executable
     cmd = [py, "-X", "utf8", str(RUN_DUBSEL), "--clip-dir", str((work / CLIP_DIR).resolve())] + (["--mock"] if mock else [])
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     env.pop("VIRTUAL_ENV", None)
+    # dubsel 의 CometKiwi 는 HF_TOKEN 을 dubsel_service/.env 에서만 찾으므로, 맨 위 .env 값을 환경변수로 넘긴다.
+    # (GEMINI_API_KEY 는 dubsel 이 맨 위 .env 까지 올라가 찾는다.)
+    if not env.get("HF_TOKEN") and (tok := dotenv_value("HF_TOKEN")):
+        env["HF_TOKEN"] = tok
     log("실행: " + " ".join(cmd))
     return subprocess.run(cmd, cwd=str(DUBSEL_SERVICE), env=env).returncode
 

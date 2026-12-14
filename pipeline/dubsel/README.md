@@ -16,6 +16,7 @@ python -X utf8 -m pipeline.dubsel_bridge apply --work <work> [--allow-mock]  # 0
 - `apply`: 05 의 덩어리 하나가 TTS 한 줄이 된다(`start_ms` → `start_sec`, `start_ms + target_ms` → `end_sec`, `target_ms` → `allowed_duration_sec`).
   dubsel 이 건너뛴 줄과 번역 실패로 뺀 줄은 원래 줄 그대로 둔다. 원래 대본은 `manifest_translate_seg.json` 에 남기고, 줄마다 `dubsel` 항목에 원래 줄 번호·`seg_id`·덩어리 번호를 적는다.
   `--mock` 결과(배관 시험)는 `--allow-mock` 을 줘야만 넣는다.
+- 키는 저장소 맨 위 `.env` 한 곳에 둔다: `GEMINI_API_KEY`(dubsel 이 직접 찾음), `HF_TOKEN`(`run` 이 읽어 dubsel 에 환경변수로 넘김, 이미 환경변수가 있으면 그 값). `--mock` 이면 둘 다 필요 없다.
 - 아직 실행기(`server/worker.py`)의 단계로는 넣지 않았다. dubsel 환경(Python 3.10)은 따로 만들어 `--python` 이나 `DUBSEL_PY` 로 알려 준다.
 - 예시 클립은 `tests/sample/dubsel/linnet4-interview/` 로 옮겼다.
 
