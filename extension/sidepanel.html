@@ -2,48 +2,49 @@
 <html lang="ko">
 <head>
   <meta charset="utf-8">
-  <title>더빙 에이전트</title>
+  <title>한국어 더빙</title>
   <link rel="stylesheet" href="sidepanel.css">
 </head>
 <body>
-  <header>
-    <div class="head-row">
-      <div class="brand">더빙 에이전트</div>
-      <div class="head-btns">
-        <button id="newBtn" class="btn tiny" title="이 영상의 다른 구간을 새로 더빙합니다" hidden>＋ 새 구간</button>
-        <button id="settingsBtn" class="btn tiny" title="더빙 서버 주소(이 PC / Tailscale 데스크톱), 끝나면 새 탭으로 열기">⚙</button>
-      </div>
-    </div>
-    <div id="jobTitle" class="job-title"></div>
-    <div id="jobMeta" class="job-meta"></div>
+  <!-- 시연판: 오른쪽 위 서버 설정(마이크만 있는 시작 화면에서도 보임) -->
+  <button id="settingsBtn" class="gear" title="더빙 서버 주소(이 PC / Tailscale 데스크톱), 끝나면 새 탭으로 열기" aria-label="서버 설정">⚙</button>
+
+  <header id="head" hidden>
+    <div id="title" class="title"></div>
+    <div id="meta" class="meta"></div>
   </header>
 
-  <div id="empty" class="empty" hidden></div>
+  <main>
+    <!-- 대본이 나오기 전: 가운데 마이크. 누르면 더빙 시작, 도는 동안에는 진행률 -->
+    <section id="stage" class="stage">
+      <button id="mic" class="mic" title="누르면 이 영상을 한국어로 더빙합니다" aria-label="더빙 시작">
+        <svg viewBox="0 0 24 24" width="44" height="44" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
+      </button>
+      <div id="caption" class="caption"></div>
+      <div id="stageBar" class="bar" hidden><i id="stageFill"></i></div>
+    </section>
 
-  <main id="main" hidden>
-    <section id="scriptWrap" class="script-wrap">
-      <div class="section-head">대본 <span class="hint">줄을 누르면 영상이 그 위치로 갑니다</span></div>
+    <!-- 대본이 나온 뒤: 진행 상태 한 줄과 대본 -->
+    <section id="scriptWrap" class="script-wrap" hidden>
+      <div class="status">
+        <span id="statusText" class="status-text"></span>
+        <button id="retry" class="retry" title="끝난 단계는 건너뛰고 이어서 만듭니다" aria-label="이어서 만들기" hidden>
+          <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
+          이어서
+        </button>
+      </div>
+      <div id="statusBar" class="bar" hidden><i id="statusFill"></i></div>
       <ol id="script" class="script"></ol>
     </section>
-    <section class="chat-wrap">
-      <div id="chat" class="chat"></div>
-    </section>
-    <footer>
-      <div id="renderBar" class="render-bar">
-        <div id="renderText" class="render-text"></div>
-        <label id="lsWrap" class="ls" hidden><input id="ls" type="checkbox"> 입모양까지</label>
-        <button id="cancelBtn" class="btn ghost" hidden>취소</button>
-        <button id="overlayBtn" class="btn ghost" title="원래 영상 탭의 플레이어 위에서 재생합니다" hidden>영상 위에서</button>
-        <button id="renderBtn" class="btn primary" hidden></button>
-      </div>
-      <div id="inputRow" class="input-row">
-        <textarea id="input" rows="2" maxlength="1000"></textarea>
-        <div class="input-btns">
-          <button id="send" class="btn send">보내기</button>
-        </div>
-      </div>
-    </footer>
   </main>
+
+  <!-- 다 만들어지기 전에는 꺼져 있다 -->
+  <footer id="actions" hidden>
+    <button id="overlayBtn" class="btn" disabled>영상 위</button>
+    <button id="tabBtn" class="btn" disabled title="더빙 서버의 결과 화면을 새 탭으로 엽니다">새 탭</button>
+    <button id="subBtn" class="btn sub" disabled aria-pressed="false" title="결과 영상에 한국어 자막(대본)을 띄웁니다">자막 OFF</button>
+  </footer>
+
   <script src="settings.js"></script>
   <script src="sidepanel.js"></script>
 </body>

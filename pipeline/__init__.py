@@ -4,8 +4,9 @@
     separate.py     Mel-Band RoFormer 목소리·배경음 분리 (앞단 환경에서 실행)
     transcribe.py   WhisperX large-v3-turbo 전사 + 낱말 단위 정렬, 참고 목소리 고르기 (앞단 환경에서 실행)
     translate.py    영→한 번역 후보와 음절 수 맞춤 재순위
-    tts.py          MOSS-TTS 4B 목소리 복제 합성
-    mix.py          길이 맞추기와 배경음 섞기
+    audio_utils.py  참고 음성 최적 구간 탐색, 길이 토큰 가드, 활성 발화 라우드니스 정규화
+    tts.py          MOSS-TTS 4B 화자 음색 통일·길이 제어 복제 합성
+    mix.py          비대칭 헤드룸 1.0x 정렬, 48kHz 타임라인 배치·사이드체인 BGM 더킹·리먹싱
     lipsync/        LatentSync 1.5 얼굴 전처리·립싱크 (LatentSync 환경에서 실행)
 """
 

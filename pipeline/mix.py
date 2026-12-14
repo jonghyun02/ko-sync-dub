@@ -1,129 +1,695 @@
-"""Stage 5: 피치 유지 타임 스트레칭 + -16 LUFS 정규화 + BGM 더킹 믹싱 & MP4 Muxing."""
+"""Stage 5: 비대칭 헤드룸 1.0x 무왜곡 정렬 + 활성 발화 라우드니스 정규화 + 48kHz 타임라인 배치·사이드체인 더킹 믹싱 & MP4 리먹싱.
+
+moss-tts-service 의 타임라인 리믹싱 엔진(remixer.py)을 ko-sync-dub 파이프라인에 맞춰 통합했다:
+  - 단조 비겹침 타임라인(compute_effective_timeline)으로 문장 겹침 방지 및 경계 30ms 페이드 아웃
+  - 짧은 발화는 1.0x 원속도 유지 + 무음 패딩, 초과분은 뒤 공백 헤드룸을 우선 빌리고 부족할 때만 max_speed_clamp(1.10x) 이내 정렬
+  - 세그먼트별 활성 발화 구간 -18.0 dBFS 라우드니스 정규화 + 피크 리미터(alimiter=0.95)
+  - 40문장 배치 FFmpeg filter_complex 48kHz 스테레오 믹싱 + sidechaincompress BGM 더킹
+  - 립싱크용 순수 더빙 보컬 스템(work/s5_post_mix/dub_vocals.wav) 동시 출력
+  - H.264 yuv420p MP4 무손실 stream-copy 우선 + 자동 libx264 폴백 & +faststart
+"""
 
 from __future__ import annotations
 
-import importlib.util
 import json
+import math
 import os
-import re
 import shutil
 import subprocess
-import tempfile
+import time
+import uuid
+import wave
+from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import Any
 
-from .config import BASE_DIR
-from .utils import run_ffmpeg
+from .audio_utils import (
+    analyze_wav_speech_metrics,
+    build_atempo_filter,
+    compute_speech_gain_db,
+    is_valid_wav_file,
+)
+from .config import (
+    MIX_BGM_VOLUME,
+    MIX_MAX_HEADROOM_BORROW_SEC,
+    MIX_MAX_SPEED_CLAMP,
+    MIX_MIN_INTER_SEGMENT_PAUSE_SEC,
+    MIX_OUTPUT_SAMPLE_RATE,
+    MIX_TARGET_RMS_DB,
+    MIX_VOCAL_VOLUME,
+)
 
-if TYPE_CHECKING:
-    import numpy as np
+OUTPUT_SAMPLE_RATE = MIX_OUTPUT_SAMPLE_RATE
 
 
-def _ffmpeg_supports_filter(filter_name: str) -> bool:
+def _env_float(name: str, default: float, *, lo: float, hi: float) -> float:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    try:
+        v = float(raw.strip())
+        if not math.isfinite(v):
+            return default
+    except ValueError:
+        return default
+    return max(lo, min(hi, v))
+
+
+def _env_bool(name: str, default: bool) -> bool:
+    raw = os.environ.get(name)
+    if raw is None or not raw.strip():
+        return default
+    return raw.strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _replace_file(tmp: Path, dest: Path) -> None:
+    """Windows 파일 잠금에 대비해 짧게 재시도하며 원자적으로 교체한다."""
+    for _ in range(40):
+        try:
+            os.replace(tmp, dest)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    os.replace(tmp, dest)
+
+
+@dataclass(frozen=True)
+class TimelineSegment:
+    """타임라인 정렬 및 배치용 세그먼트 사양."""
+
+    segment_id: int
+    start_sec: float
+    end_sec: float
+    raw_tts_path: Path
+    volume: float = 1.0
+    align_to_slot: bool = True
+
+
+@dataclass(frozen=True)
+class RemixOptions:
+    """정렬·라우드니스·BGM 더킹·영상 리먹싱 설정."""
+
+    bgm_volume: float = MIX_BGM_VOLUME
+    vocal_volume: float = MIX_VOCAL_VOLUME
+    duck_bgm: bool = True
+    normalize_loudness: bool = True
+    target_rms_db: float = MIX_TARGET_RMS_DB
+    max_speed_clamp: float = MIX_MAX_SPEED_CLAMP
+    stretch_short_audio: bool = False
+    min_inter_segment_pause_sec: float = MIX_MIN_INTER_SEGMENT_PAUSE_SEC
+    max_headroom_borrow_sec: float = MIX_MAX_HEADROOM_BORROW_SEC
+    total_duration_sec: float | None = None
+    video_codec: str = "auto"  # auto | copy | h264
+
+    @classmethod
+    def from_env(cls) -> RemixOptions:
+        vcodec = (os.environ.get("DUBAPP_MIX_VIDEO_CODEC") or "auto").strip().lower()
+        if vcodec not in {"auto", "copy", "h264"}:
+            vcodec = "auto"
+        return cls(
+            bgm_volume=_env_float("DUBAPP_MIX_BGM_VOLUME", MIX_BGM_VOLUME, lo=0.0, hi=4.0),
+            vocal_volume=_env_float("DUBAPP_MIX_VOCAL_VOLUME", MIX_VOCAL_VOLUME, lo=0.0, hi=4.0),
+            duck_bgm=_env_bool("DUBAPP_MIX_DUCK_BGM", True),
+            normalize_loudness=_env_bool("DUBAPP_MIX_NORMALIZE_LOUDNESS", True),
+            target_rms_db=_env_float("DUBAPP_MIX_TARGET_RMS_DB", MIX_TARGET_RMS_DB, lo=-35.0, hi=-6.0),
+            max_speed_clamp=_env_float("DUBAPP_MIX_MAX_SPEED_CLAMP", MIX_MAX_SPEED_CLAMP, lo=1.0, hi=2.0),
+            stretch_short_audio=_env_bool("DUBAPP_MIX_STRETCH_SHORT_AUDIO", False),
+            min_inter_segment_pause_sec=_env_float(
+                "DUBAPP_MIX_MIN_PAUSE_SEC", MIX_MIN_INTER_SEGMENT_PAUSE_SEC, lo=0.0, hi=5.0
+            ),
+            max_headroom_borrow_sec=_env_float(
+                "DUBAPP_MIX_MAX_HEADROOM_SEC", MIX_MAX_HEADROOM_BORROW_SEC, lo=0.0, hi=10.0
+            ),
+            video_codec=vcodec,
+        )
+
+
+@dataclass(frozen=True)
+class AlignedClip:
+    """48kHz 스테레오로 정렬·정규화된 개별 세그먼트 클립."""
+
+    segment_id: int
+    start_sec: float
+    end_sec: float
+    aligned_wav_path: Path
+    raw_duration_sec: float
+    aligned_duration_sec: float
+    applied_speed: float
+    applied_gain_db: float
+    volume: float
+
+
+def _require_ffmpeg() -> str:
+    ffmpeg_bin = shutil.which("ffmpeg")
+    if not ffmpeg_bin:
+        raise RuntimeError("Stage 5 리믹싱을 위해 PATH 에 ffmpeg 가 필요합니다.")
+    return ffmpeg_bin
+
+
+def _run_ffmpeg_cmd(cmd: list[str], *, timeout_sec: float = 300.0) -> tuple[int, str, str]:
+    _require_ffmpeg()
     proc = subprocess.run(
-        ["ffmpeg", "-hide_banner", "-filters"],
+        cmd,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=timeout_sec,
+    )
+    return proc.returncode, proc.stdout, proc.stderr
+
+
+def _run_ffmpeg_filter_complex(
+    base_cmd: list[str],
+    filter_text: str,
+    script_path: Path,
+    tail_args: list[str],
+    *,
+    timeout_sec: float = 300.0,
+) -> tuple[int, str, str]:
+    """필터 그래프가 짧으면 인라인 -filter_complex, 길면(>12KB) 스크립트 파일로 실행한다."""
+    if len(filter_text) <= 12000:
+        return _run_ffmpeg_cmd([*base_cmd, "-filter_complex", filter_text, *tail_args], timeout_sec=timeout_sec)
+
+    script_path.parent.mkdir(parents=True, exist_ok=True)
+    script_path.write_text(filter_text, encoding="utf-8")
+    code, out, err = _run_ffmpeg_cmd(
+        [*base_cmd, "-/filter_complex", str(script_path), *tail_args],
+        timeout_sec=timeout_sec,
+    )
+    if code != 0 and "unrecognized option" in (err or "").lower():
+        code, out, err = _run_ffmpeg_cmd(
+            [*base_cmd, "-filter_complex_script", str(script_path), *tail_args],
+            timeout_sec=timeout_sec,
+        )
+    return code, out, err
+
+
+def probe_media_info(media_path: Path) -> dict[str, Any]:
+    """ffprobe 로 길이와 오디오/비디오 스트림 메타데이터를 조회한다."""
+    ffprobe_bin = shutil.which("ffprobe")
+    if not ffprobe_bin:
+        raise RuntimeError("미디어 스트림 검사를 위해 PATH 에 ffprobe 가 필요합니다.")
+    cmd = [
+        ffprobe_bin,
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration:stream=codec_type,codec_name,pix_fmt,width,height",
+        "-of",
+        "json",
+        str(media_path),
+    ]
+    proc = subprocess.run(
+        cmd,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=30.0,
     )
     if proc.returncode != 0:
-        return False
-    pattern = re.compile(rf"\b{re.escape(filter_name)}\b")
-    return any(pattern.search(line) for line in proc.stdout.splitlines())
+        raise ValueError(f"미디어 파일 분석 실패({media_path.name}): {proc.stderr[-200:].strip()}")
+
+    payload = json.loads(proc.stdout or "{}")
+    fmt_dur_raw = (payload.get("format") or {}).get("duration")
+    duration_sec = 0.0
+    if fmt_dur_raw is not None:
+        try:
+            parsed = float(fmt_dur_raw)
+            if math.isfinite(parsed) and parsed > 0.0:
+                duration_sec = parsed
+        except (TypeError, ValueError):
+            pass
+
+    has_video = False
+    has_audio = False
+    video_codec = ""
+    pix_fmt = ""
+    width = 0
+    height = 0
+    for stream in payload.get("streams") or []:
+        stype = str(stream.get("codec_type") or "").lower()
+        if stype == "video" and not has_video:
+            has_video = True
+            video_codec = str(stream.get("codec_name") or "").lower()
+            pix_fmt = str(stream.get("pix_fmt") or "").lower()
+            width = int(stream.get("width") or 0)
+            height = int(stream.get("height") or 0)
+        elif stype == "audio":
+            has_audio = True
+
+    return {
+        "duration_sec": duration_sec,
+        "has_video": has_video,
+        "has_audio": has_audio,
+        "video_codec": video_codec,
+        "pix_fmt": pix_fmt,
+        "width": width,
+        "height": height,
+    }
 
 
-def _resolve_time_stretch_backend(rubberband_path: str | None) -> str:
-    """Windows 환경에서 사용 가능한 최적의 피치 유지 타임 스트레칭 백엔드 탐색"""
-    if rubberband_path:
-        rb_file = Path(rubberband_path).expanduser().resolve()
-        if rb_file.is_file():
-            rb_dir = str(rb_file.parent)
-            os.environ["PATH"] = rb_dir + os.pathsep + os.environ.get("PATH", "")
+def compute_effective_timeline(segments: list[TimelineSegment]) -> dict[int, tuple[int, int, int]]:
+    """세그먼트별 단조 비겹침 (delay_ms, eff_end_ms, clamped_ms) 타임라인을 계산한다."""
+    ordered = [seg for _, seg in sorted(enumerate(segments), key=lambda pair: (pair[1].start_sec, pair[0]))]
+    result: dict[int, tuple[int, int, int]] = {}
+    prev_end_ms: int | None = None
+    for seg in ordered:
+        raw_start_ms = max(0, int(round(seg.start_sec * 1000)))
+        delay_ms = max(prev_end_ms, raw_start_ms) if prev_end_ms is not None else raw_start_ms
+        clamped_ms = delay_ms - raw_start_ms
+        dur_ms = max(int(round((seg.end_sec - seg.start_sec) * 1000)), 0)
+        eff_end_ms = delay_ms + dur_ms
+        result[seg.segment_id] = (delay_ms, eff_end_ms, clamped_ms)
+        prev_end_ms = max(prev_end_ms, eff_end_ms) if prev_end_ms is not None else eff_end_ms
+    return result
 
-    local_bin = BASE_DIR / "bin"
-    if local_bin.is_dir():
-        os.environ["PATH"] = str(local_bin) + os.pathsep + os.environ.get("PATH", "")
 
-    has_pyrb = importlib.util.find_spec("pyrubberband") is not None
-    has_rb_cli = (
-        shutil.which("rubberband") is not None
-        or shutil.which("rubberband-r3") is not None
+def compute_segment_alignment_plan(
+    raw_duration_sec: float,
+    *,
+    slot_duration_sec: float,
+    next_start_sec: float | None,
+    seg_end_sec: float,
+    options: RemixOptions,
+    align_to_slot: bool = True,
+) -> tuple[float, float]:
+    """비대칭 헤드룸 기반 (applied_speed, target_aligned_duration_sec) 정렬 계획을 산출한다.
+
+    - 슬롯보다 짧으면 1.0x 원속도를 유지한 채 무음 패딩(stretch_short_audio=False 기본).
+    - 슬롯보다 길지만 다음 세그먼트 전 여유 공백(headroom) 안에 들어가면 1.0x 원속도 유지.
+    - 여유 공백까지 넘길 때만 max_speed_clamp(기본 1.10x) 이내에서 완만하게 가속한다.
+    """
+    target_dur = max(0.05, float(slot_duration_sec))
+    raw_dur = max(0.01, float(raw_duration_sec))
+    if not align_to_slot:
+        return 1.0, raw_dur
+
+    if next_start_sec is not None:
+        gap_sec = max(0.0, float(next_start_sec) - float(seg_end_sec))
+        headroom_sec = min(
+            max(0.0, gap_sec - options.min_inter_segment_pause_sec),
+            options.max_headroom_borrow_sec,
+        )
+    else:
+        headroom_sec = options.max_headroom_borrow_sec
+
+    effective_target_dur = target_dur + headroom_sec
+    ratio = raw_dur / target_dur
+
+    if ratio <= 1.0:
+        if options.stretch_short_audio:
+            speed = min(max(ratio, 0.85), options.max_speed_clamp)
+        else:
+            speed = 1.0
+        return round(speed, 4), round(target_dur, 3)
+
+    if headroom_sec > 0.0 and raw_dur <= effective_target_dur:
+        align_dur = min(effective_target_dur, max(target_dur, raw_dur + 0.05))
+        return 1.0, round(align_dur, 3)
+
+    fit_dur = effective_target_dur if headroom_sec > 0.0 else target_dur
+    speed = min(max(raw_dur / fit_dur, 1.0), options.max_speed_clamp)
+    return round(speed, 4), round(fit_dur, 3)
+
+
+def align_segment_audio_file(
+    src_audio_path: Path,
+    *,
+    out_wav: Path,
+    segment: TimelineSegment,
+    next_start_sec: float | None,
+    options: RemixOptions,
+) -> AlignedClip:
+    """개별 TTS WAV 에 라우드니스 정규화(-18 dBFS), 비대칭 속도 정렬, 페이드·패딩을 적용해 48kHz 스테레오 WAV 로 저장한다."""
+    pcm_probe_wav = out_wav.with_name(f".probe_{out_wav.stem}.{os.getpid()}.wav")
+    if is_valid_wav_file(src_audio_path):
+        with wave.open(str(src_audio_path), "rb") as wf:
+            is_pcm16_48k = wf.getframerate() == OUTPUT_SAMPLE_RATE and wf.getsampwidth() == 2
+        if is_pcm16_48k:
+            source_for_analysis = src_audio_path
+        else:
+            cmd = [
+                _require_ffmpeg(), "-y", "-i", str(src_audio_path),
+                "-vn", "-acodec", "pcm_s16le", "-ar", str(OUTPUT_SAMPLE_RATE), "-ac", "1",
+                str(pcm_probe_wav),
+            ]
+            code, _, err = _run_ffmpeg_cmd(cmd, timeout_sec=120.0)
+            if code != 0 or not is_valid_wav_file(pcm_probe_wav):
+                raise RuntimeError(f"세그먼트 #{segment.segment_id} 오디오 변환 실패: {err[-200:].strip()}")
+            source_for_analysis = pcm_probe_wav
+    else:
+        cmd = [
+            _require_ffmpeg(), "-y", "-i", str(src_audio_path),
+            "-vn", "-acodec", "pcm_s16le", "-ar", str(OUTPUT_SAMPLE_RATE), "-ac", "1",
+            str(pcm_probe_wav),
+        ]
+        code, _, err = _run_ffmpeg_cmd(cmd, timeout_sec=120.0)
+        if code != 0 or not is_valid_wav_file(pcm_probe_wav):
+            raise RuntimeError(f"세그먼트 #{segment.segment_id} 오디오 디코딩 실패: {err[-200:].strip()}")
+        source_for_analysis = pcm_probe_wav
+
+    try:
+        _, _, _, raw_dur = analyze_wav_speech_metrics(source_for_analysis)
+        if raw_dur <= 0.0:
+            raise ValueError(f"세그먼트 #{segment.segment_id} 클립 길이가 0초입니다.")
+        gain_db = (
+            compute_speech_gain_db(source_for_analysis, target_rms_db=options.target_rms_db)
+            if options.normalize_loudness
+            else 0.0
+        )
+        applied_speed, align_dur = compute_segment_alignment_plan(
+            raw_dur,
+            slot_duration_sec=max(0.05, segment.end_sec - segment.start_sec),
+            next_start_sec=next_start_sec,
+            seg_end_sec=segment.end_sec,
+            options=options,
+            align_to_slot=segment.align_to_slot,
+        )
+
+        filters: list[str] = []
+        if abs(applied_speed - 1.0) >= 0.015:
+            filters.append(build_atempo_filter(applied_speed))
+        if abs(gain_db) >= 0.5:
+            filters.append(f"volume={gain_db:.2f}dB")
+            filters.append("alimiter=limit=0.95")
+        if abs(segment.volume - 1.0) >= 0.01:
+            filters.append(f"volume={segment.volume:.3f}")
+        # 클릭 노이즈 방지용 짧은 페이드 인(15ms)
+        fade_in = min(0.015, max(0.003, (raw_dur / max(0.5, applied_speed)) * 0.25))
+        filters.append(f"afade=t=in:st=0:d={fade_in:.4f}")
+        filters.append(f"apad=whole_dur={align_dur:.3f}")
+        filters.append(f"aresample={OUTPUT_SAMPLE_RATE}")
+
+        out_wav.parent.mkdir(parents=True, exist_ok=True)
+        tmp_wav = out_wav.with_name(f".{out_wav.name}.tmp.{uuid.uuid4().hex[:6]}.wav")
+        cmd = [
+            _require_ffmpeg(), "-y", "-i", str(source_for_analysis),
+            "-af", ",".join(filters),
+            "-acodec", "pcm_s16le", "-ar", str(OUTPUT_SAMPLE_RATE), "-ac", "2",
+            str(tmp_wav),
+        ]
+        code, _, err = _run_ffmpeg_cmd(cmd, timeout_sec=120.0)
+        if code != 0 or not is_valid_wav_file(tmp_wav):
+            raise RuntimeError(f"세그먼트 #{segment.segment_id} FFmpeg 정렬 실패: {err[-300:].strip()}")
+        _replace_file(tmp_wav, out_wav)
+        _, _, _, aligned_dur = analyze_wav_speech_metrics(out_wav)
+        return AlignedClip(
+            segment_id=segment.segment_id,
+            start_sec=segment.start_sec,
+            end_sec=segment.end_sec,
+            aligned_wav_path=out_wav,
+            raw_duration_sec=round(raw_dur, 3),
+            aligned_duration_sec=round(aligned_dur, 3),
+            applied_speed=round(applied_speed if abs(applied_speed - 1.0) >= 0.015 else 1.0, 3),
+            applied_gain_db=round(gain_db if abs(gain_db) >= 0.5 else 0.0, 2),
+            volume=segment.volume,
+        )
+    finally:
+        pcm_probe_wav.unlink(missing_ok=True)
+
+
+def prepare_bgm_bed(
+    work_dir: Path,
+    *,
+    max_eff_end_sec: float,
+    options: RemixOptions,
+    video_info: dict[str, Any] | None = None,
+    bgm_path: Path | None = None,
+) -> tuple[Path, float, str]:
+    """배경음 트랙을 목표 타임라인 길이의 48kHz 스테레오 PCM16 WAV 로 준비한다."""
+    bgm_info = probe_media_info(bgm_path) if bgm_path is not None and bgm_path.is_file() else None
+    if bgm_info is not None and not bgm_info["has_audio"]:
+        bgm_info = None
+
+    if options.total_duration_sec is not None:
+        bed_duration_sec = float(options.total_duration_sec)
+    elif video_info is not None and video_info["duration_sec"] > 0.0:
+        bed_duration_sec = float(video_info["duration_sec"])
+    elif bgm_info is not None and bgm_info["duration_sec"] > 0.0:
+        bed_duration_sec = max(float(bgm_info["duration_sec"]), max_eff_end_sec)
+    else:
+        bed_duration_sec = max(0.2, max_eff_end_sec)
+    bed_duration_sec = max(0.2, bed_duration_sec)
+
+    work_dir.mkdir(parents=True, exist_ok=True)
+    bed_wav = work_dir / "bgm_bed.wav"
+    tmp_bed = work_dir / f".bgm_bed.{os.getpid()}.tmp.wav"
+    if bgm_info is not None and bgm_path is not None:
+        bgm_source = "separated"
+        cmd = [
+            _require_ffmpeg(), "-y", "-i", str(bgm_path),
+            "-vn",
+            "-af", f"aresample={OUTPUT_SAMPLE_RATE},apad=whole_dur={bed_duration_sec:.3f},atrim=0:{bed_duration_sec:.3f}",
+            "-acodec", "pcm_s16le", "-ar", str(OUTPUT_SAMPLE_RATE), "-ac", "2",
+            str(tmp_bed),
+        ]
+    else:
+        bgm_source = "silence"
+        cmd = [
+            _require_ffmpeg(), "-y",
+            "-f", "lavfi", "-t", f"{bed_duration_sec:.3f}",
+            "-i", f"anullsrc=r={OUTPUT_SAMPLE_RATE}:cl=stereo",
+            "-acodec", "pcm_s16le", "-ar", str(OUTPUT_SAMPLE_RATE), "-ac", "2",
+            str(tmp_bed),
+        ]
+
+    code, _, err = _run_ffmpeg_cmd(cmd, timeout_sec=180.0)
+    if code != 0 or not is_valid_wav_file(tmp_bed):
+        tmp_bed.unlink(missing_ok=True)
+        raise RuntimeError(f"배경음 베드 생성 실패: {err[-300:].strip()}")
+    _replace_file(tmp_bed, bed_wav)
+    return bed_wav, round(bed_duration_sec, 3), bgm_source
+
+
+def mix_timeline_audio(
+    work_dir: Path,
+    *,
+    ordered_segments: list[TimelineSegment],
+    aligned_clips: dict[int, AlignedClip],
+    timeline: dict[int, tuple[int, int, int]],
+    bed_wav: Path,
+    bed_duration_sec: float,
+    bgm_source: str,
+    options: RemixOptions,
+    final_mix_wav: Path,
+    dub_vocals_wav: Path,
+) -> tuple[Path, Path]:
+    """정렬된 세그먼트들을 40개 배치로 타임라인에 배치하고 BGM(+ 사이드체인 더킹)과 믹싱한다.
+
+    반환: (final_mix_wav, dub_vocals_wav). dub_vocals_wav 는 립싱크용 순수 더빙 보컬 스템이다.
+    """
+    valid_segs = [s for s in ordered_segments if s.segment_id in aligned_clips]
+    if not valid_segs:
+        raise ValueError("믹싱할 유효한 정렬 클립이 없습니다.")
+    work_dir.mkdir(parents=True, exist_ok=True)
+
+    next_eff_start_by_id: dict[int, float | None] = {}
+    for idx, seg in enumerate(ordered_segments):
+        if idx + 1 < len(ordered_segments):
+            next_ms, _, _ = timeline[ordered_segments[idx + 1].segment_id]
+            next_eff_start_by_id[seg.segment_id] = next_ms / 1000.0
+        else:
+            next_eff_start_by_id[seg.segment_id] = None
+
+    speech_bed = work_dir / f".speech_silence_bed.{os.getpid()}.wav"
+    code, _, err = _run_ffmpeg_cmd(
+        [
+            _require_ffmpeg(), "-y",
+            "-f", "lavfi", "-t", f"{bed_duration_sec:.3f}",
+            "-i", f"anullsrc=r={OUTPUT_SAMPLE_RATE}:cl=stereo",
+            "-acodec", "pcm_f32le", "-ar", str(OUTPUT_SAMPLE_RATE), "-ac", "2",
+            str(speech_bed),
+        ],
+        timeout_sec=120.0,
     )
-    if has_pyrb and has_rb_cli:
-        return "pyrubberband"
+    if code != 0 or not speech_bed.is_file():
+        raise RuntimeError(f"보컬 타임라인 베드 생성 실패: {err[-300:].strip()}")
 
-    if _ffmpeg_supports_filter("rubberband"):
-        print(
-            "[Stage 5] standalone rubberband CLI가 없어 FFmpeg 내장 'rubberband' 필터를 사용합니다."
-        )
-        return "ffmpeg_rubberband"
+    current_stem = speech_bed
+    batch_size = 40
+    temp_files: list[Path] = [speech_bed]
+    speech_stem_final = work_dir / f".speech_stem.{os.getpid()}.wav"
+    temp_files.append(speech_stem_final)
 
-    if _ffmpeg_supports_filter("atempo"):
-        print(
-            "[Stage 5] rubberband를 찾을 수 없어 FFmpeg 'atempo' 피치 유지 필터로 폴백합니다."
-        )
-        return "ffmpeg_atempo"
+    try:
+        for b_idx in range(0, len(valid_segs), batch_size):
+            batch = valid_segs[b_idx : b_idx + batch_size]
+            is_last = b_idx + batch_size >= len(valid_segs)
+            out_stem = speech_stem_final if is_last else work_dir / f".speech_batch_{b_idx}.{os.getpid()}.wav"
+            if not is_last:
+                temp_files.append(out_stem)
 
-    print("[Stage 5] FFmpeg 필터를 사용할 수 없어 librosa.effects.time_stretch로 폴백합니다.")
-    return "librosa"
+            cmd = [_require_ffmpeg(), "-y", "-i", str(current_stem)]
+            filter_parts = ["[0:a]anull[stem]"]
+            mix_inputs = ["[stem]"]
+            input_idx = 0
 
+            for seg in batch:
+                clip = aligned_clips[seg.segment_id]
+                delay_ms, _, _ = timeline[seg.segment_id]
+                eff_start_sec = delay_ms / 1000.0
+                next_start = next_eff_start_by_id.get(seg.segment_id)
 
-def _time_stretch_with_ffmpeg(y: np.ndarray, sr: int, rate: float, filter_expr: str) -> np.ndarray:
-    import numpy as np
-    import soundfile as sf
+                seg_filters: list[str] = []
+                if next_start is not None:
+                    max_slot = next_start - eff_start_sec
+                    if max_slot <= 0.02:
+                        continue
+                    fade_d = min(0.03, max_slot / 2.0)
+                    fade_start = max(0.0, max_slot - fade_d)
+                    seg_filters.append(f"atrim=0:{max_slot:.3f}")
+                    seg_filters.append(f"afade=t=out:st={fade_start:.3f}:d={fade_d:.3f}")
+                if delay_ms > 0:
+                    seg_filters.append(f"adelay={delay_ms}:all=1")
+                if not seg_filters:
+                    seg_filters.append("anull")
 
-    # Windows 파일 잠금 방지를 위해 TemporaryDirectory 내부 파일 경로 사용
-    with tempfile.TemporaryDirectory() as tmpdir:
-        in_wav = os.path.join(tmpdir, "in.wav")
-        out_wav = os.path.join(tmpdir, "out.wav")
-        sf.write(in_wav, y.astype(np.float32), sr, subtype="FLOAT")
-        run_ffmpeg(
+                input_idx += 1
+                cmd.extend(["-i", str(clip.aligned_wav_path)])
+                filter_parts.append(f"[{input_idx}:a]{','.join(seg_filters)}[seg{input_idx}]")
+                mix_inputs.append(f"[seg{input_idx}]")
+
+            if len(mix_inputs) == 1:
+                filter_parts.append("[stem]anull[aout]")
+            else:
+                filter_parts.append(
+                    f"{''.join(mix_inputs)}amix=inputs={len(mix_inputs)}:duration=first:dropout_transition=0:normalize=0[aout]"
+                )
+
+            script_path = work_dir / f".speech_mix_{b_idx}.{os.getpid()}.filter"
+            temp_files.append(script_path)
+            code, _, err = _run_ffmpeg_filter_complex(
+                cmd,
+                ";\n".join(filter_parts),
+                script_path,
+                [
+                    "-map", "[aout]",
+                    "-acodec", "pcm_f32le", "-ar", str(OUTPUT_SAMPLE_RATE), "-ac", "2",
+                    str(out_stem),
+                ],
+                timeout_sec=300.0,
+            )
+            if code != 0 or not out_stem.is_file():
+                raise RuntimeError(f"FFmpeg 보컬 타임라인 배치 믹싱 실패: {err[-300:].strip()}")
+            current_stem = out_stem
+
+        # 립싱크용 순수 더빙 보컬 스템 저장(48kHz 스테레오 PCM16, 타임라인 100% 일치)
+        tmp_vocals = dub_vocals_wav.with_name(f".{dub_vocals_wav.name}.{os.getpid()}.tmp.wav")
+        code, _, err = _run_ffmpeg_cmd(
             [
-                "-i", in_wav,
-                "-filter:a", filter_expr,
-                "-acodec", "pcm_f32le",
-                "-ar", str(sr),
-                "-ac", "1",
-                out_wav,
+                _require_ffmpeg(), "-y", "-i", str(current_stem),
+                "-af", f"volume={options.vocal_volume:.3f},alimiter=limit=0.95",
+                "-acodec", "pcm_s16le", "-ar", str(OUTPUT_SAMPLE_RATE), "-ac", "2",
+                str(tmp_vocals),
             ],
-            error_context=f"Stage 5 타임 스트레칭 ({filter_expr})",
+            timeout_sec=180.0,
         )
-        y_out, _ = sf.read(out_wav, dtype="float32")
-    if y_out.ndim > 1:
-        y_out = np.mean(y_out, axis=1)
-    return y_out.astype(np.float32)
+        if code != 0 or not is_valid_wav_file(tmp_vocals):
+            tmp_vocals.unlink(missing_ok=True)
+            raise RuntimeError(f"더빙 보컬 스템 저장 실패: {err[-300:].strip()}")
+        _replace_file(tmp_vocals, dub_vocals_wav)
+
+        # 최종 BGM + 더빙 보컬 믹싱 (선택적 사이드체인 컴프레서 더킹 + 리미터)
+        use_ducking = options.duck_bgm and bgm_source != "silence" and options.bgm_volume > 0.0
+        if use_ducking:
+            mix_graph = (
+                f"[0:a]volume={options.bgm_volume:.3f}[bed];"
+                f"[1:a]volume={options.vocal_volume:.3f},asplit=2[vox_mix][vox_sc];"
+                f"[bed][vox_sc]sidechaincompress=threshold=0.02:ratio=4:attack=25:release=250:makeup=1[ducked];"
+                f"[ducked][vox_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                f"alimiter=limit=0.95[aout]"
+            )
+        else:
+            mix_graph = (
+                f"[0:a]volume={options.bgm_volume:.3f}[bed];"
+                f"[1:a]volume={options.vocal_volume:.3f}[vox];"
+                f"[bed][vox]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                f"alimiter=limit=0.95[aout]"
+            )
+
+        tmp_mix = final_mix_wav.with_name(f".{final_mix_wav.name}.{os.getpid()}.tmp.wav")
+        final_script = work_dir / f".final_bgm_mix.{os.getpid()}.filter"
+        temp_files.append(final_script)
+        code, _, err = _run_ffmpeg_filter_complex(
+            [_require_ffmpeg(), "-y", "-i", str(bed_wav), "-i", str(current_stem)],
+            mix_graph,
+            final_script,
+            [
+                "-map", "[aout]",
+                "-acodec", "pcm_s16le", "-ar", str(OUTPUT_SAMPLE_RATE), "-ac", "2",
+                str(tmp_mix),
+            ],
+            timeout_sec=300.0,
+        )
+        if code != 0 or not is_valid_wav_file(tmp_mix):
+            tmp_mix.unlink(missing_ok=True)
+            raise RuntimeError(f"FFmpeg 최종 BGM 믹싱 실패: {err[-300:].strip()}")
+        _replace_file(tmp_mix, final_mix_wav)
+        return final_mix_wav, dub_vocals_wav
+    finally:
+        for tmp in temp_files:
+            tmp.unlink(missing_ok=True)
 
 
-def time_stretch_audio(y: np.ndarray, sr: int, rate: float, backend: str) -> np.ndarray:
-    """피치 유지 타임 스트레칭 (rate > 1.0 이면 빠르게/짧게)"""
-    import librosa
-    import numpy as np
+def mux_video_with_audio(
+    *,
+    video_path: Path,
+    audio_wav: Path,
+    out_mp4: Path,
+    options: RemixOptions,
+    video_info: dict[str, Any] | None = None,
+) -> tuple[Path, bool]:
+    """더빙 마스터 오디오와 무음 영상을 리먹싱한다(H.264 yuv420p 는 무손실 copy 우선, 실패 시 libx264 자동 폴백)."""
+    info = video_info or probe_media_info(video_path)
+    if not info["has_video"]:
+        raise ValueError(f"비디오 스트림이 없는 파일입니다: {video_path}")
 
-    if backend == "pyrubberband":
-        try:
-            import pyrubberband as pyrb
+    pref = (options.video_codec or "auto").strip().lower()
+    if pref == "copy":
+        can_copy = True
+    elif pref == "h264":
+        can_copy = False
+    else:
+        can_copy = (
+            video_path.suffix.lower() == ".mp4"
+            and info["video_codec"] == "h264"
+            and info["pix_fmt"] == "yuv420p"
+        )
 
-            return pyrb.time_stretch(y, sr, rate=rate).astype(np.float32)
-        except Exception as exc:
-            print(f"  [경고] pyrubberband 실행 실패({exc}) -> FFmpeg 폴백 시도")
-            backend = "ffmpeg_rubberband" if _ffmpeg_supports_filter("rubberband") else "ffmpeg_atempo"
+    out_mp4.parent.mkdir(parents=True, exist_ok=True)
+    tmp_mp4 = out_mp4.with_name(f".{out_mp4.name}.tmp.{uuid.uuid4().hex[:6]}.mp4")
+    h264_args = ["-c:v", "libx264", "-preset", "veryfast", "-crf", "20", "-pix_fmt", "yuv420p"]
+    copy_args = ["-c:v", "copy"]
 
-    if backend == "ffmpeg_rubberband":
-        try:
-            return _time_stretch_with_ffmpeg(y, sr, rate, f"rubberband=tempo={rate:.6f}")
-        except Exception as exc:
-            print(f"  [경고] FFmpeg rubberband 실패({exc}) -> atempo 폴백 시도")
-            backend = "ffmpeg_atempo"
+    def _build_cmd(v_args: list[str]) -> list[str]:
+        return [
+            _require_ffmpeg(), "-y",
+            "-i", str(video_path),
+            "-i", str(audio_wav),
+            "-map", "0:v:0",
+            "-map", "1:a:0",
+            *v_args,
+            "-c:a", "aac", "-b:a", "192k", "-ar", str(OUTPUT_SAMPLE_RATE), "-ac", "2",
+            "-movflags", "+faststart",
+            "-shortest",
+            str(tmp_mp4),
+        ]
 
-    if backend == "ffmpeg_atempo":
-        try:
-            return _time_stretch_with_ffmpeg(y, sr, rate, f"atempo={rate:.6f}")
-        except Exception as exc:
-            print(f"  [경고] FFmpeg atempo 실패({exc}) -> librosa 폴백 시도")
+    used_copy = can_copy
+    code, _, err = _run_ffmpeg_cmd(_build_cmd(copy_args if can_copy else h264_args), timeout_sec=600.0)
+    if code != 0 and can_copy:
+        used_copy = False
+        code, _, err = _run_ffmpeg_cmd(_build_cmd(h264_args), timeout_sec=600.0)
 
-    return librosa.effects.time_stretch(y.astype(np.float32), rate=rate).astype(np.float32)
+    if code != 0 or not tmp_mp4.is_file() or tmp_mp4.stat().st_size == 0:
+        tmp_mp4.unlink(missing_ok=True)
+        raise RuntimeError(f"FFmpeg 최종 MP4 리먹싱 실패: {err[-300:].strip()}")
+    _replace_file(tmp_mp4, out_mp4)
+    return out_mp4, used_copy
 
 
 def stage5_postprocess_and_mux(
@@ -131,124 +697,152 @@ def stage5_postprocess_and_mux(
     bgm_wav: Path,
     silent_video: Path,
     work_dir: Path,
-    rubberband_path: str | None = None,
+    rubberband_path: str | None = None,  # noqa: ARG001  (하위 호환 인자 유지)
+    options: RemixOptions | None = None,
 ) -> tuple[Path, Path, Path]:
-    import librosa
-    import numpy as np
-    import pyloudnorm as pyln
-    import soundfile as sf
+    """Stage 5 엔트리포인트: 세그먼트 정렬·정규화 → 48kHz 타임라인·BGM 사이드체인 믹싱 → MP4 리먹싱."""
+    if not segments_manifest:
+        raise ValueError("믹싱할 대사 세그먼트가 없습니다.")
 
-    stretch_backend = _resolve_time_stretch_backend(rubberband_path)
-    print(f"[Stage 5] 타임 스트레칭 백엔드: {stretch_backend}")
-
-    bgm_audio, bgm_sr = sf.read(str(bgm_wav), dtype="float32")
-    if bgm_audio.ndim == 1:
-        bgm_audio = np.column_stack([bgm_audio, bgm_audio])
-    total_samples = len(bgm_audio)
-
-    dub_vocal_canvas = np.zeros((total_samples, 2), dtype=np.float32)
-    ducking_envelope = np.ones(total_samples, dtype=np.float32)
-    duck_gain = 10.0 ** (-6.0 / 20.0)  # 대사 구간 BGM -6dB 감쇄
-
+    opts = options or RemixOptions.from_env()
     s5_dir = work_dir / "s5_post_mix"
     out_dir = work_dir / "output"
     s5_dir.mkdir(parents=True, exist_ok=True)
     out_dir.mkdir(parents=True, exist_ok=True)
 
+    specs: list[TimelineSegment] = []
+    by_id: dict[int, dict[str, Any]] = {}
     for seg in segments_manifest:
-        y, sr = sf.read(seg["raw_tts_path"], dtype="float32")
-        if y.ndim > 1:
-            y = np.mean(y, axis=1)
+        sid = int(seg["segment_id"])
+        start_sec = max(0.0, float(seg["start_sec"]))
+        end_sec = float(seg.get("end_sec") or (start_sec + float(seg.get("orig_duration_sec") or 0.2)))
+        if end_sec <= start_sec:
+            end_sec = start_sec + 0.2
+        raw_path = Path(seg["raw_tts_path"])
+        if not raw_path.is_file():
+            raise FileNotFoundError(f"세그먼트 #{sid} TTS 파일이 없습니다: {raw_path}")
+        specs.append(
+            TimelineSegment(
+                segment_id=sid,
+                start_sec=start_sec,
+                end_sec=end_sec,
+                raw_tts_path=raw_path,
+                volume=float(seg.get("volume", 1.0)),
+                align_to_slot=bool(seg.get("align_to_slot", True)),
+            )
+        )
+        by_id[sid] = seg
 
-        # 원본 발화 길이에 맞도록 배속 비율 결정 (0.88x ~ 1.0x). 1.0 을 넘는 빠르게 하기는 하지 않는다:
-        # 말이 빨라지면 립싱크가 깨지므로, 칸보다 길면 그대로 두고 칸을 살짝 넘긴다.
-        target_dur = seg["orig_duration_sec"]
-        raw_dur = seg["raw_tts_duration_sec"]
-        stretch_rate = max(0.88, min(1.0, raw_dur / max(0.2, target_dur)))
+    ordered = [seg for _, seg in sorted(enumerate(specs), key=lambda pair: (pair[1].start_sec, pair[0]))]
+    timeline = compute_effective_timeline(ordered)
 
-        if abs(stretch_rate - 1.0) > 0.03:
-            y_stretched = time_stretch_audio(y, sr, stretch_rate, stretch_backend)
-        else:
-            y_stretched = y
+    print(
+        f"[Stage 5] 48kHz 리믹싱 시작 | 문장 {len(ordered)}개 | "
+        f"BGM={opts.bgm_volume}x(더킹={'켬' if opts.duck_bgm else '끔'}), "
+        f"보컬={opts.vocal_volume}x, 최대배속={opts.max_speed_clamp}x",
+        flush=True,
+    )
 
-        if sr != bgm_sr:
-            y_stretched = librosa.resample(y_stretched, orig_sr=sr, target_sr=bgm_sr)
+    aligned_clips: dict[int, AlignedClip] = {}
+    for idx, seg in enumerate(ordered):
+        next_start = ordered[idx + 1].start_sec if idx + 1 < len(ordered) else None
+        synced_wav = s5_dir / f"seg_{seg.segment_id:04d}_synced.wav"
+        clip = align_segment_audio_file(
+            seg.raw_tts_path,
+            out_wav=synced_wav,
+            segment=seg,
+            next_start_sec=next_start,
+            options=opts,
+        )
+        aligned_clips[seg.segment_id] = clip
+        delay_ms, _, clamped_ms = timeline[seg.segment_id]
+        row = by_id[seg.segment_id]
+        row["effective_start_sec"] = round(delay_ms / 1000.0, 3)
+        row["clamped_ms"] = clamped_ms
+        row["time_stretch_rate"] = clip.applied_speed
+        row["applied_speed"] = clip.applied_speed
+        row["applied_gain_db"] = clip.applied_gain_db
+        row["synced_tts_duration_sec"] = clip.aligned_duration_sec
 
-        # 양 끝 15ms 페이드 인/아웃 (클릭 노이즈 방지)
-        fade_len = min(int(0.015 * bgm_sr), len(y_stretched) // 4)
-        if fade_len > 0:
-            y_stretched[:fade_len] *= np.linspace(0.0, 1.0, fade_len, dtype=np.float32)
-            y_stretched[-fade_len:] *= np.linspace(1.0, 0.0, fade_len, dtype=np.float32)
+    video_info = probe_media_info(silent_video)
+    max_eff_end_sec = 0.0
+    for seg in ordered:
+        delay_ms, _, _ = timeline[seg.segment_id]
+        clip = aligned_clips[seg.segment_id]
+        end_pos = (delay_ms / 1000.0) + clip.aligned_duration_sec
+        slot_end = (delay_ms / 1000.0) + (seg.end_sec - seg.start_sec)
+        max_eff_end_sec = max(max_eff_end_sec, end_pos, slot_end)
 
-        synced_wav = s5_dir / f"seg_{seg['segment_id']:04d}_synced.wav"
-        sf.write(str(synced_wav), y_stretched, bgm_sr)
-        seg["time_stretch_rate"] = round(float(stretch_rate), 3)
-        seg["synced_tts_duration_sec"] = round(len(y_stretched) / float(bgm_sr), 2)
-
-        s_idx = max(0, int(seg["start_sec"] * bgm_sr))
-        e_idx = min(total_samples, s_idx + len(y_stretched))
-        act_len = e_idx - s_idx
-        if act_len > 0:
-            dub_vocal_canvas[s_idx:e_idx, 0] += y_stretched[:act_len]
-            dub_vocal_canvas[s_idx:e_idx, 1] += y_stretched[:act_len]
-            ducking_envelope[s_idx:e_idx] = duck_gain
-
-    # 1) 더빙 보컬 -16.0 LUFS 정규화
-    if total_samples > int(0.4 * bgm_sr):
-        meter = pyln.Meter(bgm_sr)
-        curr_lufs = meter.integrated_loudness(dub_vocal_canvas)
-        if not np.isinf(curr_lufs) and not np.isnan(curr_lufs):
-            dub_vocal_canvas = pyln.normalize.loudness(dub_vocal_canvas, curr_lufs, -16.0)
-
-    # 2) Sidechain Ducking 엔벨로프 스무딩(200ms) 및 원본 BGM과 합성
-    kernel_len = max(1, int(0.20 * bgm_sr))
-    kernel = np.ones(kernel_len, dtype=np.float32) / float(kernel_len)
-    ducking_envelope = np.convolve(ducking_envelope, kernel, mode="same")
-    final_mixed_audio = np.clip(
-        dub_vocal_canvas + (bgm_audio * ducking_envelope[:, np.newaxis]),
-        -0.98,
-        0.98,
+    bed_wav, bed_duration_sec, bgm_source = prepare_bgm_bed(
+        s5_dir,
+        max_eff_end_sec=max_eff_end_sec,
+        options=opts,
+        video_info=video_info,
+        bgm_path=bgm_wav,
     )
 
     final_mix_wav = s5_dir / "final_mixed_master.wav"
-    final_dubbed_mp4 = out_dir / "output_dubbed_ko.mp4"
-    manifest_json = work_dir / "dubbing_manifest.json"
-
-    sf.write(str(final_mix_wav), final_mixed_audio, bgm_sr)
-
-    # 3) FFmpeg 무손실 비디오 + 최종 마스터 오디오 Muxing
-    run_ffmpeg(
-        [
-            "-i", str(silent_video),
-            "-i", str(final_mix_wav),
-            "-c:v", "copy", "-c:a", "aac", "-b:a", "256k",
-            "-map", "0:v:0", "-map", "1:a:0", "-shortest",
-            str(final_dubbed_mp4),
-        ],
-        error_context="Stage 5 최종 MP4 Muxing",
+    dub_vocals_wav = s5_dir / "dub_vocals.wav"
+    mix_timeline_audio(
+        s5_dir,
+        ordered_segments=ordered,
+        aligned_clips=aligned_clips,
+        timeline=timeline,
+        bed_wav=bed_wav,
+        bed_duration_sec=bed_duration_sec,
+        bgm_source=bgm_source,
+        options=opts,
+        final_mix_wav=final_mix_wav,
+        dub_vocals_wav=dub_vocals_wav,
     )
 
-    manifest_json.write_text(
+    final_dubbed_mp4 = out_dir / "output_dubbed_ko.mp4"
+    _, stream_copied = mux_video_with_audio(
+        video_path=silent_video,
+        audio_wav=final_mix_wav,
+        out_mp4=final_dubbed_mp4,
+        options=opts,
+        video_info=video_info,
+    )
+
+    clamped_count = sum(1 for _, (_, _, clamped) in timeline.items() if clamped > 0)
+    manifest_json = work_dir / "dubbing_manifest.json"
+    tmp_manifest = manifest_json.with_name(f".{manifest_json.name}.{os.getpid()}.tmp")
+    tmp_manifest.write_text(
         json.dumps(
-            {"job_id": "windows_e2e_pipeline", "segments": segments_manifest},
+            {
+                "job_id": work_dir.parent.name,
+                "sample_rate": OUTPUT_SAMPLE_RATE,
+                "bgm_source": bgm_source,
+                "duck_bgm": opts.duck_bgm,
+                "clamped_segments": clamped_count,
+                "video_stream_copied": stream_copied,
+                "segments": segments_manifest,
+            },
             ensure_ascii=False,
             indent=2,
         ),
         encoding="utf-8",
     )
+    _replace_file(tmp_manifest, manifest_json)
 
     print("=" * 95)
-    print("🎉 [Stage 5 & 최종 완료] 한국어 더빙 마스터 오디오 및 최종 MP4 영상 패키징 성공!")
+    print(
+        f"[Stage 5 완료] 48kHz 마스터 오디오({bed_duration_sec:.2f}s) & MP4 리먹싱 성공 "
+        f"(stream_copy={'O' if stream_copied else 'X'}, 겹침 보정 {clamped_count}건)"
+    )
     print("-" * 95)
     for seg in segments_manifest:
         print(
-            f"  Seg #{seg['segment_id']} | 원본 영어 구간: {seg['orig_duration_sec']:.2f}s "
-            f"-> 최종 동기화된 한국어 길이: {seg['synced_tts_duration_sec']:.2f}s "
-            f"(배속: {seg['time_stretch_rate']}x)"
+            f"  Seg #{seg['segment_id']} | 원구간 {seg.get('orig_duration_sec', 0):.2f}s "
+            f"-> 정렬 {seg['synced_tts_duration_sec']:.2f}s "
+            f"(배속 {seg['applied_speed']}x, 게인 {seg['applied_gain_db']:+.1f}dB, "
+            f"배치 {seg['effective_start_sec']:.2f}s)"
         )
     print("-" * 95)
-    print(f"📋 중앙 매니페스트 JSON 저장 위치 : {manifest_json}")
-    print(f"🎧 최종 마스터 오디오 저장 위치   : {final_mix_wav}")
-    print(f"🎬 최종 한국어 더빙 영상 저장 위치: {final_dubbed_mp4}")
+    print(f"  매니페스트 : {manifest_json}")
+    print(f"  마스터 오디오: {final_mix_wav}")
+    print(f"  더빙 보컬 스템: {dub_vocals_wav}")
+    print(f"  최종 더빙 영상: {final_dubbed_mp4}")
     print("=" * 95)
     return final_mix_wav, final_dubbed_mp4, manifest_json

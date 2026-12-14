@@ -18,25 +18,28 @@
 
 .ksd-root button { font-family: inherit; }
 
+/* 글자 없는 둥근 마이크 버튼 */
 .ksd-btn {
   flex: none;
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  height: 34px;
-  padding: 0 14px 0 11px;
+  display: grid;
+  place-items: center;
+  width: 38px;
+  height: 38px;
+  padding: 0;
   border: 0;
-  border-radius: 17px;
+  border-radius: 50%;
   background: rgba(15, 15, 15, 0.82);
   color: #fff;
-  font-size: 13px;
-  font-weight: 500;
   cursor: pointer;
   box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4);
   transition: opacity 0.25s, background 0.15s;
 }
 .ksd-btn:hover { background: rgba(48, 48, 48, 0.95); }
-.ksd-btn.is-busy { background: rgba(6, 95, 212, 0.92); }
+.ksd-btn.is-busy { background: rgba(6, 95, 212, 0.92); animation: ksd-pulse 1.6s ease-out infinite; }
+@keyframes ksd-pulse {
+  0% { box-shadow: 0 0 0 0 rgba(62, 166, 255, 0.6), 0 2px 8px rgba(0, 0, 0, 0.4); }
+  100% { box-shadow: 0 0 0 12px rgba(62, 166, 255, 0), 0 2px 8px rgba(0, 0, 0, 0.4); }
+}
 .ksd-btn.is-script { background: rgba(0, 121, 107, 0.92); }
 .ksd-btn.is-done { background: rgba(204, 0, 0, 0.92); }
 .ksd-btn.is-error { background: rgba(110, 40, 40, 0.95); }

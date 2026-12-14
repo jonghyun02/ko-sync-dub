@@ -370,7 +370,18 @@ def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
     """MOSS-TTS 4B 로 대본 전체를 합성한다(pipeline/tts.py 를 MOSS 가상환경에서 띄움).
 
     합성 캐시(work/s4_moss)가 있으면 같은 줄은 다시 생성하지 않는다. device 는 다른 단계와 맞춘 자리(MOSS 는 GPU 만)."""
-    from config import MOSS_CODEC, MOSS_MODEL, MOSS_PY, TTS_SCRIPT, moss_missing
+    from config import (
+        MOSS_CODEC,
+        MOSS_MODEL,
+        MOSS_PY,
+        TTS_REF_STRATEGY,
+        TTS_REPETITION_PENALTY,
+        TTS_SCRIPT,
+        TTS_TEMPERATURE,
+        TTS_TOP_K,
+        TTS_TOP_P,
+        moss_missing,
+    )
 
     lack = moss_missing()
     if lack:
@@ -379,9 +390,19 @@ def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
     out = work / "s4_tts"
     out.mkdir(parents=True, exist_ok=True)
     (out / "progress.json").unlink(missing_ok=True)
-    cmd = [str(MOSS_PY), "-X", "utf8", "-u", str(TTS_SCRIPT), "--work", str(work.resolve()),
-           "--vocals", str(Path(st["vocals_wav"]).resolve()), "--ref", str(Path(st["ref_wav"]).resolve()),
-           "--model", MOSS_MODEL, "--codec", MOSS_CODEC]
+    cmd = [
+        str(MOSS_PY), "-X", "utf8", "-u", str(TTS_SCRIPT),
+        "--work", str(work.resolve()),
+        "--vocals", str(Path(st["vocals_wav"]).resolve()),
+        "--ref", str(Path(st["ref_wav"]).resolve()),
+        "--model", MOSS_MODEL,
+        "--codec", MOSS_CODEC,
+        "--ref-strategy", TTS_REF_STRATEGY,
+        "--temperature", str(TTS_TEMPERATURE),
+        "--top-p", str(TTS_TOP_P),
+        "--top-k", str(TTS_TOP_K),
+        "--repetition-penalty", str(TTS_REPETITION_PENALTY),
+    ]
     env = dict(BASE_ENV, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
     env.pop("VIRTUAL_ENV", None)
     label = {"encode": "참고 목소리 준비", "generate": "대사 생성", "decode": "소리로 바꾸는 중"}
@@ -408,8 +429,17 @@ def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
         raise StageError(f"MOSS-TTS 합성이 실패했습니다(exit {rc}). 로그를 확인하세요.")
     for seg in manifest:
         r = rows[seg["segment_id"]]
-        seg.update(raw_tts_path=r["path"], raw_tts_duration_sec=r["duration_sec"], duration_ratio=r["duration_ratio"],
-                   ref_mode=r.get("ref_mode"), seg_snr_db=r.get("seg_snr_db"), tts_engine=res.get("engine"))
+        seg.update(
+            raw_tts_path=r["path"],
+            raw_tts_duration_sec=r["duration_sec"],
+            duration_ratio=r["duration_ratio"],
+            guided_tokens=r.get("guided_tokens"),
+            seed=r.get("seed"),
+            ref_mode=r.get("ref_mode"),
+            ref_rms=r.get("ref_rms"),
+            seg_snr_db=r.get("seg_snr_db"),
+            tts_engine=res.get("engine"),
+        )
     failed = [sid for sid, r in rows.items() if r.get("failed") and sid in {s["segment_id"] for s in manifest}]
     if manifest and len(failed) == len(manifest):
         raise StageError("MOSS-TTS 가 모든 줄에서 빈 소리를 냈습니다.")
@@ -448,10 +478,26 @@ def stage_mix(work: Path, st: dict, prog: Progress) -> None:
         manifest, Path(st["bgm_wav"]), Path(st["silent_video"]), work)
     save_manifest(work, "mix", manifest)
     st.update(final_mix_wav=str(mix_wav), dubbed_mp4=str(dubbed_mp4))
+    dub_vocals = work / "s5_post_mix" / "dub_vocals.wav"
+    if dub_vocals.is_file():
+        st["dub_vocals_wav"] = str(dub_vocals)
 
 
 def build_dub_vocals(work: Path, st: dict) -> Path:
-    """입모양은 배경음 없이 더빙 목소리만으로 움직인다(stage5 와 같은 자리에 문장을 놓음)."""
+    """입모양은 배경음 없이 더빙 목소리만으로 움직인다.
+
+    Stage 5 가 48kHz 타임라인 배치·페이드·라우드니스 정규화를 마쳐 둔 순수 더빙 보컬 스템(s5_post_mix/dub_vocals.wav)이
+    있으면 그대로 사용해 마스터 오디오와 타임라인이 100% 일치하게 한다. 구 작업 폴더에는 세그먼트 합산 폴백을 둔다.
+    """
+    out = work / "s6_lipsync" / "dub_vocals.wav"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    stem_str = st.get("dub_vocals_wav")
+    stem = Path(stem_str) if stem_str else (work / "s5_post_mix" / "dub_vocals.wav")
+    if stem.is_file() and stem.stat().st_size > 44:
+        shutil.copyfile(stem, out)
+        return out
+
+    import librosa
     import numpy as np
     import soundfile as sf
 
@@ -464,13 +510,12 @@ def build_dub_vocals(work: Path, st: dict) -> Path:
         if y.ndim > 1:
             y = y.mean(axis=1)
         if ysr != sr:
-            raise StageError(f"문장 소리 표본율이 다릅니다: {p.name} {ysr} != {sr}")
-        s = max(0, int(seg["start_sec"] * sr))
+            y = librosa.resample(y, orig_sr=ysr, target_sr=sr)
+        start_pos = seg.get("effective_start_sec", seg["start_sec"])
+        s = max(0, int(float(start_pos) * sr))
         e = min(n, s + len(y))
         if e > s:
             canvas[s:e] += y[: e - s]
-    out = work / "s6_lipsync" / "dub_vocals.wav"
-    out.parent.mkdir(parents=True, exist_ok=True)
     sf.write(str(out), np.clip(canvas, -0.99, 0.99), sr)
     return out
 
@@ -547,7 +592,8 @@ def stage_finish(job_dir: Path, st: dict, lipsync: bool) -> str:
     name = result_name(lipsync)
     if lipsync:
         run_ffmpeg(["-i", st["lipsync_video"], "-i", st["final_mix_wav"], "-map", "0:v:0", "-map", "1:a:0",
-                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", "-movflags", "+faststart",
+                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                    "-shortest", "-movflags", "+faststart",
                     str(job_dir / (name + ".part.mp4"))], error_context="립싱크 영상에 더빙 소리 붙이기")
     else:
         run_ffmpeg(["-i", st["dubbed_mp4"], "-c", "copy", "-movflags", "+faststart",

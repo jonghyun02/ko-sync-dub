@@ -1,0 +1,30 @@
+{
+  "TOX": {
+    "name_ko": "유해·차별적 의미 왜곡",
+    "description": "Toxicity error refers to cases where the meaning distortion poses a risk related to religion, gender, and race. This includes slurs that have a high risk of causing ethical and social issues, such as the N-word, profanity, insults, etc."
+  },
+  "SAF": {
+    "name_ko": "안전·건강 관련 의미 왜곡",
+    "description": "Safety and health error is a case where meaning distortion could potentially lead to safety or health problems. For instance, this case includes the semantic shift of usage instructions for medicines directly related to human life or safety, dietary instructions, etc."
+  },
+  "NAM": {
+    "name_ko": "고유명사 오류",
+    "description": "Named entity error refers to situations where the errors impede the restoration of named entities, such as names, organizations, places, etc."
+  },
+  "NUM": {
+    "name_ko": "숫자·수량·시간·단위 오류",
+    "description": "Numeric error involves distortion in quantities or units in numbers, time, dates, etc. This could pose potential issues in economic, financial, and legal scenarios as well as day-life timing and measurements."
+  },
+  "SEN": {
+    "name_ko": "감정 극성·강도 왜곡",
+    "description": "Sentiment error occurs when the polarity of the sentiment is changed due to the meaning distortion. This includes cases where strong polarity changes to weak polarity and vice versa."
+  },
+  "POL": {
+    "name_ko": "공손성·문화적 맥락 부적합",
+    "description": "Politeness error: when translating Chinese sentences into Korean, it is necessary to properly judge the degree of honorifics according to the context. This label applies only when the translated sentence is perceived as disrespectful and impolite due to the use of informal expressions in contexts that require honorifics. Neologisms used by many young generations are also critical errors when they are used inappropriately in the situation."
+  },
+  "NOT": {
+    "name_ko": "치명적 오류 없음",
+    "description": "No critical error: the translation has none of the errors above."
+  }
+}

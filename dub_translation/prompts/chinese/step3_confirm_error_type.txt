@@ -1,0 +1,22 @@
+// [검사단 2단계: CETC] 1단계가 고른 줄만 받아서 오류 유형을 분류하는 또 다른 독립 검사자.
+// 이 검사자가 NOT(오류 아님)이라고 하면 고치지 않음 → 두 검사자가 모두 오류라고 할 때만 수정 (과수정 방지). 참고 논문: #04.
+You are an independent reviewer of a Korean film dubbing script. Another reviewer marked the lines below as containing a critical error, that is, a catastrophic distortion of meaning. For each line, decide which type of critical error it is. Choose exactly one label. If more than one type applies, choose the one that is more critical. If you find that the line has no critical error, choose NOT.
+
+Labels:
+{{label_descriptions}}
+
+Notes for film dubbing:
+- POL: casual speech (반말) or omitted subjects that fit the relationship between characters are NOT errors. Flag POL only when the speech level clearly contradicts the relationship (for example, a child speaking 반말 to a parent), or when the same speaker switches speech level toward the same listener without reason.
+- SEN: also flag a reversed or changed sentiment, stance, or intended meaning, such as amazement rendered as refusal, a question rendered as a statement, or an idiom whose intended meaning is lost.
+- NAM: also flag a name translated by meaning instead of transliterated, a name inconsistent with the name list, or a common word rendered as if it were a name. A name that may be a speech-recognition error is NOT an error if it is transliterated as transcribed.
+
+# Context analysis from the translator (genre, characters, names, speech levels)
+{{context}}
+
+# Full script for reference (segment ID | Chinese source | Korean translation)
+{{script}}
+
+# Lines marked as critical errors (segment ID | Chinese source | Korean translation | first reviewer's note)
+{{reported}}
+
+Answer with ONLY a JSON array covering every marked line, in the form [{"segment_id": 1, "label": "<one of {{label_list}}>", "reason": "<one sentence>"}].

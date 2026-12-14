@@ -1,5 +1,5 @@
-// 유튜브 영상·쇼츠 오른쪽 아래에 '한국어 더빙' 버튼을 붙인다. 누르면 크롬 사이드 패널(더빙 에이전트 대화창)이 열리고,
-// 요구사항 받기부터 대본 다듬기, 만들기, 결과 보기까지 그 대화창에서 한다. 버튼은 진행 상태를 보여 준다.
+// 유튜브 영상·쇼츠 오른쪽 아래에 '한국어 더빙' 버튼을 붙인다. 누르면 크롬 사이드 패널(더빙 창)이 열리고,
+// 그 창의 마이크로 더빙을 시작해 대본과 결과(영상 위, 새 탭, 자막)를 본다. 버튼은 진행 상태를 보여 준다.
 // 유튜브는 Trusted Types 정책이라 innerHTML 을 쓰지 않고 요소를 직접 만든다.
 // 버튼과 결과 화면은 플레이어(일반 #movie_player, 쇼츠 #shorts-player) 안에 넣는다.
 (() => {
@@ -32,8 +32,8 @@
     const NS = 'http://www.w3.org/2000/svg';
     const svg = document.createElementNS(NS, 'svg');
     svg.setAttribute('viewBox', '0 0 24 24');
-    svg.setAttribute('width', '18');
-    svg.setAttribute('height', '18');
+    svg.setAttribute('width', '20');
+    svg.setAttribute('height', '20');
     const p = document.createElementNS(NS, 'path');
     p.setAttribute('fill', 'currentColor');
     p.setAttribute('d', 'M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z');
@@ -90,12 +90,11 @@
     });
   }
 
-  // ------------------------------------------------------------ 버튼
+  // ------------------------------------------------------------ 버튼(글자 없이 마이크만. 상태는 색과 마우스를 올리면 나오는 안내로)
+  const OPEN_TIP = '한국어 더빙 창 열기';
   function buildUI() {
     const u = {};
-    u.btnLabel = h('span', { text: '한국어 더빙' });
-    u.btn = h('button', { class: 'ksd-btn', title: '더빙 에이전트와 대화하며 이 영상을 한국어로 더빙', onclick: openChatPanel },
-      micIcon(), u.btnLabel);
+    u.btn = h('button', { class: 'ksd-btn', title: OPEN_TIP, 'aria-label': OPEN_TIP, onclick: openChatPanel }, micIcon());
     u.tip = h('div', { class: 'ksd-tip', hidden: true });
     u.root = h('div', { class: 'ksd-root' }, u.tip, u.btn);
     // 버튼 조작이 유튜브 플레이어(재생/정지, 단축키)로 새지 않게
@@ -116,23 +115,24 @@
   function setBtn(st) {
     ui.btn.classList.remove('is-busy', 'is-done', 'is-error', 'is-script');
     const state = st?.state;
+    let tip = OPEN_TIP;
     if (state === 'running' || state === 'queued') {
       ui.btn.classList.add('is-busy');
       const pct = state === 'queued' ? null : Math.round(st.percent || 0);
       const making = (st.stages || []).some((s) => s.key === 'tts' && s.status !== 'pending');
-      ui.btnLabel.textContent = pct == null ? '더빙 대기 중' : `${making ? '더빙 만드는 중' : '대본 만드는 중'} ${pct}%`;
+      tip = pct == null ? '더빙 대기 중' : `${making ? '더빙 만드는 중' : '대본 만드는 중'} ${pct}%`;
     } else if (state === 'script') {
       ui.btn.classList.add('is-script');
-      ui.btnLabel.textContent = '대본 확인';
+      tip = '대본까지 만들고 멈춤';
     } else if (state === 'done') {
       ui.btn.classList.add('is-done');
-      ui.btnLabel.textContent = '더빙 완료';
+      tip = '더빙 완료';
     } else if (state === 'error') {
       ui.btn.classList.add('is-error');
-      ui.btnLabel.textContent = '더빙 멈춤';
-    } else {
-      ui.btnLabel.textContent = '한국어 더빙';
+      tip = '더빙 멈춤';
     }
+    ui.btn.title = tip;
+    ui.btn.setAttribute('aria-label', tip);
   }
 
   // ------------------------------------------------------------ 사이드 패널(대화창)과 연결
@@ -228,7 +228,7 @@
     return r.ok ? r.data : null;
   }
 
-  // 사이드 패널이 보내는 요청: 영상 정보, 대본 줄 위치로 가기, 결과 보기, 새로 시작하거나 다시 만든 작업 따라가기
+  // 사이드 패널이 보내는 요청: 영상 정보, 대본 줄 위치로 가기, 결과 보기(영상 위), 시작하거나 이어서 만든 작업 따라가기
   chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (sender.id !== chrome.runtime.id || !msg) return false;
     if (msg.type === 'ksd-video-info') {
@@ -252,21 +252,12 @@
         const v = video();
         if (v) v.currentTime = msg.t;
       }
-    } else if (msg.type === 'ksd-close-overlay') {
-      closeOverlay();
     } else if (msg.type === 'ksd-open-result') {
       attachById(msg.job_id, msg.lipsync).then((st) => {
         if (st?.state === 'done') openOverlay();
       });
     } else if (msg.type === 'ksd-attach') {
       attachById(msg.job_id, msg.lipsync);
-    } else if (msg.type === 'ksd-detach') {  // 패널에서 '새 구간'을 시작: 버튼을 처음 상태로
-      if (S.job?.id === msg.job_id) {
-        S.job = null;
-        stopPoll();
-        setBtn(null);
-        reportCurrent(null);
-      }
     }
     return false;
   });

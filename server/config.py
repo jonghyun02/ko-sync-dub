@@ -129,6 +129,19 @@ def _model_ref(value: str) -> str:
 MOSS_MODEL = _model_ref(os.environ.get("DUBAPP_MOSS_MODEL", "OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5"))
 MOSS_CODEC = _model_ref(os.environ.get("DUBAPP_MOSS_CODEC", "OpenMOSS-Team/MOSS-Audio-Tokenizer-v2"))
 TTS_SCRIPT = PIPELINE_DIR / "tts.py"
+TTS_REF_STRATEGY = (
+    os.environ.get("DUBAPP_TTS_REF_STRATEGY")
+    or os.environ.get("MOSS_TTS_REF_STRATEGY")
+    or "speaker_first"
+)
+TTS_TEMPERATURE = os.environ.get("DUBAPP_TTS_TEMPERATURE") or os.environ.get("MOSS_TTS_TEMPERATURE") or "1.4"
+TTS_TOP_P = os.environ.get("DUBAPP_TTS_TOP_P") or os.environ.get("MOSS_TTS_TOP_P") or "0.8"
+TTS_TOP_K = os.environ.get("DUBAPP_TTS_TOP_K") or os.environ.get("MOSS_TTS_TOP_K") or "25"
+TTS_REPETITION_PENALTY = (
+    os.environ.get("DUBAPP_TTS_REPETITION_PENALTY")
+    or os.environ.get("MOSS_TTS_REPETITION_PENALTY")
+    or "1.0"
+)
 
 
 def moss_missing() -> list[str]:
