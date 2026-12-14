@@ -346,24 +346,57 @@ def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
     st["segments"] = len(manifest)
 
 
+# 번역 단계 안의 진행 표시: 번역단이 대본 전체를 한 번에 옮기는 데 시간이 가장 오래 걸린다
+TRANSLATE_STEPS = {
+    "translate": (0.05, "대본 전체 번역 중"),
+    "ced": (0.60, "검사: 오류가 있는 줄 찾는 중"),
+    "cetc": (0.75, "검사: 오류 유형 확인 중"),
+    "fix": (0.88, "검사에서 확인된 줄 고치는 중"),
+}
+
+
 def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -> None:
-    """번역. 시작 전 대화에서 받은 번역 요구(style)를 번역 요청에 그대로 넣고 한 번에 번역한다."""
-    import pipeline.translate as s3
-    from claude_translate import make_cli_translator
+    """번역(pipeline/translate): 번역단이 대본 전체를 한 번에 옮기고, 검사단(CED → CETC → 수정)이 치명적 오류만 고친다.
+
+    원문 언어는 앞단(전사)이 쓴 언어(pipeline/config.py 의 ASR_LANGUAGE)를 따른다. 대사는 다음 단계가 읽는 translated_ko 에 넣고, 검사단 기록(cetc·
+    translation_before_revision·asr_suspect)은 그 줄에 같이 남긴다. 모델에 보낸 프롬프트·답 전문과 토큰·비용은
+    work/s3_translate/log.json. 번역은 늘 새로 묻는다(gen 은 쓰지 않음)."""
+    import anthropic
+
+    from llm import KEY_HELP, NO_KEY_HELP
+    from pipeline.config import ASR_LANGUAGE
+    from pipeline.translate.translator import Claude, TranslateError, run
 
     manifest = load_manifest(work, "asr")
+    if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        raise StageError(NO_KEY_HELP)
 
-    def on_progress(done: int, total: int) -> None:
-        prog.update(done / total, f"묶음 {done}/{total}")
+    def say(msg: str) -> None:
+        print(f"[번역] {msg.strip()}", flush=True)
 
-    prog.update(0.02, f"{len(manifest)}문장 번역 중")
-    # pipeline/translate.py 가 부르는 번역 함수를 묶음 번역(claude_translate) 판으로 바꿔 끼우고, 후보 생성·재순위는 그대로
-    s3.translate_all_segments_with_claude = make_cli_translator(
-        title=st.get("title", ""), style=(job.get("style") or "").strip(), log_dir=work / "s3_claude",
-        on_progress=on_progress, model=CLAUDE_MODEL, salt=str(gen))
-    s3.stage3_translate_and_rerank(manifest, anthropic_api_key="", claude_model_id=CLAUDE_MODEL,
-                                   max_concurrency=3, glossary=job.get("glossary") or {}, k_candidates=3)
-    save_manifest(work, "translate", manifest)
+    def on_step(step: str) -> None:
+        frac, text = TRANSLATE_STEPS[step]
+        prog.update(frac, f"{len(manifest)}문장 {text}" if step == "translate" else text)
+
+    try:
+        llm = Claude(model=CLAUDE_MODEL, say=say)
+        rows, log = run(llm, manifest, lang=ASR_LANGUAGE, say=say, on_step=on_step)  # 앞단(전사)의 언어
+    except TranslateError as e:
+        raise StageError(str(e)) from e
+    except anthropic.AuthenticationError as e:
+        raise StageError(KEY_HELP) from e
+    except anthropic.APIError as e:
+        raise StageError(f"Claude API 오류: {e}"[:500]) from e
+
+    for r in rows:
+        r["translated_ko"] = r.pop("translation_ko")
+    out = work / "s3_translate"
+    out.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(out / "log.json", {"model": CLAUDE_MODEL, "tokens_in": llm.tokens_in,
+                                         "tokens_out": llm.tokens_out, "cost_usd": round(llm.cost(), 5), **log})
+    save_manifest(work, "translate", rows)
+    say(f"원문 {log['lang']}, 검사단이 고른 줄 {len(log.get('ced', []))}개 → 오류로 확인 {len(log.get('cetc', []))}개 "
+        f"→ 고친 줄 {len(log.get('before_fix', {}))}개, 비용 약 ${llm.cost():.4f}")
 
 
 def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:

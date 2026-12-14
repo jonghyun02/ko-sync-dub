@@ -1,6 +1,6 @@
 # 더빙 서버와 에이전트 (server/): 유튜브·쇼츠 화면의 한국어 더빙
 
-유튜브 영상, 유튜브 쇼츠 오른쪽 아래 **한국어 더빙** 버튼을 누르면 크롬 오른쪽에 더빙 에이전트 대화창(사이드 패널)이 열린다. 요구사항(구간·말투·용어·입모양)을 채팅으로 말하면 대본까지 만들고 멈추며, 대본을 확인하고 **이대로 만들기**를 누르면 목소리·입모양을 만들고, 다 되면 서버의 결과 화면을 새 탭으로 연다.
+유튜브 영상, 유튜브 쇼츠 오른쪽 아래 **한국어 더빙** 버튼을 누르면 크롬 오른쪽에 더빙 에이전트 대화창(사이드 패널)이 열린다. 요구사항(구간·입모양)을 채팅으로 말하면 대본까지 만들고 멈추며, 대본을 확인하고 **이대로 만들기**를 누르면 목소리·입모양을 만들고, 다 되면 서버의 결과 화면을 새 탭으로 연다.
 
 서버는 도커 컨테이너로 띄운다([docker/README.md](../docker/README.md)). 크롬 확장은 같은 PC 의 `http://127.0.0.1:8765` 를 부른다.
 
@@ -16,30 +16,30 @@
                        └─ 얼굴 전처리(없거나 실패했으면 다시 띄움) ┘   (전처리 끝나기를 기다린 뒤)
 ```
 
-분리·받아쓰기·섞기는 `pipeline` 의 단계 함수를 그대로 부른다. 번역은 LLM API(Claude 또는 OpenAI)로 문장 묶음마다 후보를 만들고, 후보를 고르는 기준(음절 길이·모음 DTW)은 `pipeline/translate.py` 를 쓴다. 목소리 합성(`pipeline/tts.py`)은 torch·transformers 판이 달라 MOSS 전용 환경의 파이썬으로 따로 띄운다.
+분리·받아쓰기·섞기는 `pipeline` 의 단계 함수를 그대로 부른다. 번역은 `pipeline/translate/` 의 번역단 + 검사단을 부른다(Claude API, 대본 전체를 한 번에 번역한 뒤 독립 검사자 둘이 모두 오류로 본 줄만 고침). 목소리 합성(`pipeline/tts.py`)은 torch·transformers 판이 달라 MOSS 전용 환경의 파이썬으로 따로 띄운다.
 
 ## 에이전트 구조
 
-도구를 스스로 고르며 여러 번 도는 **에이전트는 시작 전 대화 하나**다. 번역은 시작 전 대화에서 받은 번역 요구를 그대로 넣어 LLM 을 한 번 묻고 JSON 을 받는 **LLM 단계**다. 번역 결과를 다시 점검·고치거나 대본을 대화로 고치는 단계는 두지 않는다(번역 단계가 이미 줄마다 길이·입모양 모음까지 맞춘 후보를 고르므로, 대본 단계에서 사용자는 확인만 한다).
+도구를 스스로 고르며 여러 번 도는 **에이전트는 시작 전 대화 하나**다. 번역은 정해진 순서로 LLM 을 2~4번 부르는 **LLM 단계**다: 번역단이 대본 전체를 한 번에 옮기고, 독립 검사자 둘(CED → CETC)이 모두 치명적 오류라고 본 줄만 번역자가 고친다. 대본을 대화로 고치는 단계는 두지 않는다(대본 단계에서 사용자는 확인만 한다).
 
-모델은 `.env` 의 키로 정해진다. Claude 키가 있으면 Claude, 없고 OpenAI 키만 있으면 OpenAI 를 쓰고, 둘 다 없으면 'API 키가 없습니다'를 띄운다.
+LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키가 없습니다'를 띄운다).
 
-| | Claude 키(`ANTHROPIC_API_KEY`)가 있을 때 | OpenAI 키(`OPENAI_API_KEY`)만 있을 때 |
-|---|---|---|
-| 에이전트(시작 전 대화) | `claude-sonnet-5-5`, 추론 medium | `gpt-6.2-sol`, 추론 medium(Responses API) |
-| LLM 단계(번역) | `claude-haiku-5-5`, 추론 low | `gpt-6-luna`, 추론 low(Chat Completions) |
+| | 모델 |
+|---|---|
+| 에이전트(시작 전 대화) | `claude-sonnet-5-5`, 추론 medium |
+| LLM 단계(번역) | `claude-haiku-5-5`, 추론(thinking) 끔(수업 조건상 추론형 모델 금지) |
 
 **에이전트**(ReAct 도구 고리, LangChain `create_agent`)
 
 | 에이전트 | 하는 일 | 파일 |
 |---|---|---|
-| 시작 전 대화 | 영상 정보·챕터, 자막 하이브리드 검색(BM25 + multilingual-e5, RRF), 장기 기억(지난 번역 요구)을 보고 구간·입모양·번역 요구를 정해 시작 | `agents/intake_agent.py`, `agents/media_tools.py`, `memory.py` |
+| 시작 전 대화 | 영상 정보·챕터, 자막 하이브리드 검색(BM25 + multilingual-e5, RRF), 장기 기억(지난 입모양 설정)을 보고 구간·입모양을 정해 시작 | `agents/intake_agent.py`, `agents/media_tools.py`, `memory.py` |
 
-**LLM 단계**(한 번 묻고 JSON 받기, 구조화 출력)
+**LLM 단계**(정해진 순서로 묻기, 프롬프트는 `pipeline/translate/prompts/` 의 txt)
 
 | 단계 | 하는 일 | 파일 |
 |---|---|---|
-| 번역 | 문장 묶음마다 앞뒤 문맥과 번역 요구(style)를 넣어 줄마다 후보 3개(목표 음절 -4, -2, 0). 후보는 `pipeline/translate.py` 가 음절 수·입모양 모음으로 고름 | `agents/claude_translate.py` |
+| 번역 | ① 번역단: 대본 전체를 한 번에(맥락 분석 → 줄마다 앞뒤 단서 → 관용구·속어 탐지 → 자기 점검 → 번역, 줄마다 목표 음절 수에 가깝게) ② CED: 치명적 오류가 있는 줄 찾기(없으면 여기서 끝) ③ CETC: 그 줄의 오류 유형 확인(NOT 이면 안 고침) ④ 수정: ②와 ③이 모두 오류라고 본 줄만. 원문이 영어인지 중국어인지는 글자로 판단해 프롬프트를 고름(서버의 전사는 영어 고정) | `pipeline/translate/translator.py` |
 
 **그 밖**
 
@@ -47,18 +47,18 @@
 |---|---|---|
 | 작업 실행 | LangGraph 상태 그래프, SQLite 체크포인터, 대본 확인 관문 `interrupt()`/`Command(resume=…)`, 얼굴 전처리 병렬 가지와 합류 | `job_graph.py`, `worker.py`, `face_prep.py` |
 | 대본 보기 | 대화 기록 파일(`chat.json`), 대본·반영 여부 보기(LLM 없음) | `chat_log.py` |
-| 공통 | 미들웨어(모델 호출·도구 호출 상한, 오래된 도구 결과 지우기, 매번 다시 만드는 시스템 프롬프트, 대화 한 차례 마감), JSONL 추적, Claude·OpenAI 고르기 | `agents/agent_kit.py`, `tracing.py`, `llm.py` |
+| 공통 | 미들웨어(모델 호출·도구 호출 상한, 오래된 도구 결과 지우기, 매번 다시 만드는 시스템 프롬프트, 대화 한 차례 마감), JSONL 추적, Claude API 호출 | `agents/agent_kit.py`, `tracing.py`, `llm.py` |
 
-- **LLM**: Claude API(Anthropic SDK) 또는 OpenAI API(OpenAI SDK). 고르는 규칙과 모델은 위 "에이전트 구조"의 표(`llm.provider`)이고, 모델은 `DUBAPP_CLAUDE_*`·`DUBAPP_OPENAI_*` 로 바꾼다(아래 "환경변수"). 도구 고리는 API 의 도구 호출을 그대로 쓰고(Claude 는 `llm.ClaudeChat`, OpenAI 는 `langchain_openai.ChatOpenAI` 를 Responses API 로), LLM 단계는 구조화 출력(JSON 스키마)으로 받는다. Claude 에이전트는 부를 때마다 시스템 프롬프트를 다시 만들고 오래된 도구 결과를 지우므로, 지난 thinking 블록은 다시 보내지 않는다.
+- **LLM**: Claude API(Anthropic SDK). 모델은 위 "에이전트 구조"의 표이고 `DUBAPP_CLAUDE_*` 로 바꾼다(아래 "환경변수"). 도구 고리는 API 의 도구 호출을 그대로 쓰고(`llm.ClaudeChat`), 번역은 답 글에서 마지막 JSON 배열을 읽는다. 에이전트는 부를 때마다 시스템 프롬프트를 다시 만들고 오래된 도구 결과를 지우므로, 지난 thinking 블록은 다시 보내지 않는다.
 - **대본 확인 관문**: 대본까지만 하는 실행은 그래프를 `script_gate` 에서 멈추고 실행기가 끝난다. "이대로 만들어"로 실행기가 다시 뜨면 `graph.sqlite` 의 체크포인트에서 관문 뒤부터 이어 간다. 번역부터 다시 하는 실행은 처음부터 돌되 끝난 단계는 `state.json` 의 `done` 으로 건너뛴다.
 - **얼굴 전처리**: 받아쓰기가 끝나면 LatentSync 가상환경으로 `pipeline\lipsync\prep_faces.py` 를 실행기와 따로 띄워, 번역·대본 확인 동안 얼굴 검출·정렬 캐시(`work\s6_lipsync\face_cache\`)를 만든다(VRAM 약 0.45GB). 만들기 때 전처리가 없거나 실패했으면 목소리 합성과 나란히 다시 띄우고, 립싱크 단계가 시작할 때 끝나기를 기다린 뒤 `run_long.py --face-cache` 로 그 부분을 건너뛴다. 캐시가 원본과 맞지 않으면 그 자리에서 계산하고, 결과는 캐시가 없을 때와 바이트 단위로 같다. 취소하면 전처리도 끈다.
 - **분리·받아쓰기(앞단 환경)**: `pipeline/separate.py`(Mel-Band RoFormer, audio-separator)와 `pipeline/transcribe.py`(WhisperX large-v3-turbo float16, 이어서 wav2vec2 낱말 정렬)를 앞단 환경 파이썬(`DUBAPP_FRONT_PY`, torch 2.8)으로 띄운다. 받아쓰기는 분리 전 원본 소리로 한다(공식 자막 기준 측정을 원본 소리로 했음). 정렬된 문장 시각으로 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과 목표 음절 수(x 4.9)를 정하고, 분리한 목소리에서 SNR 이 가장 높은 문장을 참고 목소리로 자른다.
 - **목소리(MOSS-TTS 4B)**: `pipeline/tts.py` 를 MOSS 환경 파이썬으로 띄운다. 12GB 카드에 언어 모델(bf16 약 7.8GiB)과 소리 코덱을 같이 올리지 않도록 세 번에 나눈다(코덱으로 문장마다 참고 음성 코드 만들기 → 언어 모델로 대사 생성 → 코덱으로 소리 복원). 참고 음성은 그 문장 원래 목소리가 1.5초 이상이고 SNR 12dB 이상이면 그 구간, 아니면 전체 참고 음성. 줄 길이는 번역이 음절 수를 맞춘 자리(`allowed_duration_sec`)를 MOSS 의 길이 지정(토큰 = 초 x 12.5)으로 준다(초당 8음절보다 빠르게는 만들지 않음). 생성 결과는 대사·길이·씨앗·참고 음성 지문으로 `work/s4_moss/` 에 남겨 대사가 바뀐 줄만 다시 만들고, 원본 목소리·참고 음성·모델이 바뀌면(분리를 다시 돌림 등) 캐시를 통째로 비운다. 작업이 언제든 강제로 꺼질 수 있어서 캐시·소리·기록은 임시 파일에 쓴 뒤 바꿔 넣고, 줄마다 결과 기록(`result.json`, 그 소리를 만든 생성 파일과 그때의 대사)을 바로 고친다. 세 번 다 빈 소리가 나온 줄은 짧은 무음으로 채우고 완료 알림에 줄 번호를 알린다.
-- **시험**: `docker compose exec dub python -X utf8 tests/test_offline.py`(LLM·GPU 없이 19개, 가짜 모델로 도구 고리·상한·관문 멈춤과 이어 가기를, 가짜 API 로 Claude·OpenAI 호출과 키에 따른 선택과 번역 요청 모양을, 가짜 합성기 `tests/fake_moss.py` 로 목소리 단계를 봄).
+- **시험**: `docker compose exec dub python -X utf8 tests/test_offline.py`(LLM·GPU 없이 17개, 가짜 모델로 도구 고리·상한·관문 멈춤과 이어 가기를, 가짜 API 로 Claude 호출과 키 검사를, 가짜 번역 모델로 번역단·검사단(고칠 줄 고르기, 프롬프트 채우기, 언어 판단)을, 가짜 합성기 `tests/fake_moss.py` 로 목소리 단계를 봄).
 
 ## 처음 한 번
 
-1. **서버**: 도커로 띄운다. Claude 또는 OpenAI API 키를 `.env` 에 넣고 `docker compose up -d`(자세한 순서는 [docker/README.md](../docker/README.md) 의 "처음 한 번"). 번역과 대화 에이전트가 이 키로 LLM 을 부른다.
+1. **서버**: 도커로 띄운다. Claude API 키를 `.env` 에 넣고 `docker compose up -d`(자세한 순서는 [docker/README.md](../docker/README.md) 의 "처음 한 번"). 번역과 대화 에이전트가 이 키로 LLM 을 부른다.
 2. **크롬 확장 올리기**(0.6.0): 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** → `extension` 폴더 선택.
    확장 파일이 바뀌면 같은 화면에서 이 확장의 **새로고침(↻)** 을 누르고 유튜브 탭도 새로고침한다(누르지 않으면 옛 서비스 워커가 그대로 돌아 사이드 패널이 비어 보일 수 있다).
 
@@ -93,8 +93,8 @@
 | `log.txt` | 전체 로그 |
 | `chat.json` | 대화 기록(시작 전 요구사항 대화 포함) |
 | `.lock`, `owner.json` | 지금 이 폴더를 쓰는 실행기(프로세스 번호·생성 시각·립싱크 여부). 서버를 다시 켜도 돌던 작업을 알아보고, 취소할 때 엉뚱한 프로세스를 끄지 않게 한다 |
-| `work\manifest_<단계>.json` | 문장별 원문·번역 후보·채택 대사·합성 길이 |
-| `work\s3_claude\` | LLM(Claude 또는 OpenAI)에 보낸 요청과 받은 후보 |
+| `work\manifest_<단계>.json` | 문장별 원문·대사(`translated_ko`)·검사단 기록(`cetc`, `translation_before_revision`, `asr_suspect`)·합성 길이 |
+| `work\s3_translate\log.json` | 번역단·검사단에 보낸 프롬프트와 받은 답 전문, 검사 판정(CED·CETC), 토큰·비용 |
 | `graph.sqlite` | 작업 그래프 체크포인트(대본 확인에서 멈춘 자리, 실행 기록) |
 | `work\trace.jsonl` | 단계·에이전트·LLM·도구 호출 기록(한 줄에 하나, 시간·토큰·고른 도구) |
 | `work\face_prep.json`, `work\s6_lipsync\face_cache\` | 따로 띄운 얼굴 전처리(pid·생성 시각)와 그 캐시 |
@@ -108,9 +108,9 @@
 
 ## 요구사항 받기 에이전트(`intake_agent.py`)
 
-더빙을 시작하기 전 대화. 영상 종류(youtube·shorts)·제목·길이·지금 위치·이 영상에서 이미 만든 구간을 같이 보내고, 에이전트가 답만 하거나(answer) 구간·입모양 여부·번역 요구(style)를 정해 시작한다(start). 시작하면 작업을 `until=translate` 로 차례에 넣어(실행기 `--until translate`) 번역 뒤 진행 상태를 `script` 로 두고 멈춘다. 시작 전 대화는 `jobs\_intake\<영상id>\chat.json` 에 있다가 작업이 시작되면 그 작업의 `chat.json` 으로 옮겨진다. 실측 약 5초.
+더빙을 시작하기 전 대화. 영상 종류(youtube·shorts)·제목·길이·지금 위치·이 영상에서 이미 만든 구간을 같이 보내고, 에이전트가 답만 하거나(answer) 구간·입모양 여부를 정해 시작한다(start). 말투·용어 같은 번역 요구는 받지 않는다. 시작하면 작업을 `until=translate` 로 차례에 넣어(실행기 `--until translate`) 번역 뒤 진행 상태를 `script` 로 두고 멈춘다. 시작 전 대화는 `jobs\_intake\<영상id>\chat.json` 에 있다가 작업이 시작되면 그 작업의 `chat.json` 으로 옮겨진다. 실측 약 5초.
 
-- 대본이 이미 있는 구간을 다시 요청하면 다시 돌리지 않고 그 작업으로 옮긴다. 번역 요구가 지금과 다르면 그 요구로 번역부터 다시 한다(`from=translate`, `until=translate`).
+- 대본이 이미 있는 구간을 다시 요청하면 다시 돌리지 않고 그 작업으로 옮긴다.
 - 10분이 넘는 구간은 서버가 한 번 더 막는다. 바로 앞 답이 같은 구간의 경고였고 사용자가 괜찮다고 해야 시작한다.
 
 ## 대본 확인(크롬 사이드 패널)
@@ -130,16 +130,15 @@
 
 ```json
 {"url": "https://www.youtube.com/watch?v=<id>", "start": 14, "end": 44, "lipsync": true,
- "from": "translate", "style": "반말로, 친구한테 설명하듯"}
+ "from": "translate"}
 ```
 
 ```
 curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: application/json" --data-binary @body.json
 ```
 
-- `style` 은 번역 요청에 그대로 들어가는 번역 요구다(300자까지). 비우면 기본 번역.
 - `"until": "translate"` 를 주면 번역까지 하고 대본 확인 대기(`script`)로 멈춘다(대화창이 쓰는 방식). 이어서 만들려면 `POST /api/jobs/<id>/render` `{"lipsync": true}`.
-- `from` 이 번역이거나 그 앞이면 번역 세대(`state.json` 의 `translate_gen`)가 올라가 LLM 에 전부 새로 묻는다(같은 스타일이어도). 중간에 끊겨 이어서 다시 시도할 때만 같은 세대의 저장해 둔 답을 쓴다.
+- 번역 단계를 다시 하면 LLM 에 늘 새로 묻는다(저장해 둔 답을 쓰지 않음).
 - 결과 영상 주소(`/media/...`, `/play/...`)에는 서버를 켤 때마다 바뀌는 `?t=` 값이 붙는다. 다른 사이트가 더빙 기록을 떠보지 못하게 하려는 것으로, 서버를 다시 켰으면 더빙 버튼에서 결과를 다시 연다.
 
 ## 환경변수
@@ -149,16 +148,10 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 | 이름 | 기본값 |
 |---|---|
 | `DUB_PORT`(`.env`) | 8765. 호스트 쪽 포트(컨테이너 안 `DUBAPP_PORT` 는 8765 고정). 바꾸면 확장 설정 화면의 서버 주소에 포트를 적고 `manifest.json` 의 127.0.0.1 권한도 바꿀 것 |
-| `ANTHROPIC_API_KEY`(`.env`) | 없음. Claude API 키(있으면 Claude 를 씀) |
-| `OPENAI_API_KEY`(`.env`) | 없음. OpenAI API 키(Claude 키가 없을 때 씀). 둘 중 하나는 넣을 것 |
-| `DUBAPP_CLAUDE_MODEL` | `claude-haiku-5-5`(번역) |
-| `DUBAPP_CLAUDE_EFFORT` | `low`(Claude API 의 `output_config.effort`: low·medium·high·xhigh·max) |
+| `ANTHROPIC_API_KEY`(`.env`) | 없음. Claude API 키(번역·대화 에이전트가 씀, 꼭 넣을 것) |
+| `DUBAPP_CLAUDE_MODEL` | `claude-haiku-5-5`(번역, 추론 끔) |
 | `DUBAPP_CLAUDE_AGENT_MODEL` | `claude-sonnet-5-5`(시작 전 대화 에이전트) |
-| `DUBAPP_CLAUDE_AGENT_EFFORT` | `medium` |
-| `DUBAPP_OPENAI_MODEL` | `gpt-6-luna`(번역, Chat Completions) |
-| `DUBAPP_OPENAI_EFFORT` | `low`(`reasoning_effort`: none·low·medium·high·xhigh·max) |
-| `DUBAPP_OPENAI_AGENT_MODEL` | `gpt-6.2-sol`(시작 전 대화 에이전트, Responses API) |
-| `DUBAPP_OPENAI_AGENT_EFFORT` | `medium`(GPT-6.2 Sol 은 none 을 받지 않음) |
+| `DUBAPP_CLAUDE_AGENT_EFFORT` | `medium`(Claude API 의 `output_config.effort`: low·medium·high·xhigh·max) |
 | `DUBAPP_JOBS_DIR` | `/data/jobs`(이미지가 정함, 볼륨 `jobs`) |
 | `DUBAPP_GPU_BUSY_MIB` | 5000 (다른 작업이 GPU 를 이보다 많이 쓰면 시작하지 않음) |
 | `DUBAPP_LATENTSYNC_DIR` | `/opt/LatentSync`(이미지가 정함, 가중치는 볼륨 `latentsync`) |

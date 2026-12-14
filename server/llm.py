@@ -1,12 +1,10 @@
-"""LLM 호출을 한 곳에 모은다: Claude API(Anthropic SDK) 또는 OpenAI API(OpenAI SDK).
+"""LLM 호출을 한 곳에 모은다: Claude API(Anthropic SDK).
 
-키는 환경변수(도커는 .env): ANTHROPIC_API_KEY 가 있으면 Claude, 없고 OPENAI_API_KEY 만 있으면 OpenAI,
-둘 다 없으면 부를 때 '키가 없다'는 LLMError(provider()).
-모델은 config.py: Claude 는 번역 쪽 CLAUDE_MODEL·에이전트 CLAUDE_AGENT_MODEL, OpenAI 는 OPENAI_MODEL·OPENAI_AGENT_MODEL.
-OpenAI 는 번역 쪽을 Chat Completions(구조화 출력)로, 에이전트를 Responses API(도구 호출)로 부른다.
+키는 환경변수(도커는 .env)의 ANTHROPIC_API_KEY. 없으면 부를 때 '키가 없다'는 LLMError(provider()).
+모델은 config.py 의 CLAUDE_AGENT_MODEL(에이전트). 번역 단계(pipeline/translate)는 자기 호출기
+(translator.Claude, 추론 끔)로 CLAUDE_MODEL 을 부른다.
 
 쓰는 곳
-  structured(system, user, schema)   한 번 묻고 JSON 받기(번역 후보·지침·점검·길이 맞춤)
   chat_model()                       에이전트(create_agent)에 넣을 LangChain 채팅 모델
   ClaudeChat                         Claude API 를 LangChain 채팅 모델로 감싼 것(도구는 API 의 tool_use 그대로)
 """
@@ -27,14 +25,11 @@ from langchain_core.messages import AIMessage, BaseMessage, SystemMessage, ToolM
 from langchain_core.outputs import ChatGeneration, ChatResult
 from langchain_core.utils.function_calling import convert_to_openai_tool
 
-import tracing
-from config import (CLAUDE_AGENT_EFFORT, CLAUDE_AGENT_MODEL, CLAUDE_EFFORT, CLAUDE_MODEL, CLAUDE_TIMEOUT_S,
-                    OPENAI_AGENT_EFFORT, OPENAI_AGENT_MODEL, OPENAI_EFFORT, OPENAI_MODEL)
+from config import CLAUDE_AGENT_EFFORT, CLAUDE_AGENT_MODEL, CLAUDE_MODEL
 
 MAX_TOKENS = 16000       # 답이 잘리면(stop_reason max_tokens) 실패로 본다
-NO_KEY_HELP = "API 키가 없습니다. .env(도커) 또는 환경변수에 ANTHROPIC_API_KEY 나 OPENAI_API_KEY 를 넣어 주세요."
+NO_KEY_HELP = "API 키가 없습니다. .env(도커) 또는 환경변수에 ANTHROPIC_API_KEY 를 넣어 주세요."
 KEY_HELP = "Claude API 키가 맞지 않습니다. .env(도커) 또는 환경변수의 ANTHROPIC_API_KEY 를 확인해 주세요."
-OPENAI_KEY_HELP = "OpenAI API 키가 맞지 않습니다. .env(도커) 또는 환경변수의 OPENAI_API_KEY 를 확인해 주세요."
 
 
 class LLMError(RuntimeError):
@@ -42,12 +37,8 @@ class LLMError(RuntimeError):
 
 
 def provider() -> str:
-    """키로 고른다: ANTHROPIC_API_KEY 가 있으면 "claude", 없고 OPENAI_API_KEY 만 있으면 "openai", 둘 다 없으면 ""."""
-    if os.environ.get("ANTHROPIC_API_KEY", "").strip():
-        return "claude"
-    if os.environ.get("OPENAI_API_KEY", "").strip():
-        return "openai"
-    return ""
+    """ANTHROPIC_API_KEY 가 있으면 "claude", 없으면 ""."""
+    return "claude" if os.environ.get("ANTHROPIC_API_KEY", "").strip() else ""
 
 
 def _need_provider() -> str:
@@ -57,40 +48,11 @@ def _need_provider() -> str:
     return p
 
 
-def _openai_model(agent: bool) -> str:
-    model = OPENAI_AGENT_MODEL if agent else OPENAI_MODEL
-    if not model:
-        raise LLMError("OpenAI 모델이 정해지지 않았습니다. .env 에 DUBAPP_OPENAI_MODEL 을 넣어 주세요.")
-    return model
-
-
 def describe() -> str:
     """사람에게 보여 줄 한 줄(서버 시작 안내·상태 API)."""
-    p = provider()
-    if p == "openai":
-        return f"OpenAI API (번역 {OPENAI_MODEL or '모델 미지정'}, 에이전트 {OPENAI_AGENT_MODEL or '모델 미지정'})"
-    if p == "claude":
+    if provider():
         return f"Claude API (번역 {CLAUDE_MODEL}, 에이전트 {CLAUDE_AGENT_MODEL})"
-    return "API 키 없음(.env 에 ANTHROPIC_API_KEY 나 OPENAI_API_KEY 를 넣어 주세요)"
-
-
-# ---------------------------------------------------------------- JSON 답 꺼내기
-
-def extract_json(text: str) -> dict:
-    text = (text or "").strip()
-    if text.startswith("```"):
-        text = text.strip("`")
-        text = text[text.find("\n") + 1:] if "\n" in text else text
-    a, b = text.find("{"), text.rfind("}")
-    if a < 0 or b < 0:
-        raise LLMError(f"응답에서 JSON 을 찾지 못했습니다: {text[:300]}")
-    try:
-        data = json.loads(text[a: b + 1])
-    except json.JSONDecodeError as e:
-        raise LLMError(f"JSON 해석 실패: {e}: {text[:300]}") from e
-    if not isinstance(data, dict):
-        raise LLMError(f"JSON 객체가 아닙니다: {text[:300]}")
-    return data
+    return "API 키 없음(.env 에 ANTHROPIC_API_KEY 를 넣어 주세요)"
 
 
 # ---------------------------------------------------------------- Claude API
@@ -137,112 +99,6 @@ def _check_stop(resp: Any) -> None:
 
 def _text_of(resp: Any) -> str:
     return "".join(b.text for b in resp.content if b.type == "text")
-
-
-def _usage(resp: Any) -> dict:
-    u = resp.usage
-    return {"tokens_in": u.input_tokens, "tokens_out": u.output_tokens,
-            "cache_read": getattr(u, "cache_read_input_tokens", None)}
-
-
-# 구조화 출력이 받지 않는 제약(숫자·글자 수·배열 길이). 빼고 보내고, 지키는 일은 프롬프트와 코드가 맡는다.
-_UNSUPPORTED = {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf",
-                "minLength", "maxLength", "maxItems", "uniqueItems"}
-
-
-def api_schema(s: Any) -> Any:
-    """Claude 구조화 출력이 받는 모양으로 바꾼다: 모든 object 에 additionalProperties false, 안 받는 제약은 뺀다."""
-    if isinstance(s, list):
-        return [api_schema(x) for x in s]
-    if not isinstance(s, dict):
-        return s
-    out: dict[str, Any] = {}
-    for k, v in s.items():
-        if k in _UNSUPPORTED or (k == "minItems" and isinstance(v, int) and v > 1):
-            continue
-        out[k] = {name: api_schema(p) for name, p in v.items()} if k == "properties" else api_schema(v)
-    if out.get("type") == "object":
-        out["additionalProperties"] = False
-    return out
-
-
-def call_claude(system: str, user: str, schema: dict, model: str = CLAUDE_MODEL,
-                timeout: float = CLAUDE_TIMEOUT_S, effort: str = CLAUDE_EFFORT) -> tuple[dict, dict]:
-    """Claude API 를 도구 없이 한 번 부르고 (구조화 출력, 메타) 를 돌려준다.
-
-    시스템 프롬프트는 번역 묶음마다 같으므로 캐시에 둔다(짧아서 캐시 최소 길이에 못 미치면 API 가 그냥 넘긴다)."""
-    t0 = time.time()
-    req: dict[str, Any] = {
-        "model": model, "max_tokens": MAX_TOKENS,
-        "messages": [{"role": "user", "content": user}],
-        "output_config": {"effort": effort, "format": {"type": "json_schema", "schema": api_schema(schema)}},
-    }
-    if system:
-        req["system"] = [{"type": "text", "text": system, "cache_control": {"type": "ephemeral"}}]
-    resp = _create(timeout, **req)
-    _check_stop(resp)
-    data = extract_json(_text_of(resp))
-    return data, {"backend": "claude", "model": model, "duration_s": round(time.time() - t0, 1), **_usage(resp)}
-
-
-# ---------------------------------------------------------------- OpenAI API
-
-_openai_obj = None
-
-
-def _openai_client():
-    """OpenAI 클라이언트 하나(연결 풀을 같이 쓴다). 키는 OPENAI_API_KEY, 주소는 OPENAI_BASE_URL 에서 읽는다."""
-    global _openai_obj
-    with _client_lock:
-        if _openai_obj is None:
-            import openai
-
-            _openai_obj = openai.OpenAI()
-        return _openai_obj
-
-
-def call_openai(system: str, user: str, schema: dict, model: str = "",
-                timeout: float = CLAUDE_TIMEOUT_S, effort: str = OPENAI_EFFORT) -> tuple[dict, dict]:
-    """OpenAI API 를 도구 없이 한 번 부르고 (구조화 출력, 메타) 를 돌려준다. 키는 OPENAI_API_KEY.
-
-    스키마는 strict 없이 준다(선택 속성이 있는 스키마도 받게). 지키는지는 받은 뒤 코드가 본다."""
-    import openai
-
-    model = model or _openai_model(agent=False)
-    t0 = time.time()
-    try:
-        resp = _openai_client().with_options(timeout=float(timeout), max_retries=3).chat.completions.create(
-            model=model,
-            messages=[{"role": "system", "content": system}, {"role": "user", "content": user}],
-            response_format={"type": "json_schema", "json_schema": {"name": "answer", "schema": schema}},
-            **({"reasoning_effort": effort} if effort else {}),
-        )
-    except openai.AuthenticationError as e:
-        raise LLMError(OPENAI_KEY_HELP) from e
-    except openai.APITimeoutError as e:
-        raise LLMError(f"OpenAI API 가 {timeout:.0f}초 안에 답하지 않았습니다.") from e
-    except openai.OpenAIError as e:
-        raise LLMError(f"OpenAI API 오류: {e}"[:500]) from e
-    choice = resp.choices[0]
-    if getattr(choice.message, "refusal", None):
-        raise LLMError(f"OpenAI 가 이 요청에 답하지 않았습니다: {choice.message.refusal}"[:300])
-    if choice.finish_reason == "length":
-        raise LLMError("OpenAI 의 답이 길이 한도에서 잘렸습니다.")
-    data = extract_json(choice.message.content or "")
-    usage = getattr(resp, "usage", None)
-    return data, {"backend": "openai", "model": model, "duration_s": round(time.time() - t0, 1),
-                  "tokens_in": getattr(usage, "prompt_tokens", None),
-                  "tokens_out": getattr(usage, "completion_tokens", None)}
-
-
-def structured(system: str, user: str, schema: dict, *, purpose: str = "") -> tuple[dict, dict]:
-    """한 번 묻고 스키마 모양의 JSON 을 받는다(provider() 가 고른 쪽으로, 키가 없으면 LLMError)."""
-    if _need_provider() == "openai":
-        data, meta = call_openai(system, user, schema)
-    else:
-        data, meta = call_claude(system, user, schema)
-    tracing.emit("structured", purpose=purpose, **meta)
-    return data, meta
 
 
 # ---------------------------------------------------------------- 에이전트용 채팅 모델
@@ -370,44 +226,7 @@ class ClaudeChat(BaseChatModel):
         return ChatResult(generations=[ChatGeneration(message=msg)])
 
 
-def _deadline_kwargs(kwargs: dict) -> dict:
-    """OpenAI 에이전트 호출에 차례 마감에 맞춘 요청별 시간 초과를 넣는다(한 번 다시 하므로 남은 시간의 절반)."""
-    left = deadline_left()
-    if left is None:
-        return kwargs
-    if left < 10:
-        raise LLMError("이번 대화 차례의 시간을 다 썼습니다")
-    return {**kwargs, "timeout": min(180.0, left / 2)}
-
-
-_openai_chat_cls = None
-
-
-def _openai_chat():
-    """ChatOpenAI 에 차례 마감을 더한 클래스(langchain_openai 는 쓸 때만 불러온다)."""
-    global _openai_chat_cls
-    if _openai_chat_cls is None:
-        from langchain_openai import ChatOpenAI
-
-        class DeadlineChatOpenAI(ChatOpenAI):
-            def _generate(self, messages, stop=None, run_manager=None, **kwargs):
-                res = super()._generate(messages, stop=stop, run_manager=run_manager, **_deadline_kwargs(kwargs))
-                for g in res.generations:  # 기록(trace)·대화 기록의 backends 에 쓰인다
-                    g.message.response_metadata["backend"] = "openai"
-                return res
-
-            def _stream(self, messages, stop=None, run_manager=None, **kwargs):
-                return super()._stream(messages, stop=stop, run_manager=run_manager, **_deadline_kwargs(kwargs))
-
-        _openai_chat_cls = DeadlineChatOpenAI
-    return _openai_chat_cls
-
-
 def chat_model() -> BaseChatModel:
-    """에이전트에 넣을 채팅 모델(provider() 가 고른 쪽, 키가 없으면 LLMError). OpenAI 는 LangChain 의 ChatOpenAI.
-
-    OpenAI 는 Responses API 로 부른다(GPT-6 대의 도구 호출은 Responses API 가 기준이다)."""
-    if _need_provider() == "openai":
-        return _openai_chat()(model=_openai_model(agent=True), timeout=180, max_retries=1, use_responses_api=True,
-                              reasoning={"effort": OPENAI_AGENT_EFFORT} if OPENAI_AGENT_EFFORT else None)
+    """에이전트에 넣을 채팅 모델(키가 없으면 LLMError)."""
+    _need_provider()
     return ClaudeChat()

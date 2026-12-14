@@ -1,17 +1,17 @@
 """더빙을 시작하기 전 대화(크롬 사이드 패널).
 
-사용자가 "지금부터 30초, 반말로, action 은 작용으로" 처럼 요구사항을 말하면 에이전트가
+사용자가 "지금부터 30초 or 영상 전체" 처럼 요구사항을 말하면 에이전트가
   answer : 답하거나 꼭 필요한 것만 되묻는다
-  start  : 구간·입모양 여부·번역 요구사항을 정해 더빙을 시작한다
+  start  : 구간·입모양 여부를 정해 더빙을 시작한다
 중 하나를 고른다. 시작한 작업은 받기·분리·받아쓰기·번역까지 하고 멈추며(대본 확인), 목소리·입모양은
-사용자가 대본을 보고 '만들기'라고 할 때 만든다. 시작 전 대화는 jobs/_intake/<영상 id>/chat.json 에 두었다가,
+사용자가 대본을 확인하고 '이대로 만들기' 버튼을 누를 때 만든다(대본을 고치는 대화는 없음). 시작 전 대화는 jobs/_intake/<영상 id>/chat.json 에 두었다가,
 작업이 시작되면 그 작업의 chat.json 으로 옮긴다.
 
 에이전트 구조(LangGraph ReAct, agent_kit.build_agent): 모델이 도구를 골라 부르고 결과를 보고 다음을 정한다.
   video_overview      영상 제목·길이·챕터·자막 유무(yt-dlp)        "두 번째 챕터만"
   search_transcript   영어 자막 하이브리드 검색(BM25+임베딩, RRF)  "배터리 얘기 나오는 데부터"
-  recall_preferences  장기 기억(Store)의 지난 번역 요구            "지난번처럼"
-  start_dubbing       구간·입모양·번역 요구를 정해 시작(검사는 코드가 함, 여기서 차례 종료)
+  recall_preferences  장기 기억(Store)의 지난 입모양 설정·구간       "지난번처럼"
+  start_dubbing       구간·입모양을 정해 시작(검사는 코드가 함, 여기서 차례 종료)
 도구를 부르지 않고 답하면 answer 다. 구간 계산·긴 구간 확인 같은 규칙은 프롬프트가 아니라 코드(_decide_start)로 지킨다.
 """
 
@@ -33,7 +33,6 @@ from config import JOBS_DIR
 from jsonio import read_json, write_json_atomic
 
 INTAKE_DIR = JOBS_DIR / "_intake"
-MAX_STYLE_CHARS = 300
 DEFAULT_SECONDS = 30
 LONG_SECONDS = 10 * 60
 PLATFORMS = ("youtube", "shorts")
@@ -46,7 +45,7 @@ INTAKE_SYSTEM = """당신은 유튜브 영상과 유튜브 쇼츠를 한국어�
 도구
 - video_overview: 사용자가 챕터("두 번째 챕터", "Q&A 부분")나 영상 구성을 말할 때 먼저 불러 챕터 시각을 확인하세요.
 - search_transcript: 사용자가 내용으로 구간을 말할 때("배터리 얘기 나오는 데부터", "농담하는 부분") 부르세요. 자막이 영어이므로 query 는 영어 낱말로 쓰세요. 찾은 start_sec·end_sec 를 근거로 구간을 정하고, 못 찾았거나 결과가 애매하면 추측하지 말고 찾은 후보 시각을 알려 되물으세요.
-- recall_preferences: 사용자가 "지난번처럼", "늘 하던 대로" 라고 할 때 전에 쓴 번역 요구와 입모양 설정을 찾으세요.
+- recall_preferences: 사용자가 "지난번처럼", "늘 하던 대로" 라고 할 때 전에 쓴 입모양 설정을 찾으세요.
 - start_dubbing: 구간이 정해지면 부릅니다. 부르면 이번 차례가 끝나므로 reply 에 사용자에게 할 답을 함께 쓰세요.
 
 규칙
@@ -54,8 +53,8 @@ INTAKE_SYSTEM = """당신은 유튜브 영상과 유튜브 쇼츠를 한국어�
 2. 구간을 말하지 않았지만 더빙을 원하면 current_sec 부터 30초로 정하고 시작하되, reply 에 그렇게 정했다고 알려 주세요. 되묻지 마세요. 다만 쇼츠(platform 이 shorts)이거나 duration_sec 가 90초 이하인 짧은 영상은 처음부터 끝까지(start_sec 0, end_sec 0)로 정합니다.
 3. 구간이 10분보다 길면 시작하기 전에 오래 걸리고 그동안 그래픽카드를 쓴다고 알려 확인을 받으세요(도구 없이 답). 사용자가 대화에서 그 긴 구간을 해도 괜찮다고 이미 확인했으면 start_dubbing 의 long_ok 를 true 로 부르세요.
 4. lipsync: 사용자가 입모양은 빼라, 소리만, 빨리 등으로 말하면 false, 아니면 true.
-5. style: 번역에 대한 요구(말투, 분위기, 대상 시청자, 용어를 어떻게 옮길지 등)를 사용자 말 그대로의 뜻을 살려 한 덩어리 지시문으로 300자 안에 씁니다. 요구가 없으면 빈 문자열입니다. 구간이나 입모양 이야기는 넣지 마세요. previous_jobs 에 있는 같은 구간을 다시 요청하면서 번역 요구가 그 작업의 style 과 같은 뜻이면, 새로 쓰지 말고 그 style 을 글자 그대로 쓰세요(다르게 쓰면 대본 전체를 다시 번역합니다).
-6. 시작하면 대본이 나올 때까지(영상 받기, 목소리 분리, 받아쓰기, 번역) 진행하고 멈춥니다. 목소리와 입모양은 사용자가 대본을 확인한 뒤에 만든다는 것을 reply 에 짧게 알려 주세요.
+5. 시작하면 대본이 나올 때까지(영상 받기, 목소리 분리, 받아쓰기, 번역) 진행하고 멈춥니다. 사용자는 대본을 확인만 하고 '이대로 만들기' 버튼을 누르면 목소리와 입모양을 만든다는 것을 reply 에 짧게 알려 주세요.
+6. 대본의 특정 줄을 고쳐 달라는 요청("3번 줄 바꿔 줘")이나 말투·용어를 정해 달라는 요청은 받지 않습니다. 번역은 정해진 방식으로 하고 대본은 확인만 할 수 있다고 알려 주세요.
 7. 라이브 방송(is_live)은 더빙할 수 없다고 알려 주세요.
 8. 답은 한국어 존댓말로 2~3문장, 정한 구간을 분:초로 알려 주세요. 도구 결과에 없는 시각이나 내용을 지어내지 마세요."""
 
@@ -106,8 +105,7 @@ def _decide_start(vid: str, data: dict, duration: float | None, current: float, 
             return dict(out, long_warn={"start": start, "end": end},
                         reply=f"{rng} 구간은 {length // 60}분이 넘어요. 오래 걸리고 그동안 그래픽카드를 계속 써요. "
                               "그래도 이 구간으로 할까요? 괜찮으면 '괜찮아, 시작해'라고 말해 주세요.")
-    out.update(action="start", start=start, end=end, lipsync=bool(data.get("lipsync", True)),
-               style=str(data.get("style") or "").strip()[:MAX_STYLE_CHARS])
+    out.update(action="start", start=start, end=end, lipsync=bool(data.get("lipsync", True)))
     return out
 
 
@@ -138,19 +136,19 @@ def make_tools(vid: str, video: dict, duration: float | None, current: float, de
 
     @tool
     def recall_preferences() -> dict:
-        """전에 다른 영상을 더빙할 때 사용자가 쓴 번역 요구(style)와 입모양 설정을 최근 순으로 돌려준다."""
+        """전에 다른 영상을 더빙할 때 사용자가 고른 입모양 설정과 구간을 최근 순으로 돌려준다."""
         try:
             return {"recent": memory.recent_prefs(5)}
         except Exception as e:  # noqa: BLE001
             return {"recent": [], "error": str(e)[:200]}
 
     @tool(return_direct=True)
-    def start_dubbing(start_sec: float, end_sec: float, lipsync: bool, style: str, reply: str,
+    def start_dubbing(start_sec: float, end_sec: float, lipsync: bool, reply: str,
                       long_ok: bool = False) -> str:
         """더빙을 시작한다(받기·분리·받아쓰기·번역까지 하고 대본 확인에서 멈춤). end_sec 0 은 영상 끝까지.
-        style 은 번역 요구(없으면 빈 문자열), reply 는 사용자에게 보여 줄 한국어 답(정한 구간을 분:초로, 2~3문장).
+        reply 는 사용자에게 보여 줄 한국어 답(정한 구간을 분:초로, 2~3문장).
         long_ok 는 10분 넘는 구간을 사용자가 이미 괜찮다고 했을 때만 true."""
-        out = _decide_start(vid, {"start_sec": start_sec, "end_sec": end_sec, "lipsync": lipsync, "style": style,
+        out = _decide_start(vid, {"start_sec": start_sec, "end_sec": end_sec, "lipsync": lipsync,
                                   "reply": reply, "long_ok": long_ok}, duration, current, bool(video.get("is_live")))
         decision.clear()
         decision.update(out)
@@ -160,7 +158,7 @@ def make_tools(vid: str, video: dict, duration: float | None, current: float, de
 
 
 def run(vid: str, message: str, ctx: dict, previous_jobs: list[dict], model_override=None) -> dict:
-    """사용자 말 한 번을 처리한다. 돌려주는 값: reply, action, (start 이면) start·end·lipsync·style.
+    """사용자 말 한 번을 처리한다. 돌려주는 값: reply, action, (start 이면) start·end·lipsync.
 
     model_override 는 오프라인 시험용(대본대로 답하는 가짜 모델)."""
     duration = _num(ctx.get("duration"))
@@ -185,7 +183,7 @@ def run(vid: str, message: str, ctx: dict, previous_jobs: list[dict], model_over
     out["tools"] = res["used_tools"]
     if out.get("action") == "start":
         try:
-            memory.remember_pref(vid, video["title"], out["style"], out["lipsync"], out["start"], out["end"])
+            memory.remember_pref(vid, video["title"], out["lipsync"], out["start"], out["end"])
         except Exception as e:  # noqa: BLE001  기억 실패로 시작을 막지 않는다
             print(f"[기억] 저장 실패: {e}", flush=True)
     return out

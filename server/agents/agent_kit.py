@@ -108,7 +108,7 @@ def run_agent(agent: Any, messages: list[BaseMessage], *, agent_name: str, trace
         out_msgs = result.get("messages", [])
         new = out_msgs[len(messages):]
         used = [c["name"] for m in new if isinstance(m, AIMessage) for c in (m.tool_calls or [])]
-        # 답 글자는 m.text 로 꺼낸다(OpenAI Responses API 는 content 가 블록 목록)
+        # 답 글자는 m.text 로 꺼낸다(content 가 글이 아니라 블록 목록일 수도 있어서)
         limited = any(isinstance(m, AIMessage) and m.text.startswith(LIMIT_PREFIX) for m in new)
         final = ""
         for m in reversed(new):

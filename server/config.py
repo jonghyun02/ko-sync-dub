@@ -35,23 +35,12 @@ PUBLIC_PORT = int(os.environ.get("DUBAPP_PUBLIC_PORT", str(PORT)))
 # compose.yaml 이 "포트를 호스트의 127.0.0.1 에만 열었다"는 표시로 1 을 준다. 없으면 컨테이너 밖 요청은 받지 않는다(remote.docker_client_ok).
 LOOPBACK_PUBLISHED = os.environ.get("DUBAPP_LOOPBACK_PUBLISHED", "0") == "1"
 
-# LLM 은 Claude API 또는 OpenAI API. 키는 환경변수(도커는 .env)의 ANTHROPIC_API_KEY 또는 OPENAI_API_KEY.
-# ANTHROPIC_API_KEY 가 있으면 claude, 없고 OPENAI_API_KEY 만 있으면 openai, 둘 다 없으면 '키가 없다'(llm.provider).
-# 번역·스타일·길이 맞춤(한 번 묻고 JSON 받기)은 싸고 빠른 모델로, 추론 수준(low·medium·high·xhigh·max)도 낮게.
+# LLM 은 Claude API. 키는 환경변수(도커는 .env)의 ANTHROPIC_API_KEY(없으면 '키가 없다', llm.provider).
+# 번역(pipeline/translate: 번역단 + 검사단)은 Claude Haiku 5.5 를 추론(thinking) 없이 부른다(수업 조건상 추론형 모델 금지).
 CLAUDE_MODEL = os.environ.get("DUBAPP_CLAUDE_MODEL", "claude-haiku-5-5")
-CLAUDE_EFFORT = os.environ.get("DUBAPP_CLAUDE_EFFORT", "low")
-# 대화 에이전트(시작 전 대화·대본 대화)는 도구 고르기·판단이 필요해서 따로.
+# 대화 에이전트(시작 전 대화)는 도구 고르기·판단이 필요해서 따로. 추론 수준은 low·medium·high·xhigh·max.
 CLAUDE_AGENT_MODEL = os.environ.get("DUBAPP_CLAUDE_AGENT_MODEL", "claude-sonnet-5-5")
 CLAUDE_AGENT_EFFORT = os.environ.get("DUBAPP_CLAUDE_AGENT_EFFORT", "medium")
-# OpenAI 를 쓸 때. 번역 쪽은 GPT-6 Luna(Chat Completions, 추론 수준 none·low·medium·high·xhigh·max),
-# 에이전트는 GPT-6.2 Sol(도구 호출은 Responses API 로, 추론 수준 none 은 받지 않음).
-OPENAI_MODEL = os.environ.get("DUBAPP_OPENAI_MODEL", "gpt-6-luna")
-OPENAI_EFFORT = os.environ.get("DUBAPP_OPENAI_EFFORT", "low")
-OPENAI_AGENT_MODEL = os.environ.get("DUBAPP_OPENAI_AGENT_MODEL", "gpt-6.2-sol")
-OPENAI_AGENT_EFFORT = os.environ.get("DUBAPP_OPENAI_AGENT_EFFORT", "medium")
-CLAUDE_CHUNK = 25          # 번역 한 번에 넘기는 문장 수
-CLAUDE_PARALLEL = 3        # 동시에 보내는 번역 요청 수
-CLAUDE_TIMEOUT_S = 600     # 번역 쪽 요청 한 번의 시간 초과(초)
 
 # 영상 받기(yt-dlp). 립싱크 화질 때문에 1080p 까지, h264 우선.
 # 세로 영상(쇼츠 1080x1920)도 있어서 높이가 아니라 짧은 변(res)으로 1080 까지 고른다.

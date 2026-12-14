@@ -12,10 +12,8 @@ import os
 import shutil
 import sys
 import tempfile
-import threading
 import time
 import traceback
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="dubapp_offline_"))
@@ -72,15 +70,15 @@ CTX = {"title": "Test talk", "current_time": 42, "duration": 900, "is_live": Fal
 
 def test_intake_search_then_start() -> None:
     seed_video()
-    intake_agent.add_user_message(VID, "배터리 얘기 나오는 데부터 1분, 반말로")
+    intake_agent.add_user_message(VID, "배터리 얘기 나오는 데부터 1분")
     m = ScriptedChat(script=[
         [call("search_transcript", query="lithium batteries", k=3)],
-        [call("start_dubbing", start_sec=130, end_sec=190, lipsync=True, style="반말로",
+        [call("start_dubbing", start_sec=130, end_sec=190, lipsync=True,
               reply="2:10부터 1분 더빙할게요.")],
     ])
-    out = intake_agent.run(VID, "배터리 얘기 나오는 데부터 1분, 반말로", CTX, [], model_override=m)
+    out = intake_agent.run(VID, "배터리 얘기 나오는 데부터 1분", CTX, [], model_override=m)
     assert out["action"] == "start", out
-    assert (out["start"], out["end"], out["style"], out["lipsync"]) == (130, 190, "반말로", True), out
+    assert (out["start"], out["end"], out["lipsync"]) == (130, 190, True) and "style" not in out, out
     assert out["tools"] == ["search_transcript", "start_dubbing"], out["tools"]
     # 검색 결과가 두 번째 모델 호출에 들어갔는지(ReAct: 관찰 → 다음 행동)
     tool_msgs = [x for x in m.seen[1] if x.type == "tool"]
@@ -91,15 +89,16 @@ def test_intake_search_then_start() -> None:
 
 
 def test_intake_recall_preferences() -> None:
-    m = ScriptedChat(script=[[call("recall_preferences")], "지난번엔 '반말로'였어요. 그대로 할까요?"])
+    m = ScriptedChat(script=[[call("recall_preferences")], "지난번엔 입모양까지 했어요. 그대로 할까요?"])
     out = intake_agent.run(VID, "지난번처럼 해줘", CTX, [], model_override=m)
-    assert out["action"] == "answer" and "반말" in out["reply"], out
+    assert out["action"] == "answer" and "입모양" in out["reply"], out
     tool_msgs = [x for x in m.seen[1] if x.type == "tool"]
-    assert "반말로" in str(tool_msgs[0].content), tool_msgs  # 장기 기억(Store)에서 꺼냄
+    content = str(tool_msgs[0].content)
+    assert "lipsync" in content and "130" in content and "style" not in content, content  # 장기 기억(Store)에서 꺼냄
 
 
 def test_intake_long_needs_confirmation() -> None:
-    m = ScriptedChat(script=[[call("start_dubbing", start_sec=0, end_sec=0, lipsync=True, style="",
+    m = ScriptedChat(script=[[call("start_dubbing", start_sec=0, end_sec=0, lipsync=True,
                                    reply="처음부터 끝까지 할게요.")]])
     out = intake_agent.run(VID, "전체 다 해줘", CTX, [], model_override=m)
     assert out["action"] == "answer" and out.get("long_warn") == {"start": 0, "end": None}, out
@@ -124,46 +123,7 @@ def test_trace_written() -> None:
     assert "agent_start" in events and "tool_end" in events and "llm" in events, set(events)
 
 
-# ---------------------------------------------------------------- LLM 계층: OpenAI(가짜 OpenAI 서버)
-
-class _Stub(BaseHTTPRequestHandler):
-    calls: list[dict] = []
-
-    def log_message(self, *a) -> None:
-        pass
-
-    def _json(self, code: int, data: dict) -> None:
-        body = json.dumps(data).encode()
-        self.send_response(code)
-        self.send_header("Content-Type", "application/json")
-        self.send_header("Content-Length", str(len(body)))
-        self.end_headers()
-        self.wfile.write(body)
-
-    def do_POST(self) -> None:  # noqa: N802
-        req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
-        _Stub.calls.append(dict(req, _path=self.path))
-        if self.path.endswith("/responses"):  # 에이전트(Responses API): 처음엔 도구를 부르고, 결과를 받으면 답한다
-            items = req["input"] if isinstance(req["input"], list) else []
-            if any(i.get("type") == "function_call_output" for i in items):
-                out = [{"type": "message", "id": "msg_1", "role": "assistant", "status": "completed",
-                        "content": [{"type": "output_text", "text": "도구 결과를 봤어요.", "annotations": []}]}]
-            else:
-                out = [{"type": "function_call", "id": "fc_1", "call_id": "call_1", "status": "completed",
-                        "name": req["tools"][0]["name"], "arguments": json.dumps({"text": "action"})}]
-            self._json(200, {"id": f"resp_{len(_Stub.calls)}", "object": "response", "created_at": 0,
-                             "model": req["model"],
-                             "status": "completed", "output": out, "parallel_tool_calls": True,
-                             "tool_choice": "auto", "tools": [],
-                             "usage": {"input_tokens": 10, "output_tokens": 5, "total_tokens": 15,
-                                       "input_tokens_details": {"cached_tokens": 0},
-                                       "output_tokens_details": {"reasoning_tokens": 0}}})
-            return
-        msg = {"role": "assistant", "content": json.dumps({"lines": [{"id": 1, "ko": "안녕"}]}, ensure_ascii=False)}
-        self._json(200, {"id": "x", "object": "chat.completion", "created": 0, "model": req["model"],
-                         "choices": [{"index": 0, "message": msg, "finish_reason": "stop"}],
-                         "usage": {"prompt_tokens": 10, "completion_tokens": 5, "total_tokens": 15}})
-
+# ---------------------------------------------------------------- LLM 계층: Claude 키
 
 class _Env:
     """시험 동안만 환경변수를 바꾼다(None 은 지움)."""
@@ -184,60 +144,18 @@ class _Env:
                 os.environ[k] = v
 
 
-def test_llm_provider_choice() -> None:
-    # Claude 키가 있으면 claude, 없고 OpenAI 키만 있으면 openai, 둘 다 없으면 '키가 없다'
-    with _Env(ANTHROPIC_API_KEY="a", OPENAI_API_KEY="o"):
+def test_llm_needs_claude_key() -> None:
+    # Claude 키가 있으면 ClaudeChat, 없거나 빈 값(.env 에 빈 값으로 둔 키)이면 '키가 없다'
+    with _Env(ANTHROPIC_API_KEY="a"):
         assert llm.provider() == "claude" and type(llm.chat_model()).__name__ == "ClaudeChat"
-    with _Env(ANTHROPIC_API_KEY="", OPENAI_API_KEY="o"):  # .env 에 빈 값으로 둔 키는 없는 것
-        assert llm.provider() == "openai"
-    with _Env(ANTHROPIC_API_KEY=None, OPENAI_API_KEY=None):
-        assert llm.provider() == "" and "API 키 없음" in llm.describe()
-        for call in (lambda: llm.structured("s", "u", {"type": "object"}), llm.chat_model):
+    for empty in (None, ""):
+        with _Env(ANTHROPIC_API_KEY=empty):
+            assert llm.provider() == "" and "API 키 없음" in llm.describe()
             try:
-                call()
+                llm.chat_model()
                 raise AssertionError("키 없이 불렀습니다")
             except llm.LLMError as e:
                 assert str(e) == llm.NO_KEY_HELP, e
-    with _Env(ANTHROPIC_API_KEY=None, OPENAI_API_KEY="o"):
-        real = llm.OPENAI_MODEL
-        llm.OPENAI_MODEL = ""
-        try:
-            llm.structured("s", "u", {"type": "object"})
-            raise AssertionError("모델 없이 불렀습니다")
-        except llm.LLMError as e:
-            assert "DUBAPP_OPENAI_MODEL" in str(e), e
-        finally:
-            llm.OPENAI_MODEL = real
-
-
-def test_llm_openai_structured_and_tools() -> None:
-    srv = ThreadingHTTPServer(("127.0.0.1", 0), _Stub)
-    threading.Thread(target=srv.serve_forever, daemon=True).start()
-    url = f"http://127.0.0.1:{srv.server_address[1]}/v1"
-    real = llm.OPENAI_MODEL, llm.OPENAI_AGENT_MODEL
-    llm.OPENAI_MODEL = llm.OPENAI_AGENT_MODEL = "gpt-test"
-    llm._openai_obj = None  # 가짜 서버 주소로 새로 만들게
-    try:
-        with _Env(ANTHROPIC_API_KEY=None, OPENAI_API_KEY="k", OPENAI_BASE_URL=url):
-            data, meta = llm.structured("sys", "user", {"type": "object"})
-            assert data == {"lines": [{"id": 1, "ko": "안녕"}]} and meta["backend"] == "openai", (data, meta)
-            req = _Stub.calls[-1]
-            assert req["response_format"]["type"] == "json_schema" and req["model"] == "gpt-test", req
-            assert req["_path"].endswith("/chat/completions") and req["reasoning_effort"] == llm.OPENAI_EFFORT, req
-            from langchain_openai import ChatOpenAI
-            assert isinstance(llm.chat_model(), ChatOpenAI)
-            with llm.turn_deadline(100):
-                assert llm._deadline_kwargs({})["timeout"] <= 50  # 한 번 다시 해도 마감 안
-            out = intake_agent.run(VID, "챕터 알려줘", CTX, [])
-            assert out["tools"] == ["video_overview"] and out["reply"] == "도구 결과를 봤어요.", out
-            agent_req = _Stub.calls[-1]
-            assert agent_req["_path"].endswith("/responses") and agent_req["model"] == "gpt-test", agent_req
-            assert agent_req["reasoning"] == {"effort": llm.OPENAI_AGENT_EFFORT}, agent_req
-            assert any(i.get("type") == "function_call_output" for i in agent_req["input"]), agent_req["input"]
-    finally:
-        llm.OPENAI_MODEL, llm.OPENAI_AGENT_MODEL = real
-        llm._openai_obj = None
-        srv.shutdown()
 
 
 def test_rrf_and_search() -> None:
@@ -348,21 +266,6 @@ def test_claude_chat_api_messages() -> None:
                 pass
     finally:
         llm._create = real
-
-
-def test_api_schema_for_structured_output() -> None:
-    # 구조화 출력: 모든 object 에 additionalProperties false, 안 받는 배열·글자 제약은 뺀다(속성 이름은 그대로)
-    s = {"type": "object", "properties": {
-        "lines": {"type": "array", "minItems": 1, "items": {"type": "object", "properties": {
-            "candidates": {"type": "array", "items": {"type": "string"}, "minItems": 3, "maxItems": 3},
-            "format": {"type": "string", "maxLength": 5}}}}}}
-    out = llm.api_schema(s)
-    item = out["properties"]["lines"]["items"]
-    assert out["additionalProperties"] is False and item["additionalProperties"] is False, out
-    assert out["properties"]["lines"]["minItems"] == 1, out
-    assert item["properties"]["candidates"] == {"type": "array", "items": {"type": "string"}}, item
-    assert item["properties"]["format"] == {"type": "string"}, item
-    assert "additionalProperties" not in s, s  # 원본 스키마는 바꾸지 않는다
 
 
 def test_history_merges_consecutive_agent_messages() -> None:
@@ -592,65 +495,131 @@ def test_front_stages_subprocess() -> None:
          pipeline.media.stage0_extract_media) = real
 
 
-# ---------------------------------------------------------------- 번역: 시작 전 대화의 번역 요구를 그대로 넣고 한 번에
+# ---------------------------------------------------------------- 번역: 번역단(대본 전체를 한 번에) + 검사단(CED → CETC → 수정)
 
-def test_translator_payload_has_style() -> None:
-    import asyncio
+class _FakeTranslator:
+    """번역단·검사단이 부르는 순서대로 정해 둔 답을 돌려주는 가짜 모델(translator.Claude 자리)."""
 
-    import claude_translate
+    def __init__(self, answers: list[str]) -> None:
+        self.answers, self.prompts = list(answers), []
+        self.tokens_in = self.tokens_out = 0
 
-    seen = []
+    def __call__(self, prompt: str, max_tokens: int) -> dict:
+        self.prompts.append(prompt)
+        return {"text": self.answers.pop(0), "stop_reason": "end_turn"}
 
-    def fake(system, user, schema, *, thinking=False, purpose=""):
-        req = json.loads(user)
-        seen.append(req)
-        return {"lines": [{"id": x["id"], "candidates": ["가", "나", "다"]} for x in req["lines"]]}, {"duration_s": 0}
+    def cost(self) -> float:
+        return 0.0
 
-    real = llm.structured
-    llm.structured = fake
+
+def _asr_segments() -> list[dict]:
+    return json.loads((SAMPLE / "manifest_asr.json").read_text(encoding="utf-8"))["segments"]
+
+
+def _first_answer(segs: list[dict], **extra: dict) -> str:
+    """번역단 답: 1번 섹션(맥락 분석) → 2번 섹션 → 마지막에 최종 번역 JSON 배열."""
+    final = [{"segment_id": s["segment_id"], "translation_ko": f"대사 {s['segment_id']}", **extra.get(str(s["segment_id"]), {})}
+             for s in segs]
+    return "1. 맥락 분석\n물리 강연, 화자 한 명.\n\n2. 줄마다 단서\n없음\n\n최종 번역:\n" + json.dumps(final, ensure_ascii=False)
+
+
+def test_dub_translation_translate_then_check() -> None:
+    from pipeline.translate import translator as tr
+
+    quiet = lambda m: None  # noqa: E731
+    segs = _asr_segments()
+    ced = [{"segment_id": i, "error": "의심"} for i in (2, 3, 4)]
+    cetc = [{"segment_id": 2, "label": "NUM", "reason": "숫자"}, {"segment_id": 3, "label": "NOT", "reason": "괜찮음"},
+            {"segment_id": 4, "label": "SEN", "reason": "뜻이 뒤집힘"}]
+    fix = [{"segment_id": 2, "translation_ko": "고친 대사 2"}, {"segment_id": 3, "translation_ko": "고친 대사 3"},
+           {"segment_id": 4, "translation_ko": "This explains the fix"}]
+    m = _FakeTranslator([_first_answer(segs, **{"1": {"asr_suspect": "Feynman?"}}),
+                         *(json.dumps(x, ensure_ascii=False) for x in (ced, cetc, fix))])
+    steps = []
+    rows, log = tr.run(m, segs, say=quiet, on_step=steps.append)
+    assert steps == ["translate", "ced", "cetc", "fix"] and log["lang"] == "en", (steps, log["lang"])
+    by = {r["segment_id"]: r for r in rows}
+    assert by[2]["translation_ko"] == "고친 대사 2" and by[2]["translation_before_revision"] == "대사 2", by[2]
+    assert by[2]["cetc"] == {"label": "NUM", "reason": "숫자"}, by[2]
+    assert by[3]["translation_ko"] == "대사 3" and "cetc" not in by[3], by[3]  # 검사자 B 가 NOT 이면 안 고침
+    assert by[4]["translation_ko"] == "대사 4" and by[4]["cetc"]["label"] == "SEN", by[4]  # 영어 설명이 섞인 수정은 버림
+    assert "translation_before_revision" not in by[4] and by[1]["asr_suspect"] == "Feynman?", (by[4], by[1])
+    assert all(r["source_en"] == s["source_en"] for r, s in zip(rows, segs))
+    # 프롬프트: 자리({{…}})는 다 채우고 '//' 설명 줄은 보내지 않는다. 대본 줄은 [번호] | 화자 | 목표 음절 | 원문
+    assert all("{{" not in p and not any(x.lstrip().startswith("//") for x in p.splitlines()) for p in m.prompts)
+    s1 = segs[0]
+    assert f"[1] | {s1['speaker_id']} | {s1['target_ko_syllables']} | {s1['source_en']}" in m.prompts[0]
+    assert "물리 강연" in m.prompts[1] and "줄마다 단서" not in m.prompts[1]  # 검사단에는 맥락 분석(1번 섹션)만
+
+    # 원문 글자가 한자면 중국어 프롬프트. 검사자 A 가 오류 없다고 하면 호출 2번으로 끝
+    zh = [{"segment_id": 1, "source_en": "我们今天讨论物理学的基本原理", "target_ko_syllables": 10}]
+    m = _FakeTranslator([json.dumps([{"segment_id": 1, "translation_ko": "물리"}]), "[]"])
+    rows, log = tr.run(m, zh, say=quiet)
+    want = tr.fill(tr.read_prompt(tr.PROMPTS_ROOT / "chinese", "step1_translate.txt"),
+                   transcript="[1] | SPEAKER | 10 | 我们今天讨论物理学的基本原理")
+    assert log["lang"] == "zh" and m.prompts[0] == want and len(m.prompts) == 2, log
+    assert rows[0]["translation_ko"] == "물리" and log["ced"] == [], (rows, log)
+
+    # 앞단(전사)이 알려 준 언어를 따른다(표기가 달라도 됨). en·zh 밖이면 프롬프트가 없어 멈춘다
+    assert tr.choose_language(zh, "source_en", "zh-CN", quiet) == "zh"
+    assert tr.choose_language(segs, "source_en", "English", quiet) == "en"
+    assert tr.choose_language(zh, "source_en", "en", quiet) == "en"  # 글자와 달라도 앞단 값
     try:
-        tr = claude_translate.make_cli_translator(title="Ep 3", style="친근한 반말로", salt="t")
-        segs = [{"segment_id": 1, "source_en": "knife is gone.", "allowed_duration_sec": 2, "target_ko_syllables": 8},
-                {"segment_id": 2, "source_en": "give me that.", "allowed_duration_sec": 2, "target_ko_syllables": 8}]
-        asyncio.run(tr(segs, glossary={"TED": "테드"}))
-    finally:
-        llm.structured = real
-    req = seen[0]
-    assert req["style_request"] == "친근한 반말로" and req["glossary"] == {"TED": "테드"}, req
-    assert len(seen) == 1 and [x["id"] for x in req["lines"]] == [1, 2], seen  # 점검·고치기 없이 한 번
-    assert all(set(x) == {"id", "en", "seconds", "target_syllables"} for x in req["lines"]), req["lines"]
-    assert segs[0]["generated_candidates"] == ["가", "나", "다"]
+        tr.choose_language(segs, "source_en", "ja", quiet)
+        raise AssertionError("지원하지 않는 언어를 넘겼습니다")
+    except tr.TranslateError:
+        pass
+
+    # 답에 빠진 줄이 있으면 멈춘다
+    try:
+        tr.run(_FakeTranslator([_first_answer(segs[:1]), "[]"]), segs[:2], say=quiet)
+        raise AssertionError("빠진 줄을 넘겼습니다")
+    except tr.TranslateError as e:
+        assert "2번 줄" in str(e), e
 
 
-def test_stage_translate_uses_job_style() -> None:
-    import pipeline.translate as s3
+def test_stage_translate_uses_dub_translation() -> None:
     import worker
+    from pipeline.translate import translator as tr
 
     job_dir = make_job(f"{VID}_210-240")
     work = job_dir / "work"
-    write_json_atomic(work / "manifest_asr.json", {"segments": chat_log.load_script(job_dir)})
-    seen = {}
+    segs = _asr_segments()
+    write_json_atomic(work / "manifest_asr.json", {"segments": segs})
+    made = []
 
-    def fake_rerank(segs_, **kw):
-        seen["glossary"] = kw.get("glossary")
-        seen["translator"] = s3.translate_all_segments_with_claude
-        for x in segs_:
-            x["translated_ko"] = "번역"
+    class FakeClaude(_FakeTranslator):
+        def __init__(self, model: str, say) -> None:
+            super().__init__([_first_answer(segs), "[]"])
+            made.append(model)
 
     class P:
-        def update(self, *a, **k):
-            pass
+        def __init__(self) -> None:
+            self.seen = []
 
-    real = s3.stage3_translate_and_rerank, s3.translate_all_segments_with_claude
-    s3.stage3_translate_and_rerank = fake_rerank
+        def update(self, frac=None, detail=None) -> None:
+            self.seen.append(detail)
+
+    real = tr.Claude
+    tr.Claude = FakeClaude
     try:
-        st = {"title": "Ep 4"}
-        worker.stage_translate({"style": "반말로"}, work, st, P(), 0)
+        with _Env(ANTHROPIC_API_KEY="k"):
+            p = P()
+            worker.stage_translate({}, work, {}, p, 0)
+        with _Env(ANTHROPIC_API_KEY=None):  # 키가 없으면 모델을 부르지 않고 알린다
+            try:
+                worker.stage_translate({}, work, {}, P(), 0)
+                raise AssertionError("키 없이 번역했습니다")
+            except worker.StageError as e:
+                assert str(e) == llm.NO_KEY_HELP, e
     finally:
-        s3.stage3_translate_and_rerank, s3.translate_all_segments_with_claude = real
-    assert seen["glossary"] == {} and "style_agent" not in st, (seen, st)
-    assert all(x["translated_ko"] == "번역" for x in chat_log.load_script(job_dir))
-    assert not (work / "s3_agent").exists()  # 지침·점검 단계 없음
+        tr.Claude = real
+    out = chat_log.load_script(job_dir)
+    assert [x["translated_ko"] for x in out] == [f"대사 {s['segment_id']}" for s in segs], out
+    assert all("translation_ko" not in x for x in out) and made == [worker.CLAUDE_MODEL], made
+    log = read_json(work / "s3_translate" / "log.json")
+    assert log["lang"] == "en" and [c["step"] for c in log["calls"]] == ["translate", "ced"], log
+    assert p.seen == [f"{len(segs)}문장 대본 전체 번역 중", "검사: 오류가 있는 줄 찾는 중"], p.seen
 
 
 def test_script_view_is_read_only() -> None:
