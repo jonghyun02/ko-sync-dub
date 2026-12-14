@@ -1,64 +1,128 @@
-# 더빙 번역: 번역단 + 검사단 (영어·중국어 → 한국어)
+# dub_translation — 영상 → 전사 → 한국어 더빙 번역 (EN·ZH 자동 판단)
 
-영상의 전사 대본을 한국어 더빙 대사로 번역한다. 번역 논문 3편의 방법을 **번역 프롬프트 하나**에 합치고(번역단), 번역과 분리된 **독립 검사자 두 명**이 치명적 오류를 확인해 고친다(검사단).
-모델은 Claude Haiku 5.5이고, 추론(thinking)은 끈다.
-
-## 순서 (노트북 하나: `dub_translation.ipynb`)
+> **한 줄 요약**: Colab 노트북 하나(`dub_translation.ipynb`)로 **음성 분리 → Whisper 전사 → Claude 번역 + 독립 검수**까지 한 번에. 원문이 영어인지 중국어인지 **자동으로 판단**해서 맞는 설정·프롬프트로 갈아탄다.
 
 ```
-영상 ─▶ 음성 분리 ─▶ 언어 판단 + 전사 ─▶ 언어 판단 + 번역 + 검수 ─▶ <영상이름>_transcript_ko.json
-        (Cell 3)      (Cell 4~5)           (Cell 6~8, 전사 결과를 그대로 이어받음)
+video.mp4 ─▶ [Demucs] 목소리 분리 ─▶ [Whisper] 언어 판단 + 전사 ─▶ [Claude] 언어 판단 + 번역 ─▶ [Claude] 검수(CED→CETC→수정) ─▶ *_transcript_ko.json
+             Cell 3                    Cell 4~5                      Cell 6~8 (Cell 4 결과를 메모리로 그대로 이어받음)
 ```
 
-| 파일 | 하는 일 |
-|---|---|
-| `dub_translation.ipynb` | Colab 노트북 하나로 전부: 영상 → 음성 분리(Demucs) → **언어 자동 판단** → Whisper 전사 (팀 파이프라인 Stage 0~2 코드) → **언어 자동 판단** → 번역단 + 검사단 |
-| `prompts/english/`, `prompts/chinese/` | 번역·검사 프롬프트, 언어별 (코드와 분리해서 프롬프트만 읽고 고칠 수 있게 함. 노트북이 저장소에서 읽어 옴) |
+---
 
-### 언어 자동 판단 (영어·중국어)
-| 단계 | 판단 방법 | 판단 후 |
-|---|---|---|
-| 전사 (Cell 4) | 분리된 목소리를 Whisper가 듣고 판단 (Whisper 기본 기능, 말소리 앞 30초) | 영어 → `language='en'`, 원문 칸 `source_en` / 중국어 → `language='zh'` + 간체·문장부호 힌트, 원문 칸 `source_zh` / 그 밖의 언어 또는 판단 확신 80% 미만 → 멈추고 알림 |
-| 번역 (Cell 8) | 원문 글자를 직접 봄: 한자 수 vs 영어 단어 수 | 중국어 → `prompts/chinese/`, 영어 → `prompts/english/`. 원문 칸 이름(`source_en`/`source_zh`)과 글자가 다르면 글자를 따르고 경고 |
-
-- 판단이 틀릴 때: Cell 4 맨 위 `LANG = "en"` / `"zh"`, Cell 8 맨 위 `FORCE_LANG = "en"` / `"zh"` 로 직접 지정.
-- 확인한 것: 영어 영상 98.3%, 중국어 영상 99.7% 확신으로 맞게 판단, 잡음만 있는 소리는 61.7%라 멈춤. 번역 쪽은 예전 실행 기록 18개(영어 12·중국어 6)를 다시 돌려 언어 판단·프롬프트·출력이 글자 하나까지 같음을 확인.
-
-## 구조: 번역단 + 검사단
-
-| 단계 | 누가 | 하는 일 | 프롬프트 | 참고 논문 |
-|---|---|---|---|---|
-| ① 번역단 | 번역자 (호출 1번) | 대본 전체를 한 번에 번역. 맥락 분석(장르·인물·이름·말투) → 줄마다 앞뒤 단서 → 관용구·속어 등 현상 탐지 → 자기 점검 → 번역 | `step1_translate.txt` | #03 문맥 번역, #05 CAP |
-| ② CED | 독립 검사자 A (새 대화) | 대본 전체를 보고 치명적 오류가 있는 줄만 고름. 없으면 여기서 끝 | `step2_find_errors.txt` | #04 KNOTICED (CED) |
-| ③ CETC | 독립 검사자 B (새 대화) | ②가 고른 줄의 오류 유형 분류 (이름·숫자·감정·존댓말 등). **NOT(오류 아님)이면 고치지 않음** | `step3_confirm_error_type.txt`, `step3_error_types.json` | #04 KNOTICED (CETC) |
-| ④ 수정 | 번역자 | ②와 ③이 **모두** 오류라고 한 줄만 고침. 뜻·말투·길이는 유지 | `step4_fix.txt` | |
-
-- 영상 하나에 모델 호출 2~4번 (②에서 오류가 없으면 2번에서 끝).
-- 두 검사자가 모두 오류라고 할 때만 고치기 때문에 멀쩡한 줄을 잘못 고치는 일(과수정)이 적다.
-- 전사 오류가 의심되는 이름은 고치지 않고 `asr_suspect`로 표시만 한다.
-
-참고 논문: #03 WMT24 Chat 문맥 번역 / #04 KNOTICED 치명적 오류 검출 / #05 CAP 현상 탐지 번역
-
-## 실행 (Colab, T4 GPU)
+## 1. 빠른 시작 (Colab, T4 GPU)
 
 1. `dub_translation.ipynb` 를 Colab에서 열기 → 런타임 유형 **T4 GPU**
-2. 왼쪽 🔑(보안 비밀)에 `ANTHROPIC_API_KEY` 등록, '노트북 액세스' 켜기 (키는 노트북·화면에 남지 않음)
-3. Cell 1 실행 → `/content/dubbing_interactive_workspace/input/` 에 영상 올리기 → Cell 2 맨 위 `VIDEO_NAME` 바꾸기
-4. Cell 2 → 8 차례로 실행
+2. 왼쪽 🔑 **보안 비밀**에 `ANTHROPIC_API_KEY` 등록 → "노트북 액세스" 켜기
+3. **Cell 1** 실행 → `/content/dubbing_interactive_workspace/input/` 에 영상 업로드 → **Cell 2** 맨 위 `VIDEO_NAME` 수정
+4. **Cell 2 → 8** 순서대로 실행 → `<영상>_transcript_ko.json` 자동 다운로드
 
-결과 파일 (`output/` 폴더, 번역 결과는 자동으로 내려받아짐)
+다른 영상은 Cell 2~5, 8만 다시 돌리면 된다 (1·6·7은 한 번이면 됨).
 
-| 파일 | 내용 |
+---
+
+## 2. 파일 구성
+
+```
+dub_translation/
+├── dub_translation.ipynb        # 전체 파이프라인 (Cell 1~8)
+├── prompts/
+│   ├── english/                 # 원문이 영어일 때
+│   │   ├── step1_translate.txt          # ① 번역단
+│   │   ├── step2_find_errors.txt        # ② CED  (오류 줄 찾기)
+│   │   ├── step3_confirm_error_type.txt # ③ CETC (오류 유형 확인)
+│   │   ├── step3_error_types.json       #    CETC 라벨 정의 (TOX/SAF/NAM/NUM/SEN/POL/NOT)
+│   │   └── step4_fix.txt                # ④ 수정
+│   └── chinese/                 # 원문이 중국어일 때 (구조 동일, 원문 언어 설명·예시만 다름)
+├── .env.example                 # (로컬 실행용 빈 양식, 키 쓰지 말 것)
+└── .gitignore                   # .env, 영상·소리, 대사가 든 결과 JSON 제외
+```
+
+- 프롬프트는 코드와 **분리된 txt**. 프롬프트만 고쳐도 동작이 바뀌게 했다. `//` 로 시작하는 줄은 사람용 주석이라 모델에 안 보낸다. `{{name}}` 자리는 코드가 채운다.
+- 노트북은 프롬프트를 이 저장소에서 읽는다 (Colab에서는 Cell 6이 저장소를 `git clone --depth 1`).
+
+---
+
+## 3. 노트북 셀 구성
+
+| Cell | 하는 일 | 핵심 변수·함수 |
+|---|---|---|
+| 1 | 패키지 설치 (ffmpeg, faster-whisper, demucs …) | |
+| 2 | 영상 → 소리 추출 | `VIDEO_NAME`, `INPUT_VIDEO_PATH` |
+| 3 | Demucs(htdemucs)로 목소리/배경음 분리 | `VOCALS_WAV` |
+| 4 | **언어 판단** → faster-whisper large-v3-turbo 전사 → 줄마다 허용 시간·목표 음절 | `LANG`, `MIN_LANG_PROB` → `segments_manifest` |
+| 5 | 전사 결과 저장 | `<영상>_transcript.json` |
+| 6 | 번역 준비: `anthropic` 설치, 프롬프트 위치, API 키 | `PROMPTS_ROOT` |
+| 7 | 번역단 + 검사단 코드 (함수 정의만) | `detect_language`, `run` … |
+| 8 | **실행**: `segments_manifest` → 언어 판단 → 번역 → 검수 → 저장·다운로드 | `FORCE_LANG` → `<영상>_transcript_ko.json` |
+
+Cell 1~4는 팀 파이프라인 e2e 데모 노트북의 Stage 0~2 코드를 그대로 가져왔다 (언어 판단만 추가).
+
+---
+
+## 4. 데이터 형식
+
+**전사 결과 (Cell 4 `segments_manifest` = Cell 5 JSON = 번역 입력)**: 줄(segment) 배열
+```json
+{"segment_id": 1, "speaker_id": "SPEAKER_00", "start_sec": 0.14, "end_sec": 5.6,
+ "orig_duration_sec": 5.46, "allowed_duration_sec": 5.84,
+ "source_en": "In 2014, my beautiful wife ...",
+ "target_ko_syllables": 29}
+```
+중국어면 `source_en` 대신 `source_zh`.
+
+**번역 결과 (`*_transcript_ko.json`)**: 위 각 줄에 아래 칸이 붙는다
+
+| 칸 | 언제 | 내용 |
+|---|---|---|
+| `translation_ko` | 항상 | 최종 한국어 더빙 대사 |
+| `cetc` | 검사단이 고친 줄만 | `{"label": "NUM", "reason": "..."}` 오류 유형·이유 |
+| `translation_before_revision` | 검사단이 고친 줄만 | 고치기 전 번역 |
+| `asr_suspect` | 전사 오류가 의심되는 이름이 있을 때 | 표시만 함 (자동으로 고치지 않음) |
+
+`*_transcript_ko.log.json`: 모델에 보낸 프롬프트·응답 전문, CED/CETC 판정 (디버깅용).
+
+> 번역 코드(Cell 7)는 원문 칸을 `source_en` → `source_zh` → `source` → `text` 순서로 찾으므로, 다른 단계에서 만든 줄 배열도 그대로 넣을 수 있다.
+
+---
+
+## 5. 언어 자동 판단 (EN / ZH)
+
+| 어디서 | 방법 | 결과 |
+|---|---|---|
+| **전사** (Cell 4) | 분리된 목소리를 Whisper가 듣고 판단 (`model.transcribe(language=None)`의 `info.language`, 말소리 앞 30초) | `en` → `language='en'`, 칸 `source_en` · `zh` → `language='zh'` + 간체·문장부호 `initial_prompt`, 칸 `source_zh` |
+| **번역** (Cell 8) | 원문 글자를 직접 셈: **한자 수 vs 영어 단어 수** (한자 1자 ≈ 1단어) | 한자가 더 많으면 `prompts/chinese/`, 아니면 `prompts/english/` |
+
+- **안전장치**: Whisper 판단 확신(`language_probability`)이 `MIN_LANG_PROB = 0.80` 미만이거나 en/zh가 아니면 **전사하지 않고 멈춘다** (음악만 있음, 두 언어 섞임 등).
+- **수동 지정**: Cell 4 `LANG = "en" | "zh"`, Cell 8 `FORCE_LANG = "en" | "zh"`.
+- 칸 이름(`source_en`)과 실제 글자(중국어)가 다르면 **글자를 따르고 경고**한다.
+- 판단 후의 전사 설정·프롬프트는 예전 언어별 버전과 **완전히 같다**.
+
+| 검증 | 결과 |
 |---|---|
-| `<영상이름>_transcript.json` | 전사 결과 (줄마다 시간, 원문 `source_en`/`source_zh`, 목표 음절) |
-| `<영상이름>_transcript_ko.json` | 위 각 줄에 `translation_ko`(최종 번역)를 덧붙인 것. 검사단이 고친 줄은 `cetc`(오류 유형·이유)와 `translation_before_revision`(고치기 전 번역)이 같이 붙음 |
-| `<영상이름>_transcript_ko.log.json` | 모델에 보낸 프롬프트와 응답 전체, 검사 기록 |
+| 영어 영상 / 중국어 영상 | `en` 98.3% / `zh` 99.7% → 정상 진행 |
+| 잡음만 있는 소리 | 61.7% → 멈춤 |
+| 예전 실행 기록 18개(영어 12·중국어 6)를 통합본에 재생 | 언어 판단·프롬프트·출력 **18/18 글자 단위 동일** |
 
-비용: 영상 1~2분 기준 약 $0.003 (Claude Haiku 5.5, 추론 끔, 영상 1개에 호출 2~4번).
+---
 
-## 결과 요약
+## 6. 번역 구조: 번역단 + 검사단
 
-자동 지표(COMET-22, BERTScore KLUE)로 논문 #03 방식(같은 모델 Haiku)과 비교했다. 최종판은 3번 실행 평균이고, P는 paired bootstrap 1,000번에서 최종판이 #03보다 높았던 비율이다 (P ≥ .95면 유의).
+| 단계 | 누가 | 하는 일 | 근거 논문 |
+|---|---|---|---|
+| ① 번역단 | 번역자 (호출 1번) | **대본 전체를 한 번에** 번역: 맥락 분석(장르·인물·이름·말투) → 줄마다 앞뒤 단서 → 관용구·속어 등 현상 탐지 → 자기 점검 → 번역 | #03 WMT24 문맥 번역, #05 CAP |
+| ② CED | 독립 검사자 A (새 대화) | 치명적 오류가 있는 줄만 고름. 없으면 **여기서 끝** | #04 KNOTICED |
+| ③ CETC | 독립 검사자 B (새 대화) | ②가 고른 줄의 오류 유형 분류. `NOT`이면 안 고침 | #04 KNOTICED |
+| ④ 수정 | 번역자 | ②와 ③이 **모두** 오류라고 한 줄만 최소 수정 | |
+
+- 모델: **Claude Haiku 5.5, thinking(추론) 끔** (수업 조건상 추론형 모델 사용 금지).
+- 영상 1개에 호출 **2~4번** (오류 없으면 2번). 1~2분 영상 기준 약 **$0.003**.
+- 두 검사자가 모두 동의해야 고치므로 멀쩡한 줄을 망치는 과수정이 적다.
+
+---
+
+## 7. 결과 요약
+
+자동 지표(COMET-22, BERTScore-KLUE)로 논문 #03 방식(같은 모델)과 비교. 최종판은 3회 평균, P = paired bootstrap 1,000회에서 최종판 > #03 비율 (P ≥ .95 유의).
 
 | 영상 | 정답 번역 | #03 COMET / KLUE | 최종판 COMET / KLUE | P (COMET / KLUE) |
 |---|---|---|---|---|
@@ -69,6 +133,14 @@
 | 중국어 인터뷰 (자막 원문) | 직접 번역 | 78.50 / 66.30 | **86.52 / 77.10** | 1.00 / 1.00 |
 | 중국어 인터뷰 (Whisper 원문) | 직접 번역 | 85.90 / 73.88 | **89.20 / 77.36** | .999 / .958 |
 
-- 영어 영상 4개 모두 COMET·KLUE 둘 다 #03보다 유의하게 높았다.
-- 검사단을 붙여도 점수는 거의 같았다(4개 평균 85.31 → 85.27). 대신 뜻이 뒤집힌 오역을 바로잡는 안전장치 역할을 한다. 영상 4개 × 3번 실행에서 고친 줄은 6줄(1.1%)이다.
-- 실험에 쓴 영상·자막·전사는 저작권 때문에 저장소에 넣지 않았다.
+- 영어 영상 4개 모두 COMET·KLUE 둘 다 #03보다 유의하게 높음.
+- 검사단은 점수를 거의 바꾸지 않음(85.31 → 85.27). 대신 **뜻이 뒤집힌 오역을 잡는 안전장치** (4영상×3회에서 6줄 = 1.1% 수정).
+- 실험 영상·자막·전사는 저작권 때문에 저장소에 넣지 않았다.
+
+---
+
+## 8. 주의
+
+- **API 키는 절대 커밋하지 말 것.** Colab은 🔑 보안 비밀, 로컬은 `.env`(gitignore됨). 노트북은 출력(output)을 지운 상태로 커밋.
+- 전사 결과·번역 결과 JSON에는 영상 대사가 들어 있어 `.gitignore`로 막아 두었다.
+- `speaker_id`는 현재 Cell 4가 `SPEAKER_00` 하나로 둔다 (화자 분리 미포함).
