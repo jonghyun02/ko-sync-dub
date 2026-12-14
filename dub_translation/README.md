@@ -90,11 +90,12 @@ Cell 1~4는 팀 파이프라인 e2e 데모 노트북의 Stage 0~2 코드를 그�
 | 어디서 | 방법 | 결과 |
 |---|---|---|
 | **전사** (Cell 4) | 분리된 목소리를 Whisper가 듣고 판단 (`model.transcribe(language=None)`의 `info.language`, 말소리 앞 30초) | `en` → `language='en'`, 칸 `source_en` · `zh` → `language='zh'` + 간체·문장부호 `initial_prompt`, 칸 `source_zh` |
-| **번역** (Cell 8) | 원문 글자를 직접 셈: **한자 수 vs 영어 단어 수** (한자 1자 ≈ 1단어) | 한자가 더 많으면 `prompts/chinese/`, 아니면 `prompts/english/` |
+| **번역** (Cell 8) | ① `FORCE_LANG` → ② **앞단(전사)이 알려 준 언어** (`DETECTED_LANG`) → ③ 둘 다 없을 때만 원문 글자를 직접 셈: 한자 수 vs 영어 단어 수 (한자 1자 ≈ 1단어) | `zh` → `prompts/chinese/`, `en` → `prompts/english/` (`zh-CN`, `English` 같은 표기도 받음) |
 
 - **안전장치**: Whisper 판단 확신(`language_probability`)이 `MIN_LANG_PROB = 0.80` 미만이거나 en/zh가 아니면 **전사하지 않고 멈춘다** (음악만 있음, 두 언어 섞임 등).
 - **수동 지정**: Cell 4 `LANG = "en" | "zh"`, Cell 8 `FORCE_LANG = "en" | "zh"`.
-- 칸 이름(`source_en`)과 실제 글자(중국어)가 다르면 **글자를 따르고 경고**한다.
+- 앞단 값과 원문 글자가 달라 보이면 **앞단 값을 따르고 경고**한다. 앞단이 en/zh 밖의 언어(예: `ja`)를 주면 프롬프트가 없으므로 **멈춘다**.
+- 앞단 값 없이 글자로 판단할 때, 칸 이름(`source_en`)과 실제 글자(중국어)가 다르면 **글자를 따르고 경고**한다.
 - 판단 후의 전사 설정·프롬프트는 예전 언어별 버전과 **완전히 같다**.
 
 | 검증 | 결과 |
