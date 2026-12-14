@@ -1,14 +1,12 @@
 // 사이드 패널(더빙 창). 대본 보여 주기와 결과 버튼 셋만 한다(요구사항 대화·입력칸 없음).
-// 1) 시작 전: 가운데 마이크만 있다. 누르면 지금 영상을 더빙한다. 대본 확인에서 멈추지 않고 끝까지 간다.
-//    구간은 쇼츠나 90초 이하 영상이면 처음부터 끝까지, 그 밖은 지금 보는 위치부터 30초. 입모양까지 만든다.
+// 1) 시작 전: 가운데 마이크와 선택(구간: 영상 전체 또는 일부분의 시작·끝, 입모양 맞추기)이 있다.
+//    마이크를 누르면 고른 대로 지금 영상을 더빙한다. 대본 확인에서 멈추지 않고 끝까지 간다.
 // 2) 진행: 받기·분리·받아쓰기·번역 진행률을 보여 주다가 번역이 끝나면 대본을 보여 준다(보기만, 줄을 누르면 영상이 그 위치로).
 // 3) 끝: 아래 버튼(영상 위, 새 탭, 자막)이 켜진다. 다 만들기 전에는 꺼져 있다.
 // 서버는 이 PC(127.0.0.1) 또는 Tailscale 로 이어진 데스크톱(settings.js)이고, 오른쪽 위 ⚙ 에서 바꾼다(시연판).
 // 끝나면 결과 재생 화면을 새 탭으로도 연다(설정 화면에서 끌 수 있음).
 const START_HINT = 'docker compose up -d';
-const SHORT_SEC = 90;   // 이 길이 이하의 영상(과 쇼츠)은 처음부터 끝까지
-const CLIP_SEC = 30;    // 그보다 긴 영상은 지금 위치부터 이만큼
-const LIPSYNC = true;   // 입모양까지 만든다
+const CLIP_SEC = 30;    // '일부분'을 고르면 지금 위치부터 이만큼을 미리 채워 둔다
 const START_WAIT_MS = 15000;  // 시작을 보낸 뒤 영상 탭이 작업을 붙여 올 때까지 마이크를 '시작하는 중'으로 둔다
 const $ = (id) => document.getElementById(id);
 // 작업 id(<영상 id>_<시작>-<끝>)에서 영상 id. 영상 id 에도 '_' 가 들어가므로 앞에서 자르지 않고 뒤의 구간을 뗀다
@@ -122,6 +120,7 @@ async function load() {
     P.scriptKey = '';
     P.err = P.netErr = '';
     P.view = null;
+    $('startIn').value = $('endIn').value = '';  // 다른 영상의 시각을 끌고 가지 않게(전체/일부분·입모양은 그대로)
   }
   if (!what || what.mode === 'idle') {
     P.mode = what ? 'idle' : null;
@@ -170,6 +169,8 @@ function renderIdle() {
   mic.disabled = !P.video || waiting;
   mic.classList.toggle('busy', waiting);
   mic.title = P.video ? '누르면 이 영상을 한국어로 더빙합니다' : '유튜브 영상·쇼츠에서 쓸 수 있어요';
+  $('opts').hidden = !P.video;
+  for (const el of $('opts').elements) el.disabled = waiting;
   setCaption(waiting ? '시작하는 중…' : P.err || (P.video ? '' : '유튜브 영상·쇼츠를 열면 더빙할 수 있어요.'), P.err && !waiting ? 'err' : '');
 }
 
@@ -197,6 +198,7 @@ function renderJob() {
   const done = !!v && !active && st.state === 'done';
   const stopped = !!v && !active && !done;  // 멈춤·취소, 또는 예전 방식으로 대본에서 멈춘 작업
   $('head').hidden = false;
+  $('opts').hidden = true;
   $('title').textContent = v?.title || P.job.title || P.job.id;
   $('meta').textContent = v ? `${rangeText(v.start, v.end)} · 입모양 ${P.job.lipsync ? 'O' : 'X'}` : '';
 
@@ -258,16 +260,71 @@ function renderScript(v) {
   }));
 }
 
-// ------------------------------------------------------------ 시작·이어서 만들기
-// 구간: 쇼츠·짧은 영상은 통째로, 긴 영상은 지금 위치부터 30초(끝 가까이면 마지막 30초)
-function pickRange(info) {
-  const dur = info.duration;  // 모르면 null
-  if (info.platform === 'shorts' || (dur && dur <= SHORT_SEC)) return { start: 0, end: null };
-  let start = Math.max(0, Math.floor(info.current_time || 0));
-  if (dur && start > dur - CLIP_SEC) start = Math.max(0, Math.floor(dur) - CLIP_SEC);
-  const end = start + CLIP_SEC;
-  return { start, end: dur && end >= dur ? null : end };
+// ------------------------------------------------------------ 시작 전 선택: 구간·입모양
+// 시각 글자 → 초. '1:23', '1:02:03', '83' 을 받는다. 비었으면 '' , 잘못 쓰면 null
+function parseTime(text) {
+  const t = String(text || '').trim();
+  if (!t) return '';
+  if (!/^\d+(?::\d{1,2}){0,2}$/.test(t)) return null;
+  const parts = t.split(':').map(Number);
+  if (parts.slice(1).some((n) => n >= 60)) return null;
+  return parts.reduce((acc, n) => acc * 60 + n, 0);
 }
+
+const isPart = () => $('opts').elements.range.value === 'part';
+
+// '일부분'으로 바꾸면 두 칸이 비어 있을 때 지금 보는 위치부터 30초를 채워 둔다(고쳐 쓸 수 있음)
+async function onRangeChange() {
+  $('partRow').hidden = !isPart();
+  P.err = '';
+  if (!isPart() || $('startIn').value || $('endIn').value || !P.video) { render(); return; }
+  const info = await sendTo(P.video.tabId, { type: 'ksd-video-info', vid: P.video.vid });
+  if (info && !info.moved && !info.ad && !$('startIn').value && !$('endIn').value) {
+    const dur = info.duration;
+    let start = Math.max(0, Math.floor(info.current_time || 0));
+    if (dur && start > dur - CLIP_SEC) start = Math.max(0, Math.floor(dur) - CLIP_SEC);
+    const end = start + CLIP_SEC;
+    $('startIn').value = fmt(start);
+    $('endIn').value = dur && end >= dur ? '' : fmt(end);
+  }
+  render();
+}
+
+// '현재 위치를 시작으로': 영상에서 지금 보는 위치를 시작 칸에 넣는다. 끝이 그보다 앞이면 끝을 그 뒤 30초로 옮긴다
+async function useCurrentAsStart() {
+  if (!P.video) return;
+  const info = await sendTo(P.video.tabId, { type: 'ksd-video-info', vid: P.video.vid });
+  P.err = '';
+  if (!info) P.err = '영상 위치를 읽지 못했어요. 영상 페이지를 새로고침한 뒤 다시 눌러 주세요.';
+  else if (info.moved) P.err = '다른 영상으로 넘어갔어요.';
+  else if (info.ad) P.err = '광고가 끝난 뒤 다시 눌러 주세요.';
+  else {
+    const start = Math.max(0, Math.floor(info.current_time || 0));
+    $('startIn').value = fmt(start);
+    const end = parseTime($('endIn').value);
+    if (typeof end === 'number' && end <= start) {
+      const next = start + CLIP_SEC;
+      $('endIn').value = info.duration && next >= info.duration ? '' : fmt(next);
+    }
+  }
+  render();
+}
+
+// 고른 구간: { start, end } 또는 { error }. end 가 null 이면 끝까지
+function pickRange(info) {
+  if (!isPart()) return { start: 0, end: null };
+  const start = parseTime($('startIn').value);
+  const end = parseTime($('endIn').value);
+  if (start === null || end === null) return { error: '시각은 1:23 이나 83(초)처럼 적어 주세요.' };
+  const s = start === '' ? 0 : start;
+  const e = end === '' ? null : end;
+  const dur = info.duration;  // 모르면 null
+  if (dur && s >= dur) return { error: `시작이 영상 길이(${fmt(dur)})보다 뒤예요.` };
+  if (e != null && e <= s) return { error: '끝은 시작보다 뒤여야 해요.' };
+  return { start: s, end: e != null && dur && e >= dur ? null : e };
+}
+
+// ------------------------------------------------------------ 시작·이어서 만들기
 
 async function startDub() {
   if (P.starting || !P.mode) return;
@@ -284,7 +341,11 @@ async function startDub() {
     else if (info.moved) err = '다른 영상으로 넘어갔어요. 지금 영상에서 다시 눌러 주세요.';
     else if (info.ad) err = '광고가 끝난 뒤 다시 눌러 주세요.';
     else if (info.is_live) err = '라이브 방송은 더빙할 수 없어요.';
-    else req = { vid, lipsync: LIPSYNC, ...pickRange(info) };
+    else {
+      const range = pickRange(info);
+      if (range.error) err = range.error;
+      else req = { vid, lipsync: $('lipsyncIn').checked, start: range.start, end: range.end };
+    }
   } else {
     // 멈춘 작업을 같은 구간·설정으로 다시 넣는다(서버가 끝난 단계는 건너뜀). 구간은 작업 id(<영상>_<시작>-<끝|end>)에서 읽는다
     const m = /_(\d+)-(\d+|end)$/.exec(P.job.id);
@@ -333,6 +394,12 @@ function toggleSubs() {
 
 $('mic').addEventListener('click', startDub);
 $('retry').addEventListener('click', startDub);
+$('opts').addEventListener('change', (e) => { if (e.target.name === 'range') onRangeChange(); });
+$('opts').addEventListener('submit', (e) => e.preventDefault());
+$('nowBtn').addEventListener('click', useCurrentAsStart);
+$('partRow').addEventListener('keydown', (e) => {  // 시각 칸에서 Enter
+  if (e.key === 'Enter' && e.target.tagName === 'INPUT') { e.preventDefault(); startDub(); }
+});
 $('overlayBtn').addEventListener('click', openOverlay);
 $('tabBtn').addEventListener('click', openResultTab);
 $('subBtn').addEventListener('click', toggleSubs);
