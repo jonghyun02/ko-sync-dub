@@ -1,4 +1,5 @@
-// 더빙 서버 주소와 '끝나면 새 탭으로 열기' 설정. 서비스 워커·사이드 패널·결과 재생 화면·설정 화면이 같이 쓴다.
+// 더빙 서버 주소, '끝나면 새 탭으로 열기', 자막 켬/끔(사이드 패널의 '자막' 버튼) 설정.
+// 서비스 워커·사이드 패널·결과 재생 화면·설정 화면이 같이 쓴다.
 // 서버는 같은 PC 의 더빙 서버다. 주소는 .env 의 DUB_PORT 로 포트를 바꿨을 때만 설정 화면에서 고친다.
 const KSD_LOCAL_SERVER = 'http://127.0.0.1:8765';
 
@@ -19,7 +20,7 @@ function ksdNormServer(text) {
 }
 
 async function ksdSettings() {
-  const s = await chrome.storage.local.get(['server', 'autoOpen']);
+  const s = await chrome.storage.local.get(['server', 'autoOpen', 'subs']);
   const server = ksdNormServer(s.server) || KSD_LOCAL_SERVER;
-  return { server, autoOpen: s.autoOpen !== false };
+  return { server, autoOpen: s.autoOpen !== false, subs: s.subs === true };
 }

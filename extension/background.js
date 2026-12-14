@@ -1,8 +1,8 @@
 // 유튜브 페이지(공개 사이트)에서 바로 더빙 서버를 부르면 CORS·로컬 네트워크 접근 제한에 걸린다.
 // 확장 서비스 워커가 대신 불러 준다(host_permissions 로 허용된 주소만).
 // 서버는 이 PC 의 더빙 서버(기본 127.0.0.1:8765, 설정 화면에서 포트를 바꿀 수 있음)다.
-// 그리고 사이드 패널(더빙 에이전트 대화창)을 열고, 탭마다 지금 보고 있는 영상·더빙 작업을 기억해 패널에 알려 준다.
-// 더빙이 끝나면 서버의 결과 재생 화면(/play/…)을 새 탭으로 연다.
+// 그리고 사이드 패널(더빙 창)을 열고, 탭마다 지금 보고 있는 영상·더빙 작업을 기억해 패널에 알려 준다.
+// 더빙이 끝나면 서버의 결과 재생 화면(/play/…)을 새 탭으로 연다. 자막 켬/끔은 열린 결과 탭에도 바로 반영한다.
 importScripts('settings.js');
 
 // 툴바의 확장 아이콘을 눌러도 사이드 패널이 열리게
@@ -48,7 +48,9 @@ async function playUrlOk(url) {
     && /\/play\/[A-Za-z0-9_.-]+\/result(_ls)?\.mp4\?t=[A-Za-z0-9_-]+$/.test(url);
 }
 
+// url 은 playUrlOk 를 지난 주소. 자막을 켜 두었으면 자막을 켠 화면으로 연다(서버가 &sub=1 을 보고 자막을 기본으로 켬)
 async function openPlayTab(url, nearTab) {
+  if ((await ksdSettings()).subs) url += '&sub=1';
   if (nearTab?.index != null) {  // 영상 탭 바로 옆에. 그 창이 그사이 닫혔으면 아래로
     try {
       await chrome.tabs.create({ url, active: true, index: nearTab.index + 1, windowId: nearTab.windowId });
@@ -167,12 +169,12 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return false;
   }
 
-  if (msg.type === 'ksd-watch' && validJobId(msg.job_id)) {  // 대화창이 진행 중인 작업을 봤음(대화창은 서버를 직접 부른다)
+  if (msg.type === 'ksd-watch' && validJobId(msg.job_id)) {  // 사이드 패널이 진행 중인 작업을 봤음(패널은 서버를 직접 부른다)
     serial(() => addWatch(msg.job_id, msg.lipsync));
     return false;
   }
 
-  if (msg.type === 'ksd-open-tab') {  // '▶ 결과 보기'(새 탭)
+  if (msg.type === 'ksd-open-tab') {  // 사이드 패널의 '새 탭'
     playUrlOk(msg.url).then((ok) => (ok ? openPlayTab(msg.url, sender.tab) : false))
       .then((opened) => sendResponse({ ok: !!opened }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
@@ -216,6 +218,25 @@ chrome.tabs.onRemoved.addListener((tabId) => {
   chrome.storage.session.get('last').then(({ last }) => {
     if (last?.tabId === tabId) chrome.storage.session.set({ last: { ...last, tabId: null } });
   });
+});
+
+// 자막 켬/끔: 이미 열린 결과 탭(서버의 /play/…)의 자막도 바로 바꾼다. 영상 위 재생 화면은 스스로 저장소를 보고 따른다.
+async function applySubsToPlayTabs(on) {
+  const { server } = await ksdSettings();
+  for (const t of await chrome.tabs.query({})) {
+    if (!t.url?.startsWith(`${server}/play/`)) continue;  // 서버 주소 권한이 있는 탭만 주소가 보인다
+    chrome.scripting.executeScript({
+      target: { tabId: t.id },
+      func: (show) => {
+        for (const tr of document.querySelector('video')?.textTracks || []) tr.mode = show ? 'showing' : 'hidden';
+      },
+      args: [on],
+    }).catch(() => {});
+  }
+}
+
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.subs) applySubsToPlayTabs(changes.subs.newValue === true).catch(() => {});
 });
 
 // 서버를 바꾸면 이전 서버의 작업 기억(탭별 작업·마지막 작업·지켜보던 작업)은 버린다: 새 서버에는 그 작업이 없다.

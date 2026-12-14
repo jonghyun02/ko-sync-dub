@@ -22,7 +22,8 @@ API (POST 는 머리글 X-Dubapp: 1 이 있어야 받는다. 다른 사이트가
 
 영상 id 는 유튜브(일반·쇼츠) 11자 id.
   GET  /media/<id>/<result.mp4|result_ls.mp4>?t=   (Range 지원, &dl=1 이면 파일로 받기)
-  GET  /play/<id>/<file>?t=      새 탭용 재생 화면(확장이 작업이 끝나면 이 주소를 새 탭으로 연다)
+  GET  /media/<id>/subs.vtt?t=   한국어 자막(대본으로 만든 WebVTT, 결과 영상 기준 시각)
+  GET  /play/<id>/<file>?t=      새 탭용 재생 화면(확장이 작업이 끝나면 이 주소를 새 탭으로 연다). &sub=1 이면 자막을 켜고 연다
   GET  /                         다 만든 더빙 목록(재생 화면으로 가는 링크)
 """
 
@@ -66,6 +67,7 @@ VID_PAT = r"[A-Za-z0-9_-]{11}"
 JOB_ID_RE = re.compile(rf"^(?P<vid>{VID_PAT})_\d+-(?:\d+|end)$")
 VIDEO_ID_RE = re.compile(rf"^{VID_PAT}$")
 RESULT_FILES = {"result.mp4", "result_ls.mp4"}
+SUBS_FILE = "subs.vtt"
 # 이 PC 를 가리키는 Host 머리글. 컨테이너면 호스트 쪽 포트(PUBLIC_PORT)도
 LOCAL_HOSTS = {f"{h}:{p}" for h in ("127.0.0.1", "localhost", "[::1]") for p in {PORT, PUBLIC_PORT}}
 EXIT_LOCKED = 3  # worker: 같은 작업 폴더를 다른 worker 가 잡고 있음
@@ -574,13 +576,40 @@ def job_info(job_id: str, lipsync: bool) -> dict:
             "lipsync": lipsync, "source": source, "style": (job.get("style") or "").strip()}
 
 
-def play_page(job_id: str, name: str) -> bytes:
+def vtt_time(sec: float) -> str:
+    ms = max(0, int(round(sec * 1000)))
+    h, ms = divmod(ms, 3_600_000)
+    m, ms = divmod(ms, 60_000)
+    s, ms = divmod(ms, 1000)
+    return f"{h:02d}:{m:02d}:{s:02d}.{ms:03d}"
+
+
+def subtitle_vtt(job_id: str) -> bytes | None:
+    """결과 영상에 얹을 한국어 자막(WebVTT). 대사는 사이드 패널에 보이는 대본 그대로, 시각은 결과 영상 기준
+    (구간 시작이 0초, 섞기가 문장을 놓는 자리와 같음). 대본이 아직 없으면 None."""
+    script = chat_log.load_script(JOBS_DIR / job_id)
+    if not script:
+        return None
+    out = ["WEBVTT", ""]
+    for s in sorted(script, key=lambda s: float(s.get("start_sec") or 0)):
+        text = " ".join(str(s.get("translated_ko") or "").split())  # 빈 줄이 끼면 자막 하나가 끊긴다
+        if not text:
+            continue
+        a = float(s.get("start_sec") or 0)
+        b = max(float(s.get("end_sec") or 0), a + 0.5)
+        out += [f"{vtt_time(a)} --> {vtt_time(b)}", html.escape(text, quote=False), ""]  # 자막 글에서 & < > 는 특수 문자
+    return "\n".join(out).encode("utf-8")
+
+
+def play_page(job_id: str, name: str, subs: bool = False) -> bytes:
     lipsync = name == result_name(True)
     info = job_info(job_id, lipsync)
     media = f"/media/{job_id}/{name}?t={MEDIA_TOKEN}"
+    track = (f'<track kind="subtitles" srclang="ko" label="한국어" src="{html.escape(f"/media/{job_id}/{SUBS_FILE}?t={MEDIA_TOKEN}")}"'
+             + (" default" if subs else "") + ">")
     meta = f"{info['range']} · 입모양 {'O' if lipsync else 'X'}" + (f" · 번역: {info['style']}" if info["style"] else "")
     body = (f'<h1>{html.escape(info["title"])}</h1><div class="meta">{html.escape(meta)}</div>'
-            f'<video src="{html.escape(media)}" controls autoplay playsinline></video>'
+            f'<video src="{html.escape(media)}" controls autoplay playsinline>{track}</video>'
             f'<div class="links"><a href="{html.escape(media)}&amp;dl=1">영상 파일 받기</a>'
             f'<a href="{html.escape(info["source"])}" target="_blank" rel="noopener noreferrer">원본 영상</a>'
             f'<a href="/">더빙 목록</a></div>')
@@ -657,6 +686,16 @@ class Handler(BaseHTTPRequestHandler):
         if not head:
             self.wfile.write(body)
 
+    def _send_bytes(self, body: bytes, content_type: str, head: bool) -> None:
+        self.send_response(200)
+        self.send_header("Content-Type", content_type)
+        self.send_header("Content-Length", str(len(body)))
+        self.send_header("Cache-Control", "no-store")
+        self.send_header("X-Content-Type-Options", "nosniff")
+        self.end_headers()
+        if not head:
+            self.wfile.write(body)
+
     def _allowed(self) -> bool:
         """보낸 기기(이 PC)와 Host 를 본다. 통과하면 이 요청의 서버 주소를 기억한다."""
         # 컨테이너: 호스트에서 온 요청이 도커 게이트웨이 주소로 들어온다(access.docker_client_ok)
@@ -712,6 +751,13 @@ class Handler(BaseHTTPRequestHandler):
                 return self._send_json(403, {"error": "결과 주소가 맞지 않습니다(서버가 다시 켜졌으면 더빙 버튼에서 다시 여세요)."})
             dl = f"{parts[1]}_dub.mp4" if (q.get("dl") or [""])[0] == "1" else None
             return self._send_file(JOBS_DIR / parts[1] / parts[2], head, download_name=dl)
+        if len(parts) == 3 and parts[0] == "media" and JOB_ID_RE.match(parts[1]) and parts[2] == SUBS_FILE:
+            if not token_ok(q):
+                return self._send_json(403, {"error": "자막 주소가 맞지 않습니다(서버가 다시 켜졌으면 다시 여세요)."})
+            vtt = subtitle_vtt(parts[1])
+            if vtt is None:
+                return self._send_json(404, {"error": "대본이 아직 없습니다."})
+            return self._send_bytes(vtt, "text/vtt; charset=utf-8", head)
         if len(parts) == 3 and parts[0] == "play" and JOB_ID_RE.match(parts[1]) and parts[2] in RESULT_FILES:
             if not token_ok(q):
                 return self._send_html(page("한국어 더빙 결과", '<h1>결과 주소가 맞지 않습니다</h1><div class="meta">더빙 서버가 다시 '
@@ -719,7 +765,7 @@ class Handler(BaseHTTPRequestHandler):
             if not (JOBS_DIR / parts[1] / parts[2]).is_file():
                 return self._send_html(page("한국어 더빙 결과", '<h1>결과 영상이 없습니다</h1><div class="meta">다시 만드는 중이거나 '
                                             '지워졌습니다. <a href="/">더빙 목록</a></div>'), head)
-            return self._send_html(play_page(parts[1], parts[2]), head)
+            return self._send_html(play_page(parts[1], parts[2], (q.get("sub") or [""])[0] == "1"), head)
         self._send_json(404, {"error": "없는 주소"})
 
     def do_POST(self) -> None:  # noqa: N802

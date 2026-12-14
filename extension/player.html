@@ -6,7 +6,9 @@
   <link rel="stylesheet" href="player.css">
 </head>
 <body>
-  <video id="v" controls autoplay playsinline></video>
+  <video id="v" controls autoplay playsinline>
+    <track id="sub" kind="subtitles" srclang="ko" label="한국어">
+  </video>
   <div class="bar">
     <span class="tag">한국어 더빙</span>
     <span id="t" class="title"></span>
