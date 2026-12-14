@@ -10,7 +10,7 @@ skinparam NoteBorderColor #C8B88A
 start
 :사이드 패널
 영상 링크 + 요구사항 대화
-("30초만, 반말로");
+("지금부터 30초만");
 note left
   확장과 서버는 같은 PC
   http://127.0.0.1:8765
@@ -18,13 +18,12 @@ end note
 |#F2FFF0|더빙 서버 (도커 컨테이너)|
 :시작 전 대화 에이전트
 영상 정보 · 자막 검색
-→ 구간 · 입모양 · 번역 요구 결정;
+→ 구간 · 입모양 결정;
 note right
   도커 compose 로 실행
-  LLM API 는 .env 의 키로 선택
-  Claude 키 → Claude (Sonnet 5.5 · Haiku 5.5)
-  OpenAI 키만 → OpenAI (GPT-6.2 Sol · GPT-6 Luna)
-  둘 다 없으면 "API 키가 없습니다"
+  LLM 은 Claude API (.env 의 ANTHROPIC_API_KEY)
+  에이전트 Sonnet 5.5 · 번역 Haiku 5.5 (추론 끔)
+  키가 없으면 "API 키가 없습니다"
 end note
 :yt-dlp 영상 다운로드;
 :Mel-Band RoFormer
@@ -36,9 +35,11 @@ note right
   분리한 배경음 → 더빙과 섞기
 end note
 fork
-  :영→한 번역 + 음절 수 맞춤
-  (LLM 단계: 구조화 출력, 원본 구간 길이 → 허용 음절 수)
-  후보 중 음절 수 · 입모양 모음이 맞는 것 고르기;
+  :번역단: 대본 전체를 한 번에 번역
+  (맥락 분석 → 단서 → 현상 탐지 → 점검,
+  원본 구간 길이 → 줄마다 목표 음절 수);
+  :검사단: CED 오류 줄 찾기 → CETC 오류 유형 확인
+  → 둘 다 오류라고 본 줄만 수정;
   :대본 확인에서 멈춤
   (LangGraph interrupt · 체크포인트);
   |크롬 확장|

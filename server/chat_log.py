@@ -64,7 +64,7 @@ def view(job_dir: Path, result_exists: bool) -> dict:
     st = read_json(job_dir / "state.json") or {}
     script = load_script(job_dir)
     out: dict[str, Any] = {"messages": read_chat(job_dir)["messages"][-VIEW_MESSAGES:], "title": st.get("title", ""),
-                           "start": job.get("start", 0), "end": job.get("end"), "style": job.get("style", ""),
+                           "start": job.get("start", 0), "end": job.get("end"),
                            "script": None, "ready": script_ready(job_dir)}
     if script is None:
         return out

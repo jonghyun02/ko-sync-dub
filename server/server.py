@@ -11,7 +11,7 @@ GPU 가 하나라 작업은 한 번에 하나씩 차례로 돌린다. 작업 하
 
 API (POST 는 머리글 X-Dubapp: 1 이 있어야 받는다. 다른 사이트가 몰래 부르는 것을 막음)
   GET  /api/health
-  POST /api/jobs                 {url, start, end, lipsync, force, from, until, style}
+  POST /api/jobs                 {url, start, end, lipsync, force, from, until}
   GET  /api/jobs/<id>?lipsync=1
   POST /api/jobs/<id>/cancel     {lipsync}
   GET  /api/jobs/<id>/chat?lipsync=1   대본·대화·상태(사이드 패널, 대본은 보기만)
@@ -74,7 +74,6 @@ EXIT_LOCKED = 3  # worker: 같은 작업 폴더를 다른 worker 가 잡고 있�
 # 결과 영상 주소에 붙이는 비밀 값. status JSON 은 다른 사이트가 읽을 수 없으므로,
 # 다른 사이트가 <video> 로 "이 영상을 더빙했는지" 떠보지 못한다. 서버를 켤 때마다 바뀐다.
 MEDIA_TOKEN = secrets.token_urlsafe(16)
-MAX_STYLE_CHARS = 300
 GATE = DockerGate(LOOPBACK_PUBLISHED) if CONTAINER else LocalGate()
 PROXY_HEADERS = ("X-Forwarded-For", "Forwarded", "Tailscale-User-Login", "Tailscale-Funnel-Request")
 
@@ -197,7 +196,6 @@ class JobRunner:
         job = read_json(JOBS_DIR / job_id / "job.json") or {}
         st = read_json(JOBS_DIR / job_id / "state.json") or {}
         d["title"] = st.get("title", "")
-        d["style"] = job.get("style", "")
         d["start"] = job.get("start", 0)
         d["end"] = job.get("end")
         if d.get("state") == "done":
@@ -233,8 +231,6 @@ class JobRunner:
         until = body.get("until")
         if until not in (None, "translate"):
             return 400, {"error": "멈출 단계는 translate 만 쓸 수 있습니다."}
-        if "style" in body and len(str(body.get("style") or "")) > MAX_STYLE_CHARS:
-            return 400, {"error": f"번역 스타일은 {MAX_STYLE_CHARS}자까지 쓸 수 있습니다."}
         job_id = job_id_for(vid, start, end)
         job_dir = JOBS_DIR / job_id
 
@@ -255,8 +251,6 @@ class JobRunner:
                 # 다른 쪽(립싱크 켬/끔) 결과 정리는 worker 가 실제로 그 단계를 다시 돌릴 때 한다
             job = read_json(job_dir / "job.json") or {}
             job.update(url=video_url(vid), video_id=vid, start=start, end=end)
-            if "style" in body:  # 실제로 차례에 넣을 때만 바꾼다
-                job["style"] = str(body.get("style") or "").strip()
             job.setdefault("created", time.time())
             write_json_atomic(job_dir / "job.json", job)
             self.queue.append((job_id, lipsync, from_stage, until))
@@ -446,20 +440,6 @@ class JobRunner:
             traceback.print_exc()
 
     # ------------------------------------------------ 시작 전 대화(요구사항 받기)
-    def _job_style(self, job_id: str) -> str:
-        """시작 전 에이전트에게 보여 줄 그 구간의 번역 요구(지금 대본이 따르는 것)."""
-        return ((read_json(JOBS_DIR / job_id / "job.json") or {}).get("style") or "").strip()
-
-    def _intake_to_existing(self, vid: str, job_id: str, out: dict, msg: dict) -> tuple[int, dict]:
-        """대본이 이미 있는 구간: 번역 요구가 같으면 그 대본으로 이어 가고, 다르면 새 요구로 번역부터 다시 한다."""
-        style = out["style"]
-        if not style or style == self._job_style(job_id):
-            msg["note"] = "이 구간은 대본이 이미 있어서 그 대본으로 이어 가요."
-            return 200, {"job_id": job_id}
-        msg["note"] = "이 구간은 대본이 이미 있지만, 번역 요구가 달라서 새로 번역해요."
-        return self.submit({"url": video_url(vid), "start": out["start"], "end": out["end"], "lipsync": out["lipsync"],
-                            "style": style, "from": "translate", "until": "translate"})
-
     def intake_view(self, vid: str) -> dict:
         d = intake_agent.view(vid)
         with self.lock:
@@ -491,8 +471,7 @@ class JobRunner:
     def _intake_turn(self, vid: str, message: str, ctx: dict) -> None:
         d = intake_agent.intake_dir(vid)
         try:
-            prev = [{"start": j.get("start"), "end": j.get("end"), "lipsync": j.get("lipsync"), "state": j.get("state"),
-                     "style": self._job_style(str(j.get("job_id")))}
+            prev = [{"start": j.get("start"), "end": j.get("end"), "lipsync": j.get("lipsync"), "state": j.get("state")}
                     for j in self.video_jobs(vid)[:6]]
             out = intake_agent.run(vid, message, ctx, prev)
             msg = {"role": "agent", "text": out["reply"], "action": out["action"], "time": time.time()}
@@ -503,27 +482,20 @@ class JobRunner:
                 return
             job_id = job_id_for(vid, out["start"], out["end"])
             body = {"url": video_url(vid), "start": out["start"], "end": out["end"],
-                    "lipsync": out["lipsync"], "style": out["style"], "until": "translate"}
-            if self.job_in_use(job_id):  # 같은 구간을 다른 설정(입모양 켬/끔)이 만드는 중: 그 작업의 말투를 건드리지 않는다
-                if out["style"] and out["style"] != self._job_style(job_id):
-                    msg.update(action="answer", text=f"{out['reply']}\n\n이 구간은 지금 다른 설정으로 대본을 만드는 중이라 번역 요구를 "
-                                                     "바로 반영할 수 없어요. 끝난 뒤 다시 말해 주세요.")
-                    chat_log.append_message(d, msg)
-                    return
-                body.pop("style")  # 말투를 말하지 않았으면 앞 요청의 말투를 그대로 둔다
-                code, st = self.submit(body)
-            elif chat_log.script_ready(JOBS_DIR / job_id):  # 이 구간은 대본이 이미 있음
-                code, st = self._intake_to_existing(vid, job_id, out, msg)
+                    "lipsync": out["lipsync"], "until": "translate"}
+            if not self.job_in_use(job_id) and chat_log.script_ready(JOBS_DIR / job_id):  # 이 구간은 대본이 이미 있음
+                msg["note"] = "이 구간은 대본이 이미 있어서 그 대본으로 이어 가요."
+                code, st = 200, {"job_id": job_id}
             else:
                 code, st = self.submit(body)
             if code != 200:
                 msg.update(action="error", text=f"{out['reply']}\n\n시작하지 못했어요: {st.get('error', code)}")
                 chat_log.append_message(d, msg)
                 return
-            msg["request"] = {k: out[k] for k in ("start", "end", "lipsync", "style")}
+            msg["request"] = {k: out[k] for k in ("start", "end", "lipsync")}
             chat_log.append_message(d, msg)
             intake_agent.move_to_job(vid, JOBS_DIR / st["job_id"], {"job_id": st["job_id"], "lipsync": out["lipsync"]})
-            print(f"[시작 대화] {vid} → {st['job_id']} 립싱크={out['lipsync']} 스타일={out['style'][:40]!r}", flush=True)
+            print(f"[시작 대화] {vid} → {st['job_id']} 립싱크={out['lipsync']}", flush=True)
         except Exception as e:  # noqa: BLE001
             traceback.print_exc()
             try:
@@ -573,7 +545,7 @@ def job_info(job_id: str, lipsync: bool) -> dict:
     start, end = job.get("start", 0), job.get("end")
     source = f"{video_url(job_vid(job_id) or '')}&t={int(start or 0)}s"
     return {"title": st.get("title") or job_id, "range": f"{fmt_sec(start)}~{fmt_sec(end) if end else '끝'}",
-            "lipsync": lipsync, "source": source, "style": (job.get("style") or "").strip()}
+            "lipsync": lipsync, "source": source}
 
 
 def vtt_time(sec: float) -> str:
@@ -607,7 +579,7 @@ def play_page(job_id: str, name: str, subs: bool = False) -> bytes:
     media = f"/media/{job_id}/{name}?t={MEDIA_TOKEN}"
     track = (f'<track kind="subtitles" srclang="ko" label="한국어" src="{html.escape(f"/media/{job_id}/{SUBS_FILE}?t={MEDIA_TOKEN}")}"'
              + (" default" if subs else "") + ">")
-    meta = f"{info['range']} · 입모양 {'O' if lipsync else 'X'}" + (f" · 번역: {info['style']}" if info["style"] else "")
+    meta = f"{info['range']} · 입모양 {'O' if lipsync else 'X'}"
     body = (f'<h1>{html.escape(info["title"])}</h1><div class="meta">{html.escape(meta)}</div>'
             f'<video src="{html.escape(media)}" controls autoplay playsinline>{track}</video>'
             f'<div class="links"><a href="{html.escape(media)}&amp;dl=1">영상 파일 받기</a>'

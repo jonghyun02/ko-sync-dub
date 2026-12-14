@@ -23,12 +23,12 @@
 - **리눅스**: Docker Engine 과 NVIDIA Container Toolkit.
 - 그래픽카드 메모리 8GB 이상(목소리 합성 약 5.4GB, 입모양 약 3.6GB, 단계별로 따로 씀).
 - 디스크: 이미지와 모델 캐시를 합쳐 약 40GB.
-- LLM API 키 하나(번역·대화 에이전트가 씀): Claude API 키([Claude Console](https://console.anthropic.com)) 또는 OpenAI API 키([OpenAI Platform](https://platform.openai.com)).
+- Claude API 키(번역·대화 에이전트가 씀, [Claude Console](https://console.anthropic.com)).
 
 ## 처음 한 번
 
 1. 저장소를 받는다(`compose.yaml` 이 필요하다).
-2. 저장소 루트에 `.env` 파일을 만들고 키를 적는다. Claude 는 `ANTHROPIC_API_KEY=키`, OpenAI 는 `OPENAI_API_KEY=키`(번역 GPT-6 Luna, 에이전트 GPT-6.2 Sol). Claude 키가 있으면 Claude 를, 없고 OpenAI 키만 있으면 OpenAI 를 쓴다. `.env` 는 git 과 이미지에 들어가지 않는다.
+2. 저장소 루트에 `.env` 파일을 만들고 `ANTHROPIC_API_KEY=키` 를 적는다. `.env` 는 git 과 이미지에 들어가지 않는다.
 3. 이미지를 받는다: `docker compose pull`. 레지스트리에 아직 없거나 직접 만들려면 `docker compose build`(약 30~60분).
 4. 켠다: `docker compose up -d`. 첫 실행은 입모양 가중치(약 5.5GB)를 받은 뒤 서버가 뜬다. `docker compose logs -f dub` 에 `더빙 서버 준비` 가 나오고 `docker compose ps` 의 상태가 `healthy` 면 준비된 것이다.
 5. 크롬 확장은 예전과 같다. `chrome://extensions` 에서 개발자 모드를 켜고 `extension` 폴더를 올린다. 서버 주소는 기본값(127.0.0.1:8765) 그대로 둔다.
@@ -78,7 +78,7 @@ conda activate latentsync             # 입모양 쪽 환경
 ## 막힐 때
 
 - **포트가 이미 쓰임**: 이 PC 에서 다른 프로그램(도커 없이 켠 더빙 서버 등)이 8765 를 쓰고 있으면 겹친다. 하나를 끄거나 `.env` 의 `DUB_PORT` 를 바꾸고 확장 설정(대화창 오른쪽 위 ⚙)의 서버 주소도 같이 바꾼다.
-- **API 키 오류**: 대화창에 'API 키가 없습니다'나 'Claude(OpenAI) API 키가 맞지 않습니다'가 나오면 `.env` 의 `ANTHROPIC_API_KEY`·`OPENAI_API_KEY` 를 확인하고 `docker compose up -d` 로 다시 켠다(`.env` 는 켤 때 읽는다).
+- **API 키 오류**: 대화창에 'API 키가 없습니다'나 'Claude API 키가 맞지 않습니다'가 나오면 `.env` 의 `ANTHROPIC_API_KEY` 를 확인하고 `docker compose up -d` 로 다시 켠다(`.env` 는 켤 때 읽는다).
 - **유튜브 받기 403**: yt-dlp 가 낡은 것이다. `docker/conda/dub-requirements.txt` 의 `yt-dlp` 판을 올리고 다시 만든다.
 - **403 "docker compose 로 켜 주세요"**: compose 없이 `docker run` 으로 켠 것이다. 위 "접근 범위" 참고.
 

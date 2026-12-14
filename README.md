@@ -1,14 +1,14 @@
 # 발화 타이밍과 입모양까지 맞추는 한국어 더빙 시스템
 
-영어 영상을 원본의 발화 길이와 쉼에 맞춘 한국어 대본으로 옮기고, 원래 화자의 목소리로 합성한 뒤 입모양까지 맞춘다. 사용자는 유튜브(일반·쇼츠)를 보다가 크롬 사이드 패널에서 대화로 요구사항(구간·말투·용어·입모양)을 말하고, 나온 대본을 확인만 한 뒤 만들기를 누른다. 줄 길이는 번역 단계가 맞춘다.
+영어 영상을 원본의 발화 길이와 쉼에 맞춘 한국어 대본으로 옮기고, 원래 화자의 목소리로 합성한 뒤 입모양까지 맞춘다. 사용자는 유튜브(일반·쇼츠)를 보다가 크롬 사이드 패널에서 대화로 요구사항(구간·입모양)을 말하고, 나온 대본을 확인만 한 뒤 만들기를 누른다. 줄 길이는 번역 단계가 맞춘다.
 
 ![구조도](docs/pipeline.png)
 
 ## 흐름
 
-1. **시작 전 대화**(`server/agents/intake_agent.py`): 영상 정보와 자막을 찾아 보고 구간·입모양 여부·번역 요구를 정한다.
+1. **시작 전 대화**(`server/agents/intake_agent.py`): 영상 정보와 자막을 찾아 보고 구간·입모양 여부를 정한다.
 2. **받기·분리·전사**(`pipeline/media.py`, `separate.py`, `transcribe.py`): yt-dlp 로 받고, Mel-Band RoFormer 로 목소리와 배경음을 나누고, WhisperX large-v3-turbo 받아쓰기와 낱말 단위 정렬로 영어 문장과 그 시각을 얻는다. 목소리는 MOSS-TTS 의 참고 음성에, 배경음은 섞기에 쓴다.
-3. **번역**(`pipeline/translate.py`, `server/agents/claude_translate.py`): 시작 전 대화에서 받은 번역 요구를 그대로 넣어 한 번에 번역한다. 원본 구간 길이로 줄마다 알맞은 음절 수를 정하고, 후보 중 음절 수·입모양 모음이 맞는 것을 고른다.
+3. **번역**(`pipeline/translate/`): 번역단 + 검사단. 번역단이 대본 전체를 한 번에 옮기고(맥락 분석 → 줄마다 앞뒤 단서 → 관용구·속어 탐지 → 자기 점검 → 번역, 원본 구간 길이로 정한 줄마다 목표 음절 수에 가깝게), 독립 검사자 둘(CED: 치명적 오류가 있는 줄 찾기 → CETC: 오류 유형 확인)이 모두 오류라고 본 줄만 고친다. Claude Haiku 5.5 를 추론 없이 부르고, 영상 하나에 2~4번 묻는다. 자세한 내용과 측정은 [pipeline/translate/README.md](pipeline/translate/README.md).
 4. **대본 확인**(LangGraph `interrupt`, `server/chat_log.py`): 사용자는 사이드 패널에서 대본을 보고(줄을 누르면 그 위치를 들어 봄) **이대로 만들기**만 누른다. 대본을 고치는 대화는 없다.
 5. **목소리**(`pipeline/tts.py`): MOSS-TTS 4B 로 원래 화자 목소리를 복제해 확정 대본을 합성한다. 줄마다 허용 길이를 합성 길이로 준다.
 6. **섞기**(`pipeline/mix.py`): 줄 자리에 맞춰 놓고 배경음과 섞는다.
@@ -16,7 +16,7 @@
 
 전 과정은 작업 하나당 LangGraph 상태 그래프(`server/job_graph.py`)로 돌고, 대본 확인에서 멈췄다가 체크포인트에서 이어 간다.
 
-시작 전 대화 에이전트와 번역 단계가 쓰는 LLM 은 `.env` 의 키로 고른다. Claude 키(`ANTHROPIC_API_KEY`)가 있으면 Claude(에이전트 `claude-sonnet-5-5`, LLM 단계 `claude-haiku-5-5`), 없고 OpenAI 키(`OPENAI_API_KEY`)만 있으면 OpenAI(에이전트 `gpt-6.2-sol`, LLM 단계 `gpt-6-luna`)를 쓰고, 둘 다 없으면 'API 키가 없습니다'를 띄운다. 자세한 구조는 [server/README.md](server/README.md) 의 "에이전트 구조".
+시작 전 대화 에이전트와 번역 단계는 Claude API 를 쓴다(`.env` 의 `ANTHROPIC_API_KEY`, 에이전트 `claude-sonnet-5-5`, 번역 `claude-haiku-5-5`). 키가 없으면 'API 키가 없습니다'를 띄운다. 자세한 구조는 [server/README.md](server/README.md) 의 "에이전트 구조".
 
 ## 폴더
 
@@ -24,8 +24,9 @@
 |---|---|
 | `extension/` | 크롬 확장: 영상 위 더빙 버튼, 사이드 패널 대화창(대본 보기), 결과 새 탭 |
 | `server/` | 더빙 서버(`server.py`)와 작업 실행기(`worker.py`, `job_graph.py`), LLM 연결 |
-| `server/agents/` | 시작 전 대화 에이전트, 번역 단계, 도우미(자막 검색) |
+| `server/agents/` | 시작 전 대화 에이전트, 도우미(자막 검색) |
 | `pipeline/` | 더빙 단계: 받기, 분리(RoFormer), 전사(WhisperX), 번역, 목소리(MOSS-TTS), 섞기 |
+| `pipeline/translate/` | 번역단 + 검사단 코드(`translator.py`)와 프롬프트(영어·중국어) |
 | `pipeline/lipsync/` | LatentSync 1.5 얼굴 전처리와 립싱크 실행 도구 |
 | `tests/` | LLM·GPU 없이 도는 시험(가짜 모델·가짜 합성기·가짜 실행기, 견본 대본) |
 | `docker/`, `Dockerfile`, `compose.yaml` | 실행 환경(conda 환경 넷: dub, front, moss, latentsync) |
@@ -33,7 +34,7 @@
 
 ## 실행
 
-1. 서버: 저장소 폴더에서 `docker compose up -d`. 처음 한 번 할 일(Claude 또는 OpenAI API 키, 모델 받기)은 [docker/README.md](docker/README.md).
+1. 서버: 저장소 폴더에서 `docker compose up -d`. 처음 한 번 할 일(Claude API 키, 모델 받기)은 [docker/README.md](docker/README.md).
 2. 크롬 확장: `chrome://extensions` 에서 개발자 모드를 켜고 `extension` 폴더를 압축해제된 확장 프로그램으로 올린다.
 3. 유튜브 영상 오른쪽 아래 **한국어 더빙** 버튼 → 사이드 패널에서 요구사항을 말한다.
 
