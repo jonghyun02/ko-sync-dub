@@ -3,20 +3,26 @@
 영상의 전사 대본을 한국어 더빙 대사로 번역한다. 번역 논문 3편의 방법을 **번역 프롬프트 하나**에 합치고(번역단), 번역과 분리된 **독립 검사자 두 명**이 치명적 오류를 확인해 고친다(검사단).
 모델은 Claude Haiku 5.5이고, 추론(thinking)은 끈다.
 
-## 순서
+## 순서 (노트북 하나: `dub_translation.ipynb`)
 
 ```
-영상 ──①전사──▶ <영상이름>_transcript.json ──②번역──▶ <영상이름>_transcript_ko.json
-       (Colab 노트북)                          (파이썬 파일)
+영상 ─▶ 음성 분리 ─▶ 언어 판단 + 전사 ─▶ 언어 판단 + 번역 + 검수 ─▶ <영상이름>_transcript_ko.json
+        (Cell 3)      (Cell 4~5)           (Cell 6~8, 전사 결과를 그대로 이어받음)
 ```
 
 | 파일 | 하는 일 |
 |---|---|
-| `1_transcribe_english.ipynb` | 영어 영상 → 음성 분리(Demucs) → Whisper 전사 (Colab, 팀 파이프라인 Stage 0~2 코드) |
-| `2_transcribe_chinese.ipynb` | 중국어 영상 → 같은 과정 (전사 언어만 중국어) |
-| `3_translate_english_to_korean.py` | 영어 전사 → 한국어 더빙 대사 (번역단 + 검사단) |
-| `4_translate_chinese_to_korean.py` | 중국어 전사 → 한국어 더빙 대사 (같은 구조, 프롬프트만 중국어판) |
-| `prompts/english/`, `prompts/chinese/` | 번역·검사 프롬프트 (코드와 분리해서 프롬프트만 읽고 고칠 수 있게 함) |
+| `dub_translation.ipynb` | Colab 노트북 하나로 전부: 영상 → 음성 분리(Demucs) → **언어 자동 판단** → Whisper 전사 (팀 파이프라인 Stage 0~2 코드) → **언어 자동 판단** → 번역단 + 검사단 |
+| `prompts/english/`, `prompts/chinese/` | 번역·검사 프롬프트, 언어별 (코드와 분리해서 프롬프트만 읽고 고칠 수 있게 함. 노트북이 저장소에서 읽어 옴) |
+
+### 언어 자동 판단 (영어·중국어)
+| 단계 | 판단 방법 | 판단 후 |
+|---|---|---|
+| 전사 (Cell 4) | 분리된 목소리를 Whisper가 듣고 판단 (Whisper 기본 기능, 말소리 앞 30초) | 영어 → `language='en'`, 원문 칸 `source_en` / 중국어 → `language='zh'` + 간체·문장부호 힌트, 원문 칸 `source_zh` / 그 밖의 언어 또는 판단 확신 80% 미만 → 멈추고 알림 |
+| 번역 (Cell 8) | 원문 글자를 직접 봄: 한자 수 vs 영어 단어 수 | 중국어 → `prompts/chinese/`, 영어 → `prompts/english/`. 원문 칸 이름(`source_en`/`source_zh`)과 글자가 다르면 글자를 따르고 경고 |
+
+- 판단이 틀릴 때: Cell 4 맨 위 `LANG = "en"` / `"zh"`, Cell 8 맨 위 `FORCE_LANG = "en"` / `"zh"` 로 직접 지정.
+- 확인한 것: 영어 영상 98.3%, 중국어 영상 99.7% 확신으로 맞게 판단, 잡음만 있는 소리는 61.7%라 멈춤. 번역 쪽은 예전 실행 기록 18개(영어 12·중국어 6)를 다시 돌려 언어 판단·프롬프트·출력이 글자 하나까지 같음을 확인.
 
 ## 구조: 번역단 + 검사단
 
@@ -33,28 +39,22 @@
 
 참고 논문: #03 WMT24 Chat 문맥 번역 / #04 KNOTICED 치명적 오류 검출 / #05 CAP 현상 탐지 번역
 
-## 실행
+## 실행 (Colab, T4 GPU)
 
-**① 전사** (Colab, T4 GPU): 노트북을 Colab에서 열고 첫 셀의 설명대로 실행 → `<영상이름>_transcript.json` 을 받는다.
+1. `dub_translation.ipynb` 를 Colab에서 열기 → 런타임 유형 **T4 GPU**
+2. 왼쪽 🔑(보안 비밀)에 `ANTHROPIC_API_KEY` 등록, '노트북 액세스' 켜기 (키는 노트북·화면에 남지 않음)
+3. Cell 1 실행 → `/content/dubbing_interactive_workspace/input/` 에 영상 올리기 → Cell 2 맨 위 `VIDEO_NAME` 바꾸기
+4. Cell 2 → 8 차례로 실행
 
-**② 번역** (내 컴퓨터):
-
-```bash
-pip install -r requirements.txt
-copy .env.example .env          # 맥·리눅스: cp .env.example .env
-# .env 를 열어 ANTHROPIC_API_KEY= 뒤에 키를 넣는다
-python 3_translate_english_to_korean.py my_video_transcript.json     # 영어
-python 4_translate_chinese_to_korean.py my_video_transcript.json     # 중국어
-```
-
-결과 파일 두 개가 생긴다.
+결과 파일 (`output/` 폴더, 번역 결과는 자동으로 내려받아짐)
 
 | 파일 | 내용 |
 |---|---|
-| `<입력이름>_ko.json` | 입력의 각 줄에 `translation_ko`(최종 번역)를 덧붙인 것. 검사단이 고친 줄은 `cetc`(오류 유형·이유)와 `translation_before_revision`(고치기 전 번역)이 같이 붙음 |
-| `<입력이름>_ko.log.json` | 모델에 보낸 프롬프트와 응답 전체, 검사 기록 |
+| `<영상이름>_transcript.json` | 전사 결과 (줄마다 시간, 원문 `source_en`/`source_zh`, 목표 음절) |
+| `<영상이름>_transcript_ko.json` | 위 각 줄에 `translation_ko`(최종 번역)를 덧붙인 것. 검사단이 고친 줄은 `cetc`(오류 유형·이유)와 `translation_before_revision`(고치기 전 번역)이 같이 붙음 |
+| `<영상이름>_transcript_ko.log.json` | 모델에 보낸 프롬프트와 응답 전체, 검사 기록 |
 
-비용: 영상 1~2분 기준 약 $0.003.
+비용: 영상 1~2분 기준 약 $0.003 (Claude Haiku 5.5, 추론 끔, 영상 1개에 호출 2~4번).
 
 ## 결과 요약
 
