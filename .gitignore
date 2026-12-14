@@ -15,3 +15,4 @@ server/local.cmd
 /musetalk-colab/
 # 그 설치가 받는 외부 프로그램과 앞단·MOSS 가상환경(LatentSync, ffmpeg, front, MOSS-TTS)
 /third_party/
+Ha_v1/example/**/*.wav

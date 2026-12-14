@@ -1,0 +1,288 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pstts.render_log.v1",
+  "title": "렌더 기록",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pstts.render_log.v1"
+    },
+    "clip_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "renderer": {
+      "type": "object",
+      "properties": {
+        "script": {
+          "type": "string"
+        },
+        "version": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "script",
+        "version"
+      ]
+    },
+    "omnivoice_version": {
+      "type": "string"
+    },
+    "voice_mode": {
+      "enum": [
+        "ref_clone",
+        "instruct"
+      ]
+    },
+    "instruct": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "num_step": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "ffmpeg_version": {
+      "type": "string"
+    },
+    "input_05_sha256": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "tail_cut_ms": {
+      "type": "integer",
+      "minimum": 0
+    },
+    "skipped_segments": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^s\\d{4}$"
+      }
+    },
+    "tts_params_applied": {
+      "type": [
+        "object",
+        "null"
+      ]
+    },
+    "asr_model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "needs_reparaphrase": {
+      "type": "array",
+      "items": {
+        "type": "string",
+        "pattern": "^s\\d{4}$"
+      }
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "seg_id": {
+            "type": "string",
+            "pattern": "^s\\d{4}$"
+          },
+          "idx": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "speaker_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ref_speaker_id": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "text": {
+            "type": "string"
+          },
+          "start_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "target_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "rho_tts": {
+            "type": "number"
+          },
+          "s_tts": {
+            "type": "number"
+          },
+          "raw_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "trim_lead_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "trim_tail_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "trimmed_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "a": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "a_clamped": {
+            "type": [
+              "boolean",
+              "null"
+            ]
+          },
+          "atempo_chain": {
+            "type": "array",
+            "items": {
+              "type": "number"
+            }
+          },
+          "stretched_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "placed_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "push_ms": {
+            "type": [
+              "integer",
+              "null"
+            ],
+            "minimum": 0
+          },
+          "source": {
+            "enum": [
+              "main",
+              "alt1",
+              "alt2",
+              "silent"
+            ]
+          },
+          "needs_human_review": {
+            "type": "boolean"
+          },
+          "error": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "cer": {
+            "type": [
+              "number",
+              "null"
+            ]
+          },
+          "n_resynth": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "cer_fail": {
+            "type": "boolean"
+          },
+          "asr_text": {
+            "type": [
+              "string",
+              "null"
+            ]
+          }
+        },
+        "required": [
+          "seg_id",
+          "idx",
+          "speaker_id",
+          "ref_speaker_id",
+          "text",
+          "start_ms",
+          "target_ms",
+          "rho_tts",
+          "s_tts",
+          "raw_ms",
+          "trim_lead_ms",
+          "trim_tail_ms",
+          "trimmed_ms",
+          "a",
+          "a_clamped",
+          "atempo_chain",
+          "stretched_ms",
+          "placed_ms",
+          "push_ms",
+          "source",
+          "needs_human_review",
+          "error",
+          "cer",
+          "n_resynth",
+          "cer_fail",
+          "asr_text"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "clip_id",
+    "renderer",
+    "omnivoice_version",
+    "voice_mode",
+    "instruct",
+    "num_step",
+    "ffmpeg_version",
+    "input_05_sha256",
+    "created_at",
+    "tail_cut_ms",
+    "skipped_segments",
+    "tts_params_applied",
+    "asr_model",
+    "needs_reparaphrase",
+    "items"
+  ]
+}

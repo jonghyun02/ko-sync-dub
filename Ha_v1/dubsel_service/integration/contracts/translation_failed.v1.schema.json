@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pstts.translation_failed.v1",
+  "title": "번역 실패 목록",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pstts.translation_failed.v1"
+    },
+    "clip_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "seg_id": {
+            "type": "string",
+            "pattern": "^s\\d{4}$"
+          },
+          "reason": {
+            "type": "string",
+            "minLength": 1
+          }
+        },
+        "required": [
+          "seg_id",
+          "reason"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "clip_id",
+    "items"
+  ]
+}

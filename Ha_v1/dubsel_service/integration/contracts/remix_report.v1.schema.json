@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pstts.remix_report.v1",
+  "title": "리믹스 보고",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pstts.remix_report.v1"
+    },
+    "clip_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "lufs_orig_vocals": {
+      "type": "number"
+    },
+    "lufs_dub_before": {
+      "type": "number"
+    },
+    "gain_db": {
+      "type": "number"
+    },
+    "lufs_dub_after": {
+      "type": "number"
+    },
+    "true_peak_dbtp": {
+      "type": "number"
+    },
+    "mix_gain_db": {
+      "type": "number"
+    },
+    "video_stream_md5_in": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{32}$"
+    },
+    "video_stream_md5_out": {
+      "type": "string",
+      "pattern": "^[0-9a-fA-F]{32}$"
+    },
+    "duration_ms": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "loudness_tool": {
+      "type": "string"
+    }
+  },
+  "required": [
+    "schema",
+    "clip_id",
+    "lufs_orig_vocals",
+    "lufs_dub_before",
+    "gain_db",
+    "lufs_dub_after",
+    "true_peak_dbtp",
+    "mix_gain_db",
+    "video_stream_md5_in",
+    "video_stream_md5_out",
+    "duration_ms",
+    "loudness_tool"
+  ]
+}

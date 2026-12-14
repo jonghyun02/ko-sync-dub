@@ -1,0 +1,12 @@
+[build-system]
+requires = ["setuptools>=61"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "dubsel"
+version = "0.1.0"
+description = "영어 영상의 한국어 더빙 대본 선택 파이프라인 (C1~C6 + P-선택기)"
+requires-python = ">=3.10,<3.13"
+
+[tool.setuptools.packages.find]
+include = ["dubsel*"]

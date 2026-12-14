@@ -1,0 +1,62 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pstts.sep_report.v1",
+  "title": "음원 분리 보고 (F-S2)",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pstts.sep_report.v1"
+    },
+    "method": {
+      "type": "string",
+      "minLength": 1
+    },
+    "model": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "sources": {
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "seconds": {
+      "type": "number",
+      "minimum": 0
+    },
+    "residual_db": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "bgm_rms_dbfs": {
+      "type": [
+        "number",
+        "null"
+      ]
+    },
+    "vocals_rms_dbfs": {
+      "type": [
+        "number",
+        "null"
+      ]
+    }
+  },
+  "required": [
+    "schema",
+    "method",
+    "model",
+    "sources",
+    "seconds",
+    "residual_db",
+    "bgm_rms_dbfs",
+    "vocals_rms_dbfs"
+  ]
+}
