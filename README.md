@@ -34,9 +34,46 @@
 
 ## 실행
 
-1. 서버: 저장소 폴더에서 `docker compose up -d`. 처음 한 번 할 일(Claude API 키, 모델 받기)은 [docker/README.md](docker/README.md).
-2. 크롬 확장: `chrome://extensions` 에서 개발자 모드를 켜고 `extension` 폴더를 압축해제된 확장 프로그램으로 올린다.
-3. 유튜브 영상 오른쪽 아래 **한국어 더빙** 버튼 → 사이드 패널에서 요구사항을 말한다.
+준비물: NVIDIA 그래픽카드(8GB 이상), Docker Desktop(윈도는 WSL 2 기반), Claude API 키, 디스크 약 40GB.
+
+### 처음 한 번 (이 순서대로 입력)
+
+```powershell
+# 1. 저장소 받기
+git clone https://github.com/jonghyun02/ko-sync-dub.git
+cd ko-sync-dub
+
+# 2. 그래픽카드가 도커에서 보이는지 확인(표에 그래픽카드 이름이 나오면 됨)
+docker run --rm --gpus all ubuntu nvidia-smi
+
+# 3. 설정 파일 만들기 → 메모장에서 ANTHROPIC_API_KEY= 뒤에 키를 적고 저장
+copy .env.example .env
+notepad .env
+
+# 4. 이미지 만들기(약 30~60분)
+docker compose build
+
+# 5. 서버 켜기(첫 실행은 입모양 가중치 약 5.5GB 를 받은 뒤 뜸)
+docker compose up -d
+
+# 6. 준비 확인: 로그에 '더빙 서버 준비'가 나오면 Ctrl+C 로 빠져나옴
+docker compose logs -f dub
+```
+
+7. 크롬에서 `chrome://extensions` 를 열고 오른쪽 위 **개발자 모드**를 켠 뒤, **압축해제된 확장 프로그램을 로드합니다** 로 저장소의 `extension` 폴더를 고른다.
+8. 유튜브 영상 오른쪽 아래 **한국어 더빙** 버튼을 누르고, 사이드 패널에서 요구사항을 말한다.
+
+첫 더빙 작업은 목소리·받아쓰기·분리 모델(약 10GB)을 받느라 오래 걸린다. 미리 받아 두려면 `.env` 의 `DUB_FETCH_MODELS=all` 로 바꾸고 `docker compose up -d` 를 다시 입력한다.
+
+### 다음부터
+
+```powershell
+cd ko-sync-dub
+docker compose up -d      # 켜기
+docker compose down       # 끄기(결과 영상과 받은 모델은 남음)
+```
+
+막힐 때와 그 밖의 명령은 [docker/README.md](docker/README.md).
 
 쓰는 법과 에이전트 구조는 [server/README.md](server/README.md), 확장은 [extension/README.md](extension/README.md).
 
