@@ -1,0 +1,84 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pstts.03_analysis.v2",
+  "type": "object",
+  "required": ["schema", "frame_ms", "vad_backend", "align_method", "g2p_backend", "segments"],
+  "properties": {
+    "schema": {"const": "pstts.03_analysis.v2"},
+    "frame_ms": {"const": 10},
+    "vad_backend": {"type": "string"},
+    "align_method": {"type": "string"},
+    "g2p_backend": {"type": "string"},
+    "segments": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["seg_id", "speaker_id", "start_ms", "end_ms", "span_start_ms", "span_end_ms",
+                     "lead_rel_ms", "trail_rel_ms", "K_ms", "K_prime_ms", "pauses", "chunks",
+                     "frames_rle", "flags"],
+        "properties": {
+          "seg_id": {"type": "string"},
+          "speaker_id": {"type": "string"},
+          "start_ms": {"type": "integer", "minimum": 0},
+          "end_ms": {"type": "integer", "minimum": 0},
+          "span_start_ms": {"type": "integer", "minimum": 0},
+          "span_end_ms": {"type": "integer", "minimum": 0},
+          "lead_rel_ms": {"type": "integer"},
+          "trail_rel_ms": {"type": "integer"},
+          "K_ms": {"type": "integer", "minimum": 0},
+          "K_prime_ms": {"type": "integer", "minimum": 0},
+          "pauses": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": ["start_ms", "end_ms", "dur_ms", "nonspeech_ratio"],
+              "properties": {
+                "start_ms": {"type": "integer", "minimum": 0},
+                "end_ms": {"type": "integer", "minimum": 0},
+                "dur_ms": {"type": "integer", "minimum": 0},
+                "nonspeech_ratio": {"type": "number", "minimum": 0, "maximum": 1}
+              }
+            }
+          },
+          "chunks": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["chunk_id", "start_ms", "end_ms", "target_ms", "pause_after_ms", "words",
+                           "en_syll", "en_phon", "syll_rate"],
+              "properties": {
+                "chunk_id": {"type": "integer", "minimum": 0},
+                "start_ms": {"type": "integer", "minimum": 0},
+                "end_ms": {"type": "integer", "minimum": 0},
+                "target_ms": {"type": "integer", "minimum": 0},
+                "pause_after_ms": {"type": "integer", "minimum": 0},
+                "words": {"type": "array", "items": {"type": "string"}, "minItems": 1},
+                "en_syll": {"type": "integer", "minimum": 0},
+                "en_phon": {"type": "integer", "minimum": 0},
+                "syll_rate": {"type": "number", "minimum": 0}
+              }
+            }
+          },
+          "frames_rle": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": ["start_ms", "end_ms", "cls", "o", "r", "phone"],
+              "properties": {
+                "start_ms": {"type": "integer", "minimum": 0},
+                "end_ms": {"type": "integer", "minimum": 0},
+                "cls": {"enum": ["B", "V", "N", "S"]},
+                "o": {"enum": [0, 1, 2, null]},
+                "r": {"enum": [0, 1, null]},
+                "phone": {"type": ["string", "null"]}
+              }
+            }
+          },
+          "flags": {"type": "array", "items": {"type": "string"}}
+        }
+      }
+    }
+  }
+}

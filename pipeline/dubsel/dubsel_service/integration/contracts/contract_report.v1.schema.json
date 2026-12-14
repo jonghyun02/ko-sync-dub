@@ -1,0 +1,104 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pstts.contract_report.v1",
+  "title": "계약 검사 보고",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pstts.contract_report.v1"
+    },
+    "clip_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "check_set": {
+      "type": "string",
+      "minLength": 1
+    },
+    "created_at": {
+      "type": "string"
+    },
+    "inputs": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "pattern": "^[0-9a-f]{64}$"
+      }
+    },
+    "checks": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "passed": {
+            "type": "boolean"
+          },
+          "n_violations": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "examples": {
+            "type": "array",
+            "maxItems": 5
+          },
+          "skipped": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "id",
+          "passed",
+          "n_violations",
+          "examples"
+        ],
+        "if": {
+          "not": {
+            "properties": {
+              "skipped": {
+                "const": true
+              }
+            },
+            "required": [
+              "skipped"
+            ]
+          }
+        },
+        "then": {
+          "if": {
+            "properties": {
+              "passed": {
+                "const": true
+              }
+            },
+            "required": [
+              "passed"
+            ]
+          },
+          "then": {
+            "properties": {
+              "n_violations": {
+                "const": 0
+              }
+            }
+          }
+        }
+      }
+    },
+    "stats": {
+      "type": "object"
+    }
+  },
+  "required": [
+    "schema",
+    "clip_id",
+    "check_set",
+    "created_at",
+    "inputs",
+    "checks",
+    "stats"
+  ]
+}

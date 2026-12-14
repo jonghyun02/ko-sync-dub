@@ -1,0 +1,15 @@
+{
+ "schema": "pstts.sep_report.v1",
+ "method": "demucs",
+ "model": "htdemucs",
+ "sources": [
+  "drums",
+  "bass",
+  "other",
+  "vocals"
+ ],
+ "seconds": 1.299357210999915,
+ "residual_db": -42.00235953177702,
+ "bgm_rms_dbfs": -62.53274258936771,
+ "vocals_rms_dbfs": -21.645040902624515
+}

@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "pstts.calibration.v2",
+  "type": "object",
+  "required": ["schema", "duration_model", "speakers"],
+  "properties": {
+    "schema": {"const": "pstts.calibration.v2"},
+    "duration_model": {
+      "type": "object",
+      "required": ["a_ko", "b_ko", "a_en", "b_en", "unit_counter_version", "length_def", "source",
+                   "provisional"],
+      "properties": {
+        "a_ko": {"type": "number"},
+        "b_ko": {"type": "number"},
+        "a_en": {"type": "number"},
+        "b_en": {"type": "number"},
+        "unit_counter_version": {"type": "string"},
+        "length_def": {"type": "string"},
+        "source": {"type": "string"},
+        "provisional": {"type": "boolean"}
+      }
+    },
+    "speakers": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "object",
+        "required": ["en_syll_per_sec", "n_segments", "speech_ms"],
+        "properties": {
+          "en_syll_per_sec": {"type": ["number", "null"]},
+          "n_segments": {"type": "integer", "minimum": 0},
+          "speech_ms": {"type": "integer", "minimum": 0}
+        }
+      }
+    }
+  }
+}

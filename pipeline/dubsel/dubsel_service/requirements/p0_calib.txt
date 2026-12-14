@@ -1,0 +1,2 @@
+datasets>=2.19,<4.0
+soundfile

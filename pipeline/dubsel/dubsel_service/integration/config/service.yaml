@@ -1,0 +1,67 @@
+# default.yaml 복사본, 서비스 경로 확정값(c2 gemini, calibration.path, lip.max_abs_yaw_deg 30.0) 반영
+version: cfg-d1
+frame_ms: 10
+selector: P
+c1:
+  vad: {threshold: 0.5, neg_threshold: 0.35, min_speech_duration_ms: 100, min_silence_duration_ms: 100, speech_pad_ms: 0}
+  rms: {frame_length: 400, hop_length: 160, noise_pct: 10, rel_db: 10.0}
+  combine: VAD            # AND | OR | VAD | RMS
+  min_pause_ms: 200
+  k_prime_def: span
+  align: {method: mfa, fallback: word_uniform}
+units:
+  version: u1
+  en_dict: cmudict
+  en_oov: g2p_en
+  digit_syl: 1
+  digit_phon: 2
+  g2p: g2pk               # g2pk | identity
+calibration:
+  path: "config/p0_calibration.json"
+  provisional: {ko: {a: 150.0, b: 0.0}, en: {a: 150.0, b: 0.0}}   # 실행 확인 전용
+  fit: nnls
+c2:
+  provider: gemini
+  model: gemini-3.1-flash-lite
+  api_key_env: GEMINI_API_KEY
+  reasoning_effort: low
+  n_candidates: 10
+  temperature: 0.9
+  seed: 1234
+  target_k: 1.0
+  target_tol: 0.10
+  format_retries: 2
+  backoff_retries: 3
+  backoff_base_s: 2.0
+  numerals: reject
+  max_reparaphrase: 1
+  prompt_version: p1
+  cache_dir: .cache/llm
+c3:
+  rules_path: config/style_rules.yaml
+  unknown: pass_warn      # pass_warn | reject | two_group
+  multi: last             # last | all_determinable
+p2: {lambda: 0.05, eps: 1.0e-9}
+p3:
+  bounds: {L0: [0.80, 1.25], L1: [0.75, 1.33]}
+  eps_log: 1.0e-9
+c4:
+  model: Unbabel/wmt22-cometkiwi-da
+  delta: {L0: 0.05, L1: 0.08}
+  eps: 1.0e-12
+  batch_size: 16
+  gpus: 1
+  labse_record: false
+c5:
+  band_ratio: 0.1
+  band_min: 1
+  cost: {bn: 1.0, bv: 1.0, nv: 0.5, S: {S: 0.0, B: 0.5, N: 0.0, V: 0.5}}
+  ko: {split_coda: [0.25, 0.5, 0.25], split_open: [0.3, 0.7], glide_ratio: 0.3}
+  en: {diphthong_ratio: 0.7, glide_as_vowel: true, er_coord: [1, 0.5]}
+p6: {w_lip: 1.6, w_sem: 0.4, w_rate: 0.2, t_norm: 0.22314355131420976, eps: 1.0e-6}
+p7: {ok_min_survivors: 3, n_alternates: 2}
+lip: {unit: sentence, default_w: 1.0, min_face_h_ratio: 0.08, max_abs_yaw_deg: 30.0, full_ratio: 0.7, half_ratio: 0.3}
+verify: {max_cer: 0.15, max_resynth: 2, max_reparaphrase: 1}
+tts_params: {postprocess_output: false, pad_duration: 0, fade_duration: 0.02}
+transition: {mae_log: 0.08, noise_k: 2, pair_agree: 0.65, n_sent: 10, n_cand: 5}
+output: {schema_prefix: pstts, float_digits: 6}

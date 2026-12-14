@@ -1,0 +1,4 @@
+# 로컬(Windows, CPU)은 Colab 과 같은 torch 2.9.0 을 쓴다. Colab 에서는 install_all.py --colab 이 이 파일을 건너뛴다.
+--extra-index-url https://download.pytorch.org/whl/cpu
+torch==2.9.0
+torchaudio==2.9.0

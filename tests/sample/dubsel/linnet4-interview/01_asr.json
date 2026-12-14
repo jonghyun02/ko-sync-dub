@@ -1,0 +1,341 @@
+{
+ "schema": "pstts.asr.v1",
+ "clip_id": "linnet4-interview",
+ "sample_rate": 16000,
+ "vocals_path": "vocals_16k.wav",
+ "segments": [
+  {
+   "seg_id": "s0001",
+   "speaker_id": "SPK_00",
+   "start_ms": 221,
+   "end_ms": 10113,
+   "text": "Apollo 11 is the one we remember, the first lunar landing, and we went from Apollo 11 through Apollo 13, had the failed oxygen tank.",
+   "words": [
+    {
+     "w": "Apollo",
+     "start_ms": 271,
+     "end_ms": 612,
+     "aligned": true
+    },
+    {
+     "w": "11",
+     "start_ms": 712,
+     "end_ms": 972,
+     "aligned": true
+    },
+    {
+     "w": "is",
+     "start_ms": 1012,
+     "end_ms": 1092,
+     "aligned": true
+    },
+    {
+     "w": "the",
+     "start_ms": 1132,
+     "end_ms": 1192,
+     "aligned": true
+    },
+    {
+     "w": "one",
+     "start_ms": 1273,
+     "end_ms": 1393,
+     "aligned": true
+    },
+    {
+     "w": "we",
+     "start_ms": 1433,
+     "end_ms": 1553,
+     "aligned": true
+    },
+    {
+     "w": "remember,",
+     "start_ms": 1593,
+     "end_ms": 2033,
+     "aligned": true
+    },
+    {
+     "w": "the",
+     "start_ms": 2494,
+     "end_ms": 2614,
+     "aligned": true
+    },
+    {
+     "w": "first",
+     "start_ms": 2714,
+     "end_ms": 3115,
+     "aligned": true
+    },
+    {
+     "w": "lunar",
+     "start_ms": 3856,
+     "end_ms": 4136,
+     "aligned": true
+    },
+    {
+     "w": "landing,",
+     "start_ms": 4156,
+     "end_ms": 4597,
+     "aligned": true
+    },
+    {
+     "w": "and",
+     "start_ms": 5097,
+     "end_ms": 5177,
+     "aligned": true
+    },
+    {
+     "w": "we",
+     "start_ms": 5197,
+     "end_ms": 5297,
+     "aligned": true
+    },
+    {
+     "w": "went",
+     "start_ms": 5317,
+     "end_ms": 5458,
+     "aligned": true
+    },
+    {
+     "w": "from",
+     "start_ms": 5478,
+     "end_ms": 5618,
+     "aligned": true
+    },
+    {
+     "w": "Apollo",
+     "start_ms": 5658,
+     "end_ms": 5978,
+     "aligned": true
+    },
+    {
+     "w": "11",
+     "start_ms": 6078,
+     "end_ms": 6379,
+     "aligned": true
+    },
+    {
+     "w": "through",
+     "start_ms": 6419,
+     "end_ms": 6639,
+     "aligned": true
+    },
+    {
+     "w": "Apollo",
+     "start_ms": 7140,
+     "end_ms": 7480,
+     "aligned": true
+    },
+    {
+     "w": "13,",
+     "start_ms": 7520,
+     "end_ms": 8061,
+     "aligned": true
+    },
+    {
+     "w": "had",
+     "start_ms": 8101,
+     "end_ms": 8221,
+     "aligned": true
+    },
+    {
+     "w": "the",
+     "start_ms": 8261,
+     "end_ms": 8401,
+     "aligned": true
+    },
+    {
+     "w": "failed",
+     "start_ms": 8421,
+     "end_ms": 8822,
+     "aligned": true
+    },
+    {
+     "w": "oxygen",
+     "start_ms": 9402,
+     "end_ms": 9763,
+     "aligned": true
+    },
+    {
+     "w": "tank.",
+     "start_ms": 9783,
+     "end_ms": 10063,
+     "aligned": true
+    }
+   ]
+  },
+  {
+   "seg_id": "s0002",
+   "speaker_id": "SPK_00",
+   "start_ms": 10774,
+   "end_ms": 13057,
+   "text": "They did not land, but they went to the moon and came back.",
+   "words": [
+    {
+     "w": "They",
+     "start_ms": 10824,
+     "end_ms": 10964,
+     "aligned": true
+    },
+    {
+     "w": "did",
+     "start_ms": 10984,
+     "end_ms": 11104,
+     "aligned": true
+    },
+    {
+     "w": "not",
+     "start_ms": 11145,
+     "end_ms": 11285,
+     "aligned": true
+    },
+    {
+     "w": "land,",
+     "start_ms": 11325,
+     "end_ms": 11545,
+     "aligned": true
+    },
+    {
+     "w": "but",
+     "start_ms": 11585,
+     "end_ms": 11685,
+     "aligned": true
+    },
+    {
+     "w": "they",
+     "start_ms": 11705,
+     "end_ms": 11825,
+     "aligned": true
+    },
+    {
+     "w": "went",
+     "start_ms": 11865,
+     "end_ms": 11986,
+     "aligned": true
+    },
+    {
+     "w": "to",
+     "start_ms": 12026,
+     "end_ms": 12126,
+     "aligned": true
+    },
+    {
+     "w": "the",
+     "start_ms": 12146,
+     "end_ms": 12206,
+     "aligned": true
+    },
+    {
+     "w": "moon",
+     "start_ms": 12246,
+     "end_ms": 12406,
+     "aligned": true
+    },
+    {
+     "w": "and",
+     "start_ms": 12446,
+     "end_ms": 12526,
+     "aligned": true
+    },
+    {
+     "w": "came",
+     "start_ms": 12546,
+     "end_ms": 12746,
+     "aligned": true
+    },
+    {
+     "w": "back.",
+     "start_ms": 12787,
+     "end_ms": 13007,
+     "aligned": true
+    }
+   ]
+  },
+  {
+   "seg_id": "s0003",
+   "speaker_id": "SPK_00",
+   "start_ms": 13297,
+   "end_ms": 18503,
+   "text": "We went all the way to Apollo 17 before the program was ended.",
+   "words": [
+    {
+     "w": "We",
+     "start_ms": 13347,
+     "end_ms": 13427,
+     "aligned": true
+    },
+    {
+     "w": "went",
+     "start_ms": 13447,
+     "end_ms": 13588,
+     "aligned": true
+    },
+    {
+     "w": "all",
+     "start_ms": 13648,
+     "end_ms": 13768,
+     "aligned": true
+    },
+    {
+     "w": "the",
+     "start_ms": 13808,
+     "end_ms": 13868,
+     "aligned": true
+    },
+    {
+     "w": "way",
+     "start_ms": 13908,
+     "end_ms": 14028,
+     "aligned": true
+    },
+    {
+     "w": "to",
+     "start_ms": 14088,
+     "end_ms": 14208,
+     "aligned": true
+    },
+    {
+     "w": "Apollo",
+     "start_ms": 14268,
+     "end_ms": 14649,
+     "aligned": true
+    },
+    {
+     "w": "17",
+     "start_ms": 15109,
+     "end_ms": 15730,
+     "aligned": true
+    },
+    {
+     "w": "before",
+     "start_ms": 16471,
+     "end_ms": 16872,
+     "aligned": true
+    },
+    {
+     "w": "the",
+     "start_ms": 16952,
+     "end_ms": 17092,
+     "aligned": true
+    },
+    {
+     "w": "program",
+     "start_ms": 17152,
+     "end_ms": 17612,
+     "aligned": true
+    },
+    {
+     "w": "was",
+     "start_ms": 17993,
+     "end_ms": 18133,
+     "aligned": true
+    },
+    {
+     "w": "ended.",
+     "start_ms": 18233,
+     "end_ms": 18453,
+     "aligned": true
+    }
+   ]
+  }
+ ]
+}

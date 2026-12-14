@@ -1,0 +1,20 @@
+{
+ "schema": "pstts.media_info.v1",
+ "clip_id": "linnet4-interview",
+ "source_video": "linnet4-interview.mp4",
+ "source_sha256": "46532c86ac6f632a0a30ed1ce39a21ff1066da5a7153662a174322e73139cc97",
+ "duration_ms": 18920,
+ "video": {
+  "fps": 25.0,
+  "width": 1280,
+  "height": 720,
+  "duration_ms": 18920
+ },
+ "audio": {
+  "sample_rate": 48000,
+  "channels": 2,
+  "duration_ms": 18900
+ },
+ "flags": [],
+ "ffmpeg_version": "ffmpeg version 6.1.1-3ubuntu5 Copyright (c) 2000-2023 the FFmpeg developers"
+}
