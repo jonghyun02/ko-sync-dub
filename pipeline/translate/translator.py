@@ -64,6 +64,27 @@ def detect_language(segs, key, say: Say = _print):
     return code
 
 
+LANG_ALIASES = {"en": "en", "english": "en", "zh": "zh", "chinese": "zh", "mandarin": "zh"}
+
+
+def choose_language(segs, key, given=None, say: Say = _print):
+    """언어 정하기: 앞단(전사)이 알려 준 언어를 그대로 씀. 알려 준 게 없을 때만 원문 글자로 직접 판단(detect_language).
+    given 예: "en", "zh", "zh-CN", "English". 앞단 값과 글자가 달라 보이면 경고만 띄우고 앞단 값을 따름."""
+    if not given:
+        say("  언어: 앞단이 알려 준 값이 없어서 원문 글자로 직접 판단해요.")
+        return detect_language(segs, key, say)
+    code = LANG_ALIASES.get(str(given).strip().lower().replace("_", "-").split("-")[0])
+    if code is None:
+        raise TranslateError(f"앞단이 알려 준 언어 '{given}' 은(는) 아직 지원하지 않아요 (en, zh 만). 프롬프트가 없어서 멈춰요.")
+    text = " ".join(s[key] for s in segs)
+    han = len(re.findall(r"[\u4e00-\u9fff\u3400-\u4dbf]", text))
+    latin = len(re.findall(r"[A-Za-z]+", text))
+    say(f"  언어: 앞단이 알려 준 값 '{given}' → {code}")
+    if han + latin and ("zh" if han > latin else "en") != code:
+        say(f"  [경고] 원문 글자(한자 {han}자, 영어 단어 {latin}개)는 다른 언어처럼 보여요. 앞단 값 {code} 를 따라요.")
+    return code
+
+
 # ── 도구 ──────────────────────────────────────────────────────────────────
 def read_prompt(prompts: Path, name):
     """프롬프트 파일을 읽음. '//'로 시작하는 줄(설명)은 빼고 모델에 보냄."""
@@ -204,14 +225,13 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
 
 # ── 실행 ──────────────────────────────────────────────────────────────────
 def run(llm, segs, lang: str | None = None, say: Say = _print, on_step: OnStep = _no_step):
-    """줄 목록(전사 결과)을 번역하고 검수한다. lang 을 주지 않으면 원문 글자로 정한다("en" | "zh").
+    """줄 목록(전사 결과)을 번역하고 검수한다. lang 은 앞단(전사)이 알려 준 언어("en", "zh-CN", "English" 등)로,
+    주면 그대로 따르고 없을 때만 원문 글자로 정한다.
 
     돌려주는 것: (줄마다 translation_ko 를 붙인 새 목록, 기록). 검사단이 고친 줄에는 cetc·translation_before_revision,
     전사 오류가 의심되는 이름이 있는 줄에는 asr_suspect 가 붙는다. 기록에는 모델에 보낸 프롬프트·응답 전문이 있다."""
     key = find_source_key(segs)
-    code = lang or detect_language(segs, key, say)
-    if code not in LANGS:
-        raise TranslateError(f"지원하지 않는 원문 언어예요: {code} (en 또는 zh)")
+    code = choose_language(segs, key, lang, say)
     prompts = PROMPTS_ROOT / LANGS[code]
     log = {"lang": code, "source_key": key, "calls": []}
     by_id, suspect, context = translate(llm, segs, key, prompts, log, on_step)

@@ -358,12 +358,13 @@ TRANSLATE_STEPS = {
 def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -> None:
     """번역(pipeline/translate): 번역단이 대본 전체를 한 번에 옮기고, 검사단(CED → CETC → 수정)이 치명적 오류만 고친다.
 
-    원문 언어(영어·중국어)는 원문 글자로 정한다. 대사는 다음 단계가 읽는 translated_ko 에 넣고, 검사단 기록(cetc·
+    원문 언어는 앞단(전사)이 쓴 언어(pipeline/config.py 의 ASR_LANGUAGE)를 따른다. 대사는 다음 단계가 읽는 translated_ko 에 넣고, 검사단 기록(cetc·
     translation_before_revision·asr_suspect)은 그 줄에 같이 남긴다. 모델에 보낸 프롬프트·답 전문과 토큰·비용은
     work/s3_translate/log.json. 번역은 늘 새로 묻는다(gen 은 쓰지 않음)."""
     import anthropic
 
     from llm import KEY_HELP, NO_KEY_HELP
+    from pipeline.config import ASR_LANGUAGE
     from pipeline.translate.translator import Claude, TranslateError, run
 
     manifest = load_manifest(work, "asr")
@@ -379,7 +380,7 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
 
     try:
         llm = Claude(model=CLAUDE_MODEL, say=say)
-        rows, log = run(llm, manifest, say=say, on_step=on_step)
+        rows, log = run(llm, manifest, lang=ASR_LANGUAGE, say=say, on_step=on_step)  # 앞단(전사)의 언어
     except TranslateError as e:
         raise StageError(str(e)) from e
     except anthropic.AuthenticationError as e:

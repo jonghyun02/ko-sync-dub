@@ -560,6 +560,16 @@ def test_dub_translation_translate_then_check() -> None:
     assert log["lang"] == "zh" and m.prompts[0] == want and len(m.prompts) == 2, log
     assert rows[0]["translation_ko"] == "물리" and log["ced"] == [], (rows, log)
 
+    # 앞단(전사)이 알려 준 언어를 따른다(표기가 달라도 됨). en·zh 밖이면 프롬프트가 없어 멈춘다
+    assert tr.choose_language(zh, "source_en", "zh-CN", quiet) == "zh"
+    assert tr.choose_language(segs, "source_en", "English", quiet) == "en"
+    assert tr.choose_language(zh, "source_en", "en", quiet) == "en"  # 글자와 달라도 앞단 값
+    try:
+        tr.choose_language(segs, "source_en", "ja", quiet)
+        raise AssertionError("지원하지 않는 언어를 넘겼습니다")
+    except tr.TranslateError:
+        pass
+
     # 답에 빠진 줄이 있으면 멈춘다
     try:
         tr.run(_FakeTranslator([_first_answer(segs[:1]), "[]"]), segs[:2], say=quiet)
