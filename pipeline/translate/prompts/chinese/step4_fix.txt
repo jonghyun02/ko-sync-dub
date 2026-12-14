@@ -5,6 +5,7 @@ Rules for the fix:
 - Never change a name into a different name, even if you suspect a speech-recognition error.
 - Do not add content that is not in the Chinese source.
 - Follow the speech levels in the context analysis.
+- Write numbers in Hangul as they are read aloud in Korean, never in digits (for example 10살 → 열 살, 2014년 → 이천십사 년).
 - The Korean will be spoken aloud: keep it natural spoken Korean of similar length.
 
 # Context analysis (genre, characters, names, speech levels)

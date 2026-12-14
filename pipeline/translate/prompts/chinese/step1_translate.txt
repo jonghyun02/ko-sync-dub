@@ -43,6 +43,7 @@ Step 3. Translation Rules
 12. Teasing and indirect remarks: when a line teases or criticizes someone indirectly (有人, 有些人, 某些人), keep the indirect tone but make it sound like natural Korean teasing, so that the listener can tell who is being teased.
 13. Speech-level consistency on short lines: short replies and exclamations (嗯?, 是吗?, 真的?) keep the speech level of the same speaker toward the same listener. Do not switch to 해요체 or 반말 on a short line alone.
 14. Local connection: translate each line together with its Step 2-0 cue, so that it connects naturally to the lines right before and after it in the same scene (an answer fits its question, a reaction fits what was just said, a general verb takes the specific meaning that the nearby lines make clear). The Step 1 summary sets the overall story; the neighboring lines decide the exact wording.
+15. Numbers: write every number, time, date, and quantity in Hangul as it is read aloud in Korean, never in digits or Chinese numerals. Use the native or Sino-Korean reading that the counter calls for (for example "她今年10岁" → "걔는 올해 열 살이야", not "걔는 올해 10살이야"; "2014年" → "이천십사 년"; "三点" → "세 시").
 
 Step 4. Critical Error Check (after translating, before output)
 Check every Korean line against its source for these errors and fix any you find:
