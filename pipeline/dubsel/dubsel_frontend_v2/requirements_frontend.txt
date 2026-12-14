@@ -1,0 +1,22 @@
+# 입력단(dubsel_frontend_v2) 의존성. frontend/*.py 의 실제 import 와 notebooks/frontend_v2.ipynb 설치 셀을 대조해 정리함.
+# 시스템 의존성: ffmpeg / ffprobe (PATH 에 있어야 함, pip 로 설치되지 않음)
+# 권장 환경: Colab GPU 런타임(Python 3.12). CPU 런타임도 가능(ASR 이 느림).
+
+whisperx==3.8.6            # 단어 시각 ASR + 정렬. torch 2.8 · transformers 4.57 · huggingface-hub 0.36 으로 버전을 맞춤(pyannote.audio 도 함께 설치됨)
+demucs                     # 보컬·배경음 분리(htdemucs). 설치 전후 torch 버전이 바뀌지 않는지 확인할 것
+scenedetect<0.7
+silero-vad
+g2p_en
+panphon
+inflect
+jsonschema
+pyyaml
+soundfile
+scipy
+numpy
+
+# torch / torchaudio 는 whisperx 가 맞춰 설치함(직접 고정하지 않음).
+# pyannote.audio 는 whisperx 의존으로 설치됨. 화자 분리 모델은 Hugging Face 토큰(환경변수 HF_TOKEN)과 모델 약관 동의가 필요함.
+#
+# 노트북 설치 셀에는 있으나 frontend/ 코드에서는 import 하지 않는 패키지: mediapipe (필요 없으면 생략 가능, 노트북 점검 셀만 import 함)
+# 선택(DeepFilterNet, enhance.method 가 df2·both 일 때만): 별도 Python 3.11 환경에 torch==2.1.2, torchaudio==2.1.2, numpy<2.0, scipy, soundfile, deepfilternet==0.5.6

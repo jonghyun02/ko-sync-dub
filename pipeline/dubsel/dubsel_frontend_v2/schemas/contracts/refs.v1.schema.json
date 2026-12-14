@@ -1,0 +1,83 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pstts.refs.v1",
+  "title": "참조 음성 목록 (F-S6)",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pstts.refs.v1"
+    },
+    "clip_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sample_rate": {
+      "const": 48000
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "speaker_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "ref_wav": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ref_text": {
+            "type": "string"
+          },
+          "ref_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "clips": {
+            "type": "array",
+            "items": {
+              "type": "array",
+              "items": {
+                "type": "integer",
+                "minimum": 0
+              },
+              "minItems": 2,
+              "maxItems": 2
+            }
+          },
+          "flags": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "speaker_id",
+          "ref_wav",
+          "ref_text",
+          "ref_ms",
+          "clips",
+          "flags"
+        ]
+      }
+    },
+    "speaker_map": {
+      "type": "object",
+      "additionalProperties": {
+        "type": "string",
+        "minLength": 1
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "clip_id",
+    "sample_rate",
+    "items",
+    "speaker_map"
+  ]
+}

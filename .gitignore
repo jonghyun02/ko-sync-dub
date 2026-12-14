@@ -15,3 +15,6 @@ server/local.cmd
 /musetalk-colab/
 # 그 설치가 받는 외부 프로그램과 앞단·MOSS 가상환경(LatentSync, ffmpeg, front, MOSS-TTS)
 /third_party/
+# dubsel 예시 클립의 소리(저작권·음성 보호, 입력단을 돌리면 생김)와 dubsel 실행 기록
+tests/sample/dubsel/**/*.wav
+/pipeline/dubsel/dubsel_service/runs/

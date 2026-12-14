@@ -1,0 +1,87 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pstts.translate_request.v1",
+  "title": "번역 요청",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pstts.translate_request.v1"
+    },
+    "clip_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "source_01_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "source_lang": {
+      "const": "en"
+    },
+    "target_lang": {
+      "const": "ko"
+    },
+    "items": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "properties": {
+          "seg_id": {
+            "type": "string",
+            "pattern": "^s\\d{4}$"
+          },
+          "speaker_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "dur_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text_en": {
+            "type": "string"
+          },
+          "prev_seg_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^s\\d{4}$"
+          },
+          "next_seg_id": {
+            "type": [
+              "string",
+              "null"
+            ],
+            "pattern": "^s\\d{4}$"
+          }
+        },
+        "required": [
+          "seg_id",
+          "speaker_id",
+          "start_ms",
+          "end_ms",
+          "dur_ms",
+          "text_en",
+          "prev_seg_id",
+          "next_seg_id"
+        ]
+      }
+    }
+  },
+  "required": [
+    "schema",
+    "clip_id",
+    "source_lang",
+    "target_lang",
+    "items"
+  ]
+}

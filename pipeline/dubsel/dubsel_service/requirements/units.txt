@@ -1,0 +1,3 @@
+# units 모듈: OOV 영어 발음(g2p_en)과 한국어 G2P(g2pk). g2pk 설치가 안 되면 IdentityG2P 로 대체된다(경고 G2P_FALLBACK).
+g2p_en
+g2pk
