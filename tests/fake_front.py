@@ -22,7 +22,7 @@ SENTS = [{"start": 0.5, "end": 2.0, "text": "Hello there."},
 
 def main() -> int:
     ap = argparse.ArgumentParser()
-    for a in ("--input", "--out", "--engine", "--model", "--model-dir", "--audio", "--vocals", "--work", "--device"):
+    for a in ("--input", "--out", "--model", "--model-dir", "--audio", "--vocals", "--work", "--device"):
         ap.add_argument(a)
     args = ap.parse_args()
     print(f"가짜 앞단: {sys.argv[1:]}", flush=True)

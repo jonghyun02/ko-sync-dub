@@ -305,19 +305,18 @@ def run_front(script: Path, args: list[str], device: str, what: str, reasons: di
 
 
 def stage_separate(work: Path, st: dict, device: str, prog: Progress) -> None:
-    """원본 소리를 뽑고 목소리·배경음을 나눈다(pipeline/separate.py, 앞단 환경).
-    방식은 DUBAPP_SEPARATOR(roformer 기본 | htdemucs), 결과는 s1_preprocess/<방식>/ 에 둔다."""
-    from config import SEPARATE_SCRIPT, SEPARATOR, SEPARATOR_LABEL, SEPARATOR_MODEL_DIR
+    """원본 소리를 뽑고 Mel-Band RoFormer 로 목소리·배경음을 나눈다(pipeline/separate.py, 앞단 환경)."""
+    from config import SEPARATE_SCRIPT, SEPARATOR_MODEL_DIR
     from pipeline.media import stage0_extract_media
 
     need_front("목소리 분리")  # 소리를 뽑기 전에 먼저 확인
     prog.update(0.05, "소리와 영상 나누는 중")
     raw, silent = stage0_extract_media(Path(st["input_video"]), work)
-    out = work / "s1_preprocess" / SEPARATOR
+    out = work / "s1_preprocess" / "roformer"
     (out / "result.json").unlink(missing_ok=True)
-    prog.update(0.2, f"{SEPARATOR_LABEL} 로 목소리 분리 중")
+    prog.update(0.2, "Mel-Band RoFormer 로 목소리 분리 중")
     run_front(SEPARATE_SCRIPT, ["--input", str(Path(raw).resolve()), "--out", str(out.resolve()),
-                                "--engine", SEPARATOR, "--model-dir", str(SEPARATOR_MODEL_DIR)], device, "목소리 분리")
+                                "--model-dir", str(SEPARATOR_MODEL_DIR)], device, "목소리 분리")
     res = read_json(out / "result.json") or {}
     vocals, bgm = Path(res.get("vocals") or ""), Path(res.get("no_vocals") or "")
     if not (vocals.is_file() and bgm.is_file()):

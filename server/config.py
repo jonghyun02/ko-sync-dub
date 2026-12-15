@@ -93,15 +93,8 @@ os.environ["LATENTSYNC_DIR"] = str(LATENTSYNC_DIR)
 FRONT_PY = _repo_path(os.environ.get("DUBAPP_FRONT_PY") or str(THIRD_PARTY_DIR / "front" / ".venv" / "Scripts" / "python.exe"))
 SEPARATE_SCRIPT = PIPELINE_DIR / "separate.py"
 ASR_SCRIPT = PIPELINE_DIR / "transcribe.py"
-# 분리 모델 파일을 받아 두는 곳(처음 분리할 때 받음: RoFormer 약 0.9GB, htdemucs 약 0.08GB)
+# RoFormer 모델 파일을 받아 두는 곳(처음 분리할 때 약 0.9GB 받음)
 SEPARATOR_MODEL_DIR = _repo_path(os.environ.get("DUBAPP_SEPARATOR_MODELS") or str(REPO_DIR / "models" / "audio-separator"))
-# 분리 방식: roformer(기본, Mel-Band RoFormer) | htdemucs(Demucs v4, dubsel 과 같은 모델). 모르는 값이면 켤 때 멈춘다
-from pipeline.config import DEFAULT_SEPARATOR, SEPARATORS  # noqa: E402
-
-SEPARATOR = (os.environ.get("DUBAPP_SEPARATOR") or DEFAULT_SEPARATOR).strip().lower()
-if SEPARATOR not in SEPARATORS:
-    raise SystemExit(f"DUBAPP_SEPARATOR={SEPARATOR!r} 를 모릅니다. 고를 수 있는 값: {', '.join(sorted(SEPARATORS))}")
-SEPARATOR_LABEL = SEPARATORS[SEPARATOR][1]
 
 
 def front_missing() -> list[str]:
@@ -179,7 +172,7 @@ GPU_BUSY_MIB = int(os.environ.get("DUBAPP_GPU_BUSY_MIB", "5000"))
 # 단계: (키, 화면 이름, 진행률 무게)
 STAGES = [
     ("download", "영상 받기", 6),
-    ("separate", f"목소리·배경음 분리({SEPARATOR_LABEL})", 8),
+    ("separate", "목소리·배경음 분리(RoFormer)", 8),
     ("asr", "영어 받아쓰기(WhisperX)", 10),
     ("translate", "한국어 대사 만들기", 10),
     ("tts", "한국어 목소리 합성(MOSS-TTS)", 32),

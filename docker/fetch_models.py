@@ -87,13 +87,11 @@ def fetch_pipeline() -> None:
             snapshot_download(repo)
     log("자막 검색(multilingual-e5-small) 받는 중")
     snapshot_download("intfloat/multilingual-e5-small")
-    log("분리(DUBAPP_SEPARATOR 로 고른 모델)·받아쓰기(WhisperX large-v3-turbo)·낱말 정렬(wav2vec2) 받는 중")
+    log("분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo)·낱말 정렬(wav2vec2) 받는 중")
     # 앞단 환경 파이썬으로 받는다. 받아쓰기 모델은 파일만 받고(불러오지 않음), 정렬 모델은 작아서 CPU 로 한 번 불러 받는다
     code = (
         "import sys; sys.path.insert(0, '/app')\n"
-        "import os\n"
-        "from pipeline.config import ASR_LANGUAGE, ASR_MODEL, DEFAULT_SEPARATOR, SEPARATORS\n"
-        "SEPARATOR_MODEL = SEPARATORS[(os.environ.get('DUBAPP_SEPARATOR') or DEFAULT_SEPARATOR).strip().lower()][0]\n"
+        "from pipeline.config import ASR_LANGUAGE, ASR_MODEL, SEPARATOR_MODEL\n"
         "from faster_whisper.utils import download_model\n"
         "download_model(ASR_MODEL)\n"
         "import whisperx\n"
