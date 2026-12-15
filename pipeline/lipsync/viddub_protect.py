@@ -1,4 +1,4 @@
-"""Single-speaker VidDub compositing via --protect-jaw or --protect-profile."""
+"""Single-speaker VidDub compositing for jaw, profile or original chin protection."""
 import argparse
 import json
 import subprocess
@@ -28,7 +28,7 @@ def generate(root, info, output):
         )
 
 
-def protect(info, rendered, output, *, keep_profile=False):
+def protect(info, rendered, output, *, keep_profile=False, keep_chin=False):
     from data.s01_analyze import detect_landmarks_iter
     from viddub.full_context.shot_composite import paste_mouth
 
@@ -60,9 +60,14 @@ def protect(info, rendered, output, *, keep_profile=False):
            '-c:v', 'libx264', '-threads', '4', '-preset', 'fast', '-crf', '15',
            '-pix_fmt', 'yuv420p', str(output)]
     with subprocess.Popen(cmd, stdin=subprocess.PIPE) as enc:
-        options = {'keep_profile': True} if keep_profile else {'keep_jaw': True}
+        if keep_chin:
+            from viddub.full_context.chin_composite import paste_chin
+            blend, options = paste_chin, {}
+        else:
+            blend = paste_mouth
+            options = {'keep_profile': True} if keep_profile else {'keep_jaw': True}
         for src, gen, lm in zip(frames(info['video']), frames(rendered), landmarks, strict=True):
-            enc.stdin.write(paste_mouth(src, gen, lm, **options).tobytes())
+            enc.stdin.write(blend(src, gen, lm, **options).tobytes())
     if enc.returncode:
         raise subprocess.CalledProcessError(enc.returncode, cmd)
 
@@ -72,7 +77,9 @@ def main():
     p.add_argument('--root', type=Path, required=True)
     p.add_argument('--inputs', type=Path, required=True)
     p.add_argument('--rendered', type=Path)
-    p.add_argument('--protect-profile', action='store_true')
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--protect-profile', action='store_true')
+    mode.add_argument('--protect-chin', action='store_true')
     p.add_argument('--out', type=Path, required=True)
     args = p.parse_args()
     sys.path.insert(0, str(args.root.resolve()))
@@ -83,7 +90,7 @@ def main():
         p.error('Choose an empty run directory')
     if args.rendered is None:
         generate(args.root, info, raw)
-    protect(info, raw, args.out, keep_profile=args.protect_profile)
+    protect(info, raw, args.out, keep_profile=args.protect_profile, keep_chin=args.protect_chin)
 
 
 if __name__ == '__main__':

@@ -92,11 +92,13 @@ def main():
                          help='Use one VidDub render and limit edits near the jaw before the final mix')
     protect.add_argument('--protect-profile',action='store_true',
                          help='Use jaw protection and retain visible lips during large head turns')
+    protect.add_argument('--protect-chin',action='store_true',
+                         help='Keep the original chin outline when two jaw lines overlap')
     group=p.add_mutually_exclusive_group()
     group.add_argument('--prepare-only',action='store_true')
     group.add_argument('--rendered',type=Path)
     args=p.parse_args()
-    if args.keep_jaw and (args.protect_jaw or args.protect_profile or args.rendered):
+    if args.keep_jaw and (args.protect_jaw or args.protect_profile or args.protect_chin or args.rendered):
         p.error('--keep-jaw applies to shot-based local generation only')
     out=args.out_dir.resolve()
     if (out / worker.result_name(True)).exists():
@@ -110,12 +112,13 @@ def main():
     exe=args.viddub_python or root/('.venv/Scripts/python.exe' if os.name=='nt' else '.venv/bin/python')
     if raw and probe(raw)!=(info['width'],info['height'],info['frames']):
         raise ValueError('Input render does not match the worker timeline')
-    if args.protect_jaw or args.protect_profile:
+    if args.protect_jaw or args.protect_profile or args.protect_chin:
         protected=out/'protected.mp4'
         subprocess.run([str(exe),str(Path(__file__).with_name('viddub_protect.py')),
                         '--root',str(root),'--inputs',str(out/'inputs.json'),
                         '--out',str(protected),
                         *(['--protect-profile'] if args.protect_profile else []),
+                        *(['--protect-chin'] if args.protect_chin else []),
                         *(['--rendered',str(raw)] if raw else [])],check=True)
         raw=protected
     elif raw is None:

@@ -1,0 +1,40 @@
+# 한국어 TTS에 VidDub 측면 보호 적용하기
+
+[마스크 구현과 수식](../../../VidDub/docs/PROFILE_COMPOSITING.md) · [핵심 함수](../../../VidDub/viddub/full_context/shot_composite.py) · [실행 명령 코드](viddub_job.py) · [원본 추적과 합성](viddub_protect.py)
+
+한 명의 화자가 있는 완료 작업에 `--protect-profile`을 지정해 V2를 적용한다. 서버의 기본 엔진은 그대로다. 아래 명령은 `ko-sync-dub` 저장소 루트에서 실행한다. 작업 ID와 기존 렌더 경로는 실제 입력에 맞추고 출력 폴더는 실행마다 새로 지정한다.
+
+## 기존 25fps VidDub 렌더가 있을 때
+
+```powershell
+.venv/Scripts/python.exe pipeline/lipsync/viddub_job.py --job server/jobs/JOB_ID --rendered base.mp4 --protect-profile --out-dir work/profile-run
+```
+
+`base.mp4`는 원본과 같은 장면, 같은 프레임 시작점, 같은 해상도, 같은 더빙 음성을 사용한 단일 렌더여야 한다. 여러 결과를 나란히 붙인 비교 영상은 입력으로 사용할 수 없다. 이 경로에서는 TTS와 VidDub 생성을 반복하지 않는다.
+
+## 완료된 더빙 작업부터 생성할 때
+
+```powershell
+.venv/Scripts/python.exe pipeline/lipsync/viddub_job.py --job server/jobs/JOB_ID --protect-profile --out-dir work/profile-render
+```
+
+`state.json`의 원본, 더빙 보컬과 최종 믹스를 사용한다. `--prepare-only`로 입력을 먼저 확인할 수 있다. VidDub 저장소가 옆 폴더에 없으면 `--viddub-root`와 `--viddub-python`을 지정한다.
+
+| 비교 조건 | 옵션 | 동작 |
+|---|---|---|
+| 기존 VidDub | `--rendered base.mp4` | 기존 영상을 그대로 사용해 최종 음성을 붙인다. |
+| V1 | `--rendered base.mp4 --protect-jaw` | 원본의 얼굴 윤곽을 따라 턱 외부의 변화를 줄인다. |
+| V2 | `--rendered base.mp4 --protect-profile` | 측면에서도 입술 주위는 별도로 생성 영상을 유지한다. |
+| V3 실험 | `--rendered base.mp4 --protect-chin` | 두 턱선이 겹칠 때 원본 턱 안쪽에서 합성을 마친다. |
+
+세 보호 옵션 중 하나만 선택한다. `--keep-jaw`는 장면별 로컬 생성 경로의 옵션이다. 보호 모드와 기존 렌더 재사용 경로에는 함께 쓰지 않는다.
+
+[V3 비교 영상과 측정 결과](../../../lipsync-bench/profile/pathology/index.html)에서는 원본의 턱이 더 많이 남는다. 원본 발음과 TTS에서 턱 움직임이 다른 구간을 꼭 확인한다. 화자 영역 안쪽 경계를 함께 처리하려면 다중 화자 파이프라인에서 [paste_chin](../../../VidDub/viddub/full_context/chin_composite.py)에 `speaker_box`를 전달한다. 단일 화자 명령은 이 영역을 지정하지 않는다.
+
+## 실행 결과 확인
+
+- `inputs.json`에서 원본과 음성의 경로, 파일 해시, 해상도 및 프레임 수를 확인한다. `--rendered`가 없으면 새로 만든 기준 영상도 `base.mp4`로 남긴다.
+- `protected.mp4`는 합성 직후의 무음 영상이다. 실제 더빙 결과는 최종 믹스를 붙인 `result_ls.mp4`다. 원래 서버 작업의 영상과 상태 파일을 덮어쓰지 않는다.
+- 원본과 렌더의 시간축이 다르면 먼저 정렬한다. 얼굴 추적이 끊기는 프레임에서는 원본 입 모양을 사용한다. 화자가 여럿인 EasyCom에서는 별도로 선택한 화자 트랙에만 합성했다.
+
+[실제 TED 10초 작업 비교](../../../lipsync-bench/profile/ted10/compare4.mp4) · [전체 비교 화면](../../../lipsync-bench/profile/index.html) · [점수 및 한계](../../../lipsync-bench/profile/REPORT.md) · [데이터셋](../../../lipsync-bench/profile/DATASETS.md)
