@@ -24,30 +24,23 @@ import time
 _ORIG_CWD = os.getcwd()
 REPO = os.environ.get("LATENTSYNC_DIR") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "third_party", "LatentSync")
-os.chdir(REPO)
-sys.path.insert(0, REPO)
 
 
 def _resolve_user_path(p):
     return p if not p or os.path.isabs(p) else os.path.abspath(os.path.join(_ORIG_CWD, p))
 
-import cv2  # noqa: E402
-import numpy as np  # noqa: E402
-import torch  # noqa: E402
-import torchvision  # noqa: E402
-from torchvision import transforms  # noqa: E402
-from omegaconf import OmegaConf  # noqa: E402
-from diffusers import AutoencoderKL, DDIMScheduler  # noqa: E402
-from accelerate.utils import set_seed  # noqa: E402
 
-from latentsync.models.unet import UNet3DConditionModel  # noqa: E402
-from latentsync.pipelines.lipsync_pipeline import LipsyncPipeline  # noqa: E402
-from latentsync.whisper.audio2feature import Audio2Feature  # noqa: E402
-from latentsync.utils.image_processor import ImageProcessor, load_fixed_mask  # noqa: E402
+def _enter_repo():
+    if not os.path.isdir(REPO):
+        raise FileNotFoundError(f"LatentSync 저장소 폴더가 없습니다: {REPO}")
+    os.chdir(REPO)
+    if REPO not in sys.path:
+        sys.path.insert(0, REPO)
 
 
 def patch_face_size(min_w, min_h):
     """FaceDetector 의 고정 기준(너비 50·높이 80 픽셀)을 바꾼다. 나머지 판정은 원본과 같다."""
+    import numpy as np
     import latentsync.utils.face_detector as fdm
 
     def __call__(self, frame, threshold=0.5):
@@ -164,6 +157,8 @@ def check_face_cache(cache_dir, args, res):
     n_cached = done.get("n_cached")
     if not isinstance(n_cached, int) or n_cached <= 0 or n_cached != done.get("n_frames"):
         return None, f"캐시 프레임 수 불일치(n_cached={n_cached!r}, n_frames={done.get('n_frames')!r})"
+    import numpy as np
+
     try:
         with np.load(os.path.join(cache_dir, "index.npz")) as idx:
             for k in ("has_face", "offset", "length", "affine", "box"):
@@ -176,6 +171,10 @@ def check_face_cache(cache_dir, args, res):
 
 def open_face_cache(cache_dir):
     """ImageProcessor.affine_transform(frame) 대신 쓰는 함수. 같은 (얼굴, box, affine) 을 돌려준다."""
+    import cv2
+    import numpy as np
+    import torch
+
     with np.load(os.path.join(cache_dir, "index.npz")) as idx:
         has_face = np.array(idx["has_face"], copy=True)
         offset = np.array(idx["offset"], copy=True)
@@ -223,6 +222,10 @@ def main():
     ap.add_argument("--frame-log", default="", help="분석용: 입을 합성한 프레임 번호를 json 으로 남김(비우면 안 남김)")
     ap.add_argument("--face-cache", default="", help="prep_faces.py 캐시 폴더(맞으면 얼굴 검출을 건너뜀)")
     args = ap.parse_args()
+    if args.skip_frames < 0:
+        ap.error("--skip-frames 는 0 이상이어야 합니다")
+    if args.prepend and args.skip_frames <= 0:
+        ap.error("--prepend 사용 시 --skip-frames 는 1 이상이어야 합니다")
     args.video = _resolve_user_path(args.video)
     args.audio = _resolve_user_path(args.audio)
     args.out = _resolve_user_path(args.out)
@@ -233,6 +236,22 @@ def main():
         args.prepend = _resolve_user_path(args.prepend)
     if args.frame_log:
         args.frame_log = _resolve_user_path(args.frame_log)
+
+    _enter_repo()
+    import cv2
+    import numpy as np
+    import torch
+    import torchvision
+    from accelerate.utils import set_seed
+    from diffusers import AutoencoderKL, DDIMScheduler
+    from omegaconf import OmegaConf
+    from torchvision import transforms
+
+    from latentsync.models.unet import UNet3DConditionModel
+    from latentsync.pipelines.lipsync_pipeline import LipsyncPipeline
+    from latentsync.utils.image_processor import ImageProcessor, load_fixed_mask
+    from latentsync.whisper.audio2feature import Audio2Feature
+
     if (args.min_face_w, args.min_face_h) != (50, 80):
         patch_face_size(args.min_face_w, args.min_face_h)
 
@@ -249,285 +268,316 @@ def main():
     os.makedirs(args.work, exist_ok=True)
     progress_path = os.path.join(args.work, "progress.json")
     t_start = time.time()
-
-    # 1. 25fps 영상·16kHz 소리 준비(원본 파이프라인도 25fps 로 바꿔 씀)
-    trim = []
-    if args.start > 0:
-        trim += ["-ss", f"{args.start}"]
-    if args.duration > 0:
-        trim += ["-t", f"{args.duration}"]
-    video25 = os.path.join(args.work, "video25.mp4")
-    audio16 = os.path.join(args.work, "audio16k.wav")
-    if face_cache is not None:
-        cached_v25 = os.path.join(args.face_cache, "video25.mp4")
-        n_video, W, H = probe_frames(cached_v25)
-        if (n_video, W, H) == (face_cache.get("n_frames"), face_cache.get("W"), face_cache.get("H")):
-            video25 = cached_v25  # 캐시와 같은 명령으로 만든 파일
-        else:
-            print(f"face cache: video25.mp4 불일치({(n_video, W, H)}) -> 그 자리에서 재계산", flush=True)
-            face_cache = None
-    if face_cache is None:
-        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.video,
-             "-an", "-r", "25", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
-             "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", video25])
-        n_video, W, H = probe_frames(video25)
-    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.audio,
-         "-vn", "-ac", "1", "-ar", "16000", audio16])
-
-    # 2. 모델(scripts/inference.py 와 같음)
-    dtype = torch.float16
-    scheduler = DDIMScheduler.from_pretrained("configs")
-    audio_encoder = Audio2Feature(
-        model_path="checkpoints/whisper/tiny.pt", device="cuda",
-        num_frames=config.data.num_frames, audio_feat_length=config.data.audio_feat_length,
-    )
-    # setup 이 고정 커밋으로 받아 둔 VAE 가 있으면 그것을(HF 에 묻지 않음), 없으면 HF 의 stabilityai/sd-vae-ft-mse
-    vae_local = os.path.join(REPO, "checkpoints", "sd-vae-ft-mse")
-    vae_src = vae_local if os.path.isfile(os.path.join(vae_local, "config.json")) else "stabilityai/sd-vae-ft-mse"
-    vae_rev = (os.environ.get("DUBAPP_VAE_REVISION") or "").strip()
-    vae_kwargs = {"torch_dtype": dtype}
-    if vae_rev and vae_src != vae_local:
-        vae_kwargs["revision"] = vae_rev
-    print(f"VAE: {vae_src}" + (f" (rev={vae_rev})" if "revision" in vae_kwargs else ""), flush=True)
-    vae = AutoencoderKL.from_pretrained(vae_src, **vae_kwargs)
-    vae.config.scaling_factor = 0.18215
-    vae.config.shift_factor = 0
-    unet, _ = UNet3DConditionModel.from_pretrained(OmegaConf.to_container(config.model), args.ckpt, device="cpu")
-    unet = unet.to(dtype=dtype)
-    pipe = LipsyncPipeline(vae=vae, audio_encoder=audio_encoder, unet=unet, scheduler=scheduler).to("cuda")
-    pipe.enable_vae_slicing()
-    pipe.unet.eval()
-    helper = None
-    if not args.no_deepcache:
-        from DeepCache import DeepCacheSDHelper
-        helper = DeepCacheSDHelper(pipe=pipe)
-        helper.set_params(cache_interval=3, cache_branch_id=0)
-        helper.enable()
-
-    set_seed(args.seed)
-    device = torch.device("cuda")
-    res = config.data.resolution
-    num_frames = config.data.num_frames
-    mask_image = load_fixed_mask(res, config.data.mask_image_path)
-    if face_cache is not None:
-        import latentsync.utils.image_processor as ipm
-        ipm.FaceDetector = lambda device: None  # 캐시 적중: InsightFace 를 올리지 않음(되돌림 정렬기만 씀)
-    ip = ImageProcessor(res, device="cuda", mask_image=mask_image)
-    restorer = ip.restorer
-    affine_transform, close_face_cache = (None, None)
-    writer = None
-    cap = None
-    completed = False
-    writer_rc = 0
-    synced_video = os.path.join(args.work, args.synced_name)
     stats = {"frames_total": 0, "frames_done": 0, "frames_synced": 0, "frames_passthrough": 0,
              "runs": 0, "chunks": 0}
-    synced_idx = []  # --frame-log 용
-    n_total = 0
-
-    t_loop = None
-
-    def write_progress(final=False):
-        el = time.time() - t_start
-        d = stats["frames_done"]
-        proc_d = max(0, d - args.skip_frames)
-        eta = None
-        if not final and t_loop is not None and proc_d > 0 and n_total > d:
-            eta = (time.time() - t_loop) / proc_d * (n_total - d)
-        elif final:
-            eta = 0.0
-        info = dict(stats, elapsed_s=round(el, 1), eta_s=round(eta, 1) if eta is not None else None, done=final,
-                    max_vram_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2),
-                    face_cache="hit" if face_cache is not None else "miss")
-        try:
-            _write_json_atomic(progress_path, info)
-        except OSError:
-            pass
 
     try:
+        # 1. 25fps 영상·16kHz 소리 준비(원본 파이프라인도 25fps 로 바꿔 씀)
+        trim = []
+        if args.start > 0:
+            trim += ["-ss", f"{args.start}"]
+        if args.duration > 0:
+            trim += ["-t", f"{args.duration}"]
+        video25 = os.path.join(args.work, "video25.mp4")
+        audio16 = os.path.join(args.work, "audio16k.wav")
         if face_cache is not None:
-            affine_transform, close_face_cache = open_face_cache(args.face_cache)
+            cached_v25 = os.path.join(args.face_cache, "video25.mp4")
+            try:
+                n_video, W, H = probe_frames(cached_v25)
+                if (n_video, W, H) == (face_cache.get("n_frames"), face_cache.get("W"), face_cache.get("H")):
+                    video25 = cached_v25  # 캐시와 같은 명령으로 만든 파일
+                else:
+                    print(f"face cache: video25.mp4 불일치({(n_video, W, H)}) -> 그 자리에서 재계산", flush=True)
+                    face_cache = None
+            except Exception as e:  # noqa: BLE001
+                print(f"face cache: video25.mp4 검사 실패({e}) -> 그 자리에서 재계산", flush=True)
+                face_cache = None
+        if face_cache is None:
+            run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.video,
+                 "-an", "-r", "25", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                 "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", video25])
+            n_video, W, H = probe_frames(video25)
+        if args.skip_frames >= n_video:
+            raise RuntimeError(f"--skip-frames({args.skip_frames}) 가 영상 프레임 수({n_video}) 이상입니다")
+        if args.prepend:
+            p_frames, p_W, p_H = probe_frames(args.prepend)
+            if (p_frames, p_W, p_H) != (args.skip_frames, W, H):
+                raise RuntimeError(
+                    f"--prepend({p_frames}f, {p_W}x{p_H}) 가 --skip-frames({args.skip_frames}f, {W}x{H}) 와 다릅니다"
+                )
+        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.audio,
+             "-vn", "-ac", "1", "-ar", "16000", audio16])
 
-        # 3. 소리 특징
-        print("whisper 특징 뽑는 중...", flush=True)
-        feat = audio_encoder.audio2feat(audio16)
-        chunks = audio_encoder.feature2chunks(feature_array=feat, fps=25)
-        n_total = min(n_video, len(chunks))
-        if n_total <= 0:
-            raise RuntimeError(f"처리할 프레임이 없습니다(영상 {n_video}, 소리 조각 {len(chunks)})")
-        stats["frames_total"] = n_total
-        print(f"영상 프레임 {n_video}, 소리 조각 {len(chunks)}, 처리 {n_total}", flush=True)
-
-        scheduler.set_timesteps(args.steps, device=device)
-        timesteps = scheduler.timesteps
-        do_cfg = args.guidance > 1.0
-        extra = pipe.prepare_extra_step_kwargs(None, 0.0)
-        # 원본과 같이 노이즈 한 장을 모든 프레임에 되풀이
-        base_noise = torch.randn((1, vae.config.latent_channels, 1, res // 8, res // 8), device=device, dtype=dtype)
-
-        # 4. 출력 파이프
-        if args.prepend and os.path.abspath(args.prepend) == os.path.abspath(synced_video):
-            raise SystemExit("--prepend 와 --synced-name 이 같은 파일")
-        writer = subprocess.Popen(
-            ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
-             "-s", f"{W}x{H}", "-r", "25", "-i", "-", "-c:v", "libx264", "-crf", "18", "-preset", "medium",
-             "-pix_fmt", "yuv420p", synced_video],
-            stdin=subprocess.PIPE,
+        # 2. 모델(scripts/inference.py 와 같음)
+        dtype = torch.float16
+        scheduler = DDIMScheduler.from_pretrained("configs")
+        audio_encoder = Audio2Feature(
+            model_path="checkpoints/whisper/tiny.pt", device="cuda",
+            num_frames=config.data.num_frames, audio_feat_length=config.data.audio_feat_length,
         )
+        # setup 이 고정 커밋으로 받아 둔 VAE 가 있으면 그것을(HF 에 묻지 않음), 없으면 HF 의 stabilityai/sd-vae-ft-mse
+        vae_local = os.path.join(REPO, "checkpoints", "sd-vae-ft-mse")
+        vae_src = vae_local if os.path.isfile(os.path.join(vae_local, "config.json")) else "stabilityai/sd-vae-ft-mse"
+        vae_rev = (os.environ.get("DUBAPP_VAE_REVISION") or "").strip()
+        vae_kwargs = {"torch_dtype": dtype}
+        if vae_rev and vae_src != vae_local:
+            vae_kwargs["revision"] = vae_rev
+        print(f"VAE: {vae_src}" + (f" (rev={vae_rev})" if "revision" in vae_kwargs else ""), flush=True)
+        try:
+            vae = AutoencoderKL.from_pretrained(vae_src, local_files_only=True, **vae_kwargs)
+        except Exception:  # noqa: BLE001
+            vae = AutoencoderKL.from_pretrained(vae_src, **vae_kwargs)
+        vae.config.scaling_factor = 0.18215
+        vae.config.shift_factor = 0
+        unet, _ = UNet3DConditionModel.from_pretrained(OmegaConf.to_container(config.model), args.ckpt, device="cpu")
+        unet = unet.to(dtype=dtype)
+        pipe = LipsyncPipeline(vae=vae, audio_encoder=audio_encoder, unet=unet, scheduler=scheduler).to("cuda")
+        pipe.enable_vae_slicing()
+        pipe.unet.eval()
+        helper = None
+        if not args.no_deepcache:
+            from DeepCache import DeepCacheSDHelper
+            helper = DeepCacheSDHelper(pipe=pipe)
+            helper.set_params(cache_interval=3, cache_branch_id=0)
+            helper.enable()
 
-        buf = []  # (global_idx, frame_rgb, face_uint8_chw, box, affine)
+        set_seed(args.seed)
+        device = torch.device("cuda")
+        res = config.data.resolution
+        num_frames = config.data.num_frames
+        mask_image = load_fixed_mask(res, config.data.mask_image_path)
+        if face_cache is not None:
+            import latentsync.utils.image_processor as ipm
+            ipm.FaceDetector = lambda device: None  # 캐시 적중: InsightFace 를 올리지 않음(되돌림 정렬기만 씀)
+        ip = ImageProcessor(res, device="cuda", mask_image=mask_image)
+        restorer = ip.restorer
+        affine_transform, close_face_cache = (None, None)
+        writer = None
+        cap = None
+        completed = False
+        writer_rc = 0
+        synced_video = os.path.join(args.work, args.synced_name)
+        synced_idx = []  # --frame-log 용
+        n_total = 0
 
-        @torch.no_grad()
-        def flush():
-            if not buf:
-                return
-            idxs = [b[0] for b in buf]
-            faces = torch.stack([b[2] for b in buf])
-            n = len(buf)
-            audio = torch.stack([chunks[min(i, len(chunks) - 1)] for i in idxs]).to(device, dtype=dtype)
-            if do_cfg:
-                audio = torch.cat([torch.zeros_like(audio), audio])
-            ref_pv, masked_pv, masks = ip.prepare_masks_and_masked_images(faces, affine_transform=False)
-            mask_lat, masked_lat = pipe.prepare_mask_latents(masks, masked_pv, res, res, dtype, device, None, do_cfg)
-            ref_lat = pipe.prepare_image_latents(ref_pv, device, dtype, None, do_cfg)
-            latents = base_noise.repeat(1, 1, n, 1, 1) * scheduler.init_noise_sigma
-            for t in timesteps:
-                x = torch.cat([latents] * 2) if do_cfg else latents
-                x = scheduler.scale_model_input(x, t)
-                x = torch.cat([x, mask_lat, masked_lat, ref_lat], dim=1)
-                noise = pipe.unet(x, t, encoder_hidden_states=audio).sample
-                if do_cfg:
-                    u, a = noise.chunk(2)
-                    noise = u + args.guidance * (a - u)
-                latents = scheduler.step(noise, t, latents, **extra).prev_sample
-            decoded = pipe.decode_latents(latents)
-            decoded = pipe.paste_surrounding_pixels_back(decoded, ref_pv, 1 - masks, device, dtype)
-            for k, (gi, frame, _face, box, aff) in enumerate(buf):
-                x1, y1, x2, y2 = box
-                face = torchvision.transforms.functional.resize(
-                    decoded[k], size=(int(y2 - y1), int(x2 - x1)),
-                    interpolation=transforms.InterpolationMode.BICUBIC, antialias=True)
-                out = restorer.restore_img(frame, face, aff)
-                writer.stdin.write(np.ascontiguousarray(out).tobytes())
-            synced_idx.extend(idxs)
-            stats["frames_synced"] += n
-            stats["frames_done"] += n
-            stats["chunks"] += 1
-            buf.clear()
-            write_progress()
+        t_loop = None
 
-        cap = cv2.VideoCapture(video25)
-        if not cap.isOpened():
-            raise RuntimeError(f"25fps 영상을 열 수 없습니다: {video25}")
-        t_loop = time.time()
-        in_run = False
-        for gi in range(n_total):
-            ok, bgr = cap.read()
-            if not ok:
-                print(f"프레임 {gi} 에서 읽기 끝", flush=True)
-                break
-            if gi < args.skip_frames:
-                stats["frames_done"] += 1
-                continue
-            frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        def write_progress(final=False, error=None):
+            el = time.time() - t_start
+            d = stats["frames_done"]
+            proc_d = max(0, d - args.skip_frames)
+            eta = None
+            if not final and t_loop is not None and proc_d > 0 and n_total > d:
+                eta = (time.time() - t_loop) / proc_d * (n_total - d)
+            elif final:
+                eta = 0.0
+            info = dict(stats, elapsed_s=round(el, 1), eta_s=round(eta, 1) if eta is not None else None, done=final,
+                        error=error,
+                        max_vram_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2) if torch.cuda.is_available() else 0.0,
+                        face_cache="hit" if face_cache is not None else "miss")
             try:
-                face, box, aff = affine_transform(gi) if affine_transform else ip.affine_transform(frame)
-            except RuntimeError as e:
-                if str(e) != "Face not detected":
-                    raise
-                face = None
-            if face is None:
-                flush()
-                in_run = False
-                restorer.p_bias = None  # 얼굴이 다시 잡히면 평활을 새로 시작
-                writer.stdin.write(np.ascontiguousarray(frame).tobytes())
-                stats["frames_passthrough"] += 1
-                stats["frames_done"] += 1
-                if stats["frames_done"] % 25 == 0:
-                    write_progress()
-                continue
-            if not in_run:
-                in_run = True
-                stats["runs"] += 1
-            buf.append((gi, frame, face, box, aff))
-            if len(buf) == num_frames:
-                flush()
-            if gi % 200 == 0:
-                print(f"{gi}/{n_total} {json.dumps(stats, ensure_ascii=False)}", flush=True)
-        flush()
-        completed = True
-    finally:
-        if cap is not None:
-            cap.release()
-        if close_face_cache is not None:
-            close_face_cache()
-        if writer is not None:
-            try:
-                if writer.stdin:
-                    writer.stdin.close()
+                _write_json_atomic(progress_path, info)
             except OSError:
                 pass
-            if completed:
-                # 정상 완료 시에는 libx264 버퍼 플러시·moov 기록이 끝날 때까지 넉넉히 기다린다
-                try:
-                    writer_rc = writer.wait(timeout=300)
-                except subprocess.TimeoutExpired:
-                    writer.kill()
-                    writer_rc = writer.wait(timeout=15)
-            else:
-                if writer.poll() is None:
-                    writer.terminate()
-                try:
-                    writer_rc = writer.wait(timeout=15)
-                except subprocess.TimeoutExpired:
-                    writer.kill()
-                    try:
-                        writer_rc = writer.wait(timeout=5)
-                    except subprocess.TimeoutExpired:
-                        writer_rc = -1
-    if writer_rc != 0:
-        raise RuntimeError(f"FFmpeg 립싱크 영상 인코딩 실패(exit {writer_rc})")
 
-    # 5. 이어 하기면 앞부분과 붙임(같은 인코딩 설정이라 다시 인코딩 없이)
-    final_video = synced_video
-    if args.prepend:
-        lst = os.path.join(args.work, "concat.txt")
-        with open(lst, "w", encoding="utf-8") as f:
-            for p in (args.prepend, synced_video):
-                escaped = os.path.abspath(p).replace("\\", "/").replace("'", "'\\''")
-                f.write(f"file '{escaped}'\n")
-        final_video = os.path.join(args.work, "video_synced_all.mp4")
-        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-f", "concat", "-safe", "0",
-             "-i", lst, "-c", "copy", final_video])
-
-    # 6. 소리 붙이기(원래 더빙 소리 그대로, 처리한 길이만큼, 원자적 출력 교체)
-    if args.prepend:
-        seconds = stats["frames_done"] / 25.0
-        audio_start = args.start
-    else:
-        seconds = max(0, stats["frames_done"] - args.skip_frames) / 25.0
-        audio_start = args.start + (args.skip_frames / 25.0 if args.skip_frames > 0 else 0.0)
-    out_dir = os.path.dirname(os.path.abspath(args.out))
-    os.makedirs(out_dir, exist_ok=True)
-    tmp_out = f"{args.out}.{os.getpid()}.tmp.mp4"
-    try:
-        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-i", final_video,
-             *(["-ss", f"{audio_start:.3f}"] if audio_start > 0 else []), "-i", args.audio,
-             "-map", "0:v", "-map", "1:a", "-t", f"{seconds:.3f}", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-             "-metadata", "comment=AI-generated voice (dubfit) + AI lip sync (LatentSync 1.5)",
-             "-movflags", "+faststart", tmp_out])
-        _replace_file(tmp_out, args.out)
-    except BaseException:
         try:
-            os.unlink(tmp_out)
+            if face_cache is not None:
+                affine_transform, close_face_cache = open_face_cache(args.face_cache)
+
+            # 3. 소리 특징
+            print("whisper 특징 뽑는 중...", flush=True)
+            feat = audio_encoder.audio2feat(audio16)
+            chunks = audio_encoder.feature2chunks(feature_array=feat, fps=25)
+            n_total = min(n_video, len(chunks))
+            if n_total <= 0:
+                raise RuntimeError(f"처리할 프레임이 없습니다(영상 {n_video}, 소리 조각 {len(chunks)})")
+            if args.skip_frames >= n_total:
+                raise RuntimeError(f"--skip-frames({args.skip_frames}) 가 처리 가능 프레임 수({n_total}) 이상입니다")
+            stats["frames_total"] = n_total
+            print(f"영상 프레임 {n_video}, 소리 조각 {len(chunks)}, 처리 {n_total}", flush=True)
+
+            scheduler.set_timesteps(args.steps, device=device)
+            timesteps = scheduler.timesteps
+            do_cfg = args.guidance > 1.0
+            extra = pipe.prepare_extra_step_kwargs(None, 0.0)
+            # 원본과 같이 노이즈 한 장을 모든 프레임에 되풀이
+            base_noise = torch.randn((1, vae.config.latent_channels, 1, res // 8, res // 8), device=device, dtype=dtype)
+
+            # 4. 출력 파이프
+            if args.prepend and os.path.abspath(args.prepend) == os.path.abspath(synced_video):
+                raise SystemExit("--prepend 와 --synced-name 이 같은 파일")
+            writer = subprocess.Popen(
+                ["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-f", "rawvideo", "-pix_fmt", "rgb24",
+                 "-s", f"{W}x{H}", "-r", "25", "-i", "-", "-c:v", "libx264", "-crf", "18", "-preset", "medium",
+                 "-pix_fmt", "yuv420p", synced_video],
+                stdin=subprocess.PIPE,
+            )
+
+            buf = []  # (global_idx, frame_rgb, face_uint8_chw, box, affine)
+
+            @torch.no_grad()
+            def flush():
+                if not buf:
+                    return
+                idxs = [b[0] for b in buf]
+                faces = torch.stack([b[2] for b in buf])
+                n = len(buf)
+                audio = torch.stack([chunks[min(i, len(chunks) - 1)] for i in idxs]).to(device, dtype=dtype)
+                if do_cfg:
+                    audio = torch.cat([torch.zeros_like(audio), audio])
+                ref_pv, masked_pv, masks = ip.prepare_masks_and_masked_images(faces, affine_transform=False)
+                mask_lat, masked_lat = pipe.prepare_mask_latents(masks, masked_pv, res, res, dtype, device, None, do_cfg)
+                ref_lat = pipe.prepare_image_latents(ref_pv, device, dtype, None, do_cfg)
+                latents = base_noise.repeat(1, 1, n, 1, 1) * scheduler.init_noise_sigma
+                for t in timesteps:
+                    x = torch.cat([latents] * 2) if do_cfg else latents
+                    x = scheduler.scale_model_input(x, t)
+                    x = torch.cat([x, mask_lat, masked_lat, ref_lat], dim=1)
+                    noise = pipe.unet(x, t, encoder_hidden_states=audio).sample
+                    if do_cfg:
+                        u, a = noise.chunk(2)
+                        noise = u + args.guidance * (a - u)
+                    latents = scheduler.step(noise, t, latents, **extra).prev_sample
+                decoded = pipe.decode_latents(latents)
+                decoded = pipe.paste_surrounding_pixels_back(decoded, ref_pv, 1 - masks, device, dtype)
+                for k, (gi, frame, _face, box, aff) in enumerate(buf):
+                    x1, y1, x2, y2 = box
+                    face = torchvision.transforms.functional.resize(
+                        decoded[k], size=(int(y2 - y1), int(x2 - x1)),
+                        interpolation=transforms.InterpolationMode.BICUBIC, antialias=True)
+                    out = restorer.restore_img(frame, face, aff)
+                    writer.stdin.write(np.ascontiguousarray(out).tobytes())
+                synced_idx.extend(idxs)
+                stats["frames_synced"] += n
+                stats["frames_done"] += n
+                stats["chunks"] += 1
+                buf.clear()
+                write_progress()
+
+            cap = cv2.VideoCapture(video25)
+            if not cap.isOpened():
+                raise RuntimeError(f"25fps 영상을 열 수 없습니다: {video25}")
+            t_loop = time.time()
+            in_run = False
+            for gi in range(n_total):
+                ok, bgr = cap.read()
+                if not ok:
+                    print(f"프레임 {gi} 에서 읽기 끝", flush=True)
+                    break
+                if gi < args.skip_frames:
+                    stats["frames_done"] += 1
+                    continue
+                frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                try:
+                    face, box, aff = affine_transform(gi) if affine_transform else ip.affine_transform(frame)
+                except RuntimeError as e:
+                    if str(e) != "Face not detected":
+                        raise
+                    face = None
+                if face is None:
+                    flush()
+                    in_run = False
+                    restorer.p_bias = None  # 얼굴이 다시 잡히면 평활을 새로 시작
+                    writer.stdin.write(np.ascontiguousarray(frame).tobytes())
+                    stats["frames_passthrough"] += 1
+                    stats["frames_done"] += 1
+                    if stats["frames_done"] % 25 == 0:
+                        write_progress()
+                    continue
+                if not in_run:
+                    in_run = True
+                    stats["runs"] += 1
+                buf.append((gi, frame, face, box, aff))
+                if len(buf) == num_frames:
+                    flush()
+                if gi % 200 == 0:
+                    print(f"{gi}/{n_total} {json.dumps(stats, ensure_ascii=False)}", flush=True)
+            flush()
+            completed = True
+        finally:
+            if cap is not None:
+                cap.release()
+            if close_face_cache is not None:
+                close_face_cache()
+            if writer is not None:
+                try:
+                    if writer.stdin:
+                        writer.stdin.close()
+                except OSError:
+                    pass
+                if completed:
+                    # 정상 완료 시에는 libx264 버퍼 플러시·moov 기록이 끝날 때까지 넉넉히 기다린다
+                    try:
+                        writer_rc = writer.wait(timeout=300)
+                    except subprocess.TimeoutExpired:
+                        writer.kill()
+                        writer_rc = writer.wait(timeout=15)
+                else:
+                    if writer.poll() is None:
+                        writer.terminate()
+                    try:
+                        writer_rc = writer.wait(timeout=15)
+                    except subprocess.TimeoutExpired:
+                        writer.kill()
+                        try:
+                            writer_rc = writer.wait(timeout=5)
+                        except subprocess.TimeoutExpired:
+                            writer_rc = -1
+        if writer_rc != 0:
+            raise RuntimeError(f"FFmpeg 립싱크 영상 인코딩 실패(exit {writer_rc})")
+
+        # 5. 이어 하기면 앞부분과 붙임(같은 인코딩 설정이라 다시 인코딩 없이)
+        final_video = synced_video
+        if args.prepend:
+            lst = os.path.join(args.work, "concat.txt")
+            with open(lst, "w", encoding="utf-8") as f:
+                for p in (args.prepend, synced_video):
+                    escaped = os.path.abspath(p).replace("\\", "/").replace("'", "'\\''")
+                    f.write(f"file '{escaped}'\n")
+            final_video = os.path.join(args.work, "video_synced_all.mp4")
+            run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-f", "concat", "-safe", "0",
+                 "-i", lst, "-c", "copy", final_video])
+
+        # 6. 소리 붙이기(원래 더빙 소리 그대로, 처리한 길이만큼, 원자적 출력 교체)
+        if args.prepend:
+            seconds = stats["frames_done"] / 25.0
+            audio_start = args.start
+        else:
+            seconds = max(0, stats["frames_done"] - args.skip_frames) / 25.0
+            audio_start = args.start + (args.skip_frames / 25.0 if args.skip_frames > 0 else 0.0)
+        out_dir = os.path.dirname(os.path.abspath(args.out))
+        os.makedirs(out_dir, exist_ok=True)
+        tmp_out = f"{args.out}.{os.getpid()}.tmp.mp4"
+        try:
+            run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-i", final_video,
+                 *(["-ss", f"{audio_start:.3f}"] if audio_start > 0 else []), "-i", args.audio,
+                 "-map", "0:v", "-map", "1:a", "-t", f"{seconds:.3f}", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+                 "-metadata", "comment=AI-generated voice (dubfit) + AI lip sync (LatentSync 1.5)",
+                 "-movflags", "+faststart", tmp_out])
+            _replace_file(tmp_out, args.out)
+        except BaseException:
+            try:
+                os.unlink(tmp_out)
+            except OSError:
+                pass
+            raise
+        if args.frame_log:
+            _write_json_atomic(args.frame_log, {"n_total": n_total, "skip_frames": args.skip_frames, "synced": synced_idx})
+        write_progress(final=True)
+        print("끝", json.dumps(stats, ensure_ascii=False), flush=True)
+    except BaseException as e:
+        try:
+            _write_json_atomic(progress_path, dict(
+                stats,
+                elapsed_s=round(time.time() - t_start, 1),
+                eta_s=None,
+                done=False,
+                error=f"{type(e).__name__}: {e}",
+                face_cache="hit" if face_cache is not None else "miss",
+            ))
         except OSError:
             pass
         raise
-    if args.frame_log:
-        with open(args.frame_log, "w", encoding="utf-8") as f:
-            json.dump({"n_total": n_total, "skip_frames": args.skip_frames, "synced": synced_idx}, f)
-    write_progress(final=True)
-    print("끝", json.dumps(stats, ensure_ascii=False), flush=True)
 
 
 if __name__ == "__main__":

@@ -496,9 +496,9 @@ def _prepare_global_ref_bytes(ref_wav: Path, cache: Path, vocals_pcm: Path | Non
         if v_dur >= MIN_REF_DURATION_SEC:
             ws, we = find_best_subwindow(vocals_pcm, 0.0, v_dur, min(MAX_REF_AUDIO_DURATION_SEC, v_dur))
             cand = slice_wav_file_to_bytes(vocals_pcm, ws, we)
-            _, _, _, c_dur = analyze_wav_speech_metrics(cand)
-            if c_dur >= MIN_REF_DURATION_SEC:
-                raw, dur = cand, c_dur
+            c_rms, _, _, c_dur = analyze_wav_speech_metrics(cand)
+            if c_dur >= MIN_REF_DURATION_SEC and c_rms >= MIN_REF_SPEECH_RMS:
+                raw, dur, rms = cand, c_dur, c_rms
     if dur > MAX_REF_AUDIO_DURATION_SEC:
         ws, we = find_best_subwindow(raw, 0.0, dur, MAX_REF_AUDIO_DURATION_SEC)
         raw = slice_pcm16_wav(raw, ws, we)
@@ -605,13 +605,18 @@ def phase_encode(
     동일 WAV 바이트는 SHA-256 키로 중복 인코딩하지 않고 재사용한다.
     """
     meta = read_json(cache / "ref_meta.json")
-    todo = [s for s in segs if load_pt(cache / ref_name(s, ref_strategy)) is None]
-    if not todo:
-        prog.update("encode", 1, 1)
-        return meta
-
-    vocals_pcm, speaker_refs = extract_speaker_references_from_vocals(vocals_wav, segs, cache)
-    global_ref_bytes = _prepare_global_ref_bytes(ref_wav, cache, vocals_pcm=vocals_pcm)
+    if not isinstance(meta, dict):
+        meta = {}
+    todo = [
+        s for s in segs
+        if load_pt(cache / ref_name(s, ref_strategy)) is None
+        or not isinstance(meta.get(ref_name(s, ref_strategy)), dict)
+        or not (meta.get(ref_name(s, ref_strategy)) or {}).get("ref_sha")
+    ]
+    vocals_pcm: Path | None = None
+    speaker_refs: dict[str, bytes] = {}
+    if todo or ref_strategy == "speaker_first":
+        vocals_pcm, speaker_refs = extract_speaker_references_from_vocals(vocals_wav, segs, cache)
 
     # speaker_first 모드에서 화자 대표 참고 음성이 바뀐 기존 캐시 문장이 있으면 함께 갱신해 음색 일관성을 유지한다
     if ref_strategy == "speaker_first":
@@ -627,6 +632,18 @@ def phase_encode(
             old_sha = (meta.get(ref_name(s, ref_strategy)) or {}).get("ref_sha")
             if old_sha != want_sha:
                 todo.append(s)
+                todo_ids.add(int(s["segment_id"]))
+
+    if not todo:
+        prog.update("encode", 1, 1)
+        return meta
+
+    _global_ref_cache: list[bytes] = []
+
+    def get_global_ref() -> bytes:
+        if not _global_ref_cache:
+            _global_ref_cache.append(_prepare_global_ref_bytes(ref_wav, cache, vocals_pcm=vocals_pcm))
+        return _global_ref_cache[0]
 
     if getattr(processor, "audio_tokenizer", None) is not None:
         processor.audio_tokenizer = processor.audio_tokenizer.to(DEV)
@@ -668,7 +685,7 @@ def phase_encode(
                 elif spk_bytes is not None:
                     chosen, mode = spk_bytes, "SPEAKER_REF"
                 else:
-                    chosen, mode = global_ref_bytes, "GLOBAL_FALLBACK"
+                    chosen, mode = get_global_ref(), "GLOBAL_FALLBACK"
             else:  # speaker_first (기본: 화자 음색 통일)
                 if spk_bytes is not None:
                     chosen, mode = spk_bytes, "SPEAKER_REF"
@@ -677,7 +694,7 @@ def phase_encode(
                     if seg_bytes is not None:
                         chosen, mode = seg_bytes, "FULL_SEG_REF"
                     else:
-                        chosen, mode = global_ref_bytes, "GLOBAL_FALLBACK"
+                        chosen, mode = get_global_ref(), "GLOBAL_FALLBACK"
 
             codes, sha_key = encode_bytes(chosen)
             rname = ref_name(s, ref_strategy)
@@ -791,7 +808,8 @@ def phase_generate(
 
     model = load_lm(model_id)
     try:
-        pad_id = int(getattr(getattr(processor, "model_config", None), "audio_pad_token_id", 0))
+        raw_pad = getattr(getattr(processor, "model_config", None), "audio_pad_token_id", None)
+        pad_id = int(raw_pad) if raw_pad is not None else 0
         for i, s in enumerate(todo):
             sid = int(s["segment_id"])
             spk = str(s.get("speaker_id") or "SPEAKER_00").strip() or "SPEAKER_00"

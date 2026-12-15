@@ -27,7 +27,6 @@ from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Callable
 
-import librosa
 import numpy as np
 
 from pipeline.translate.translator import (
@@ -213,6 +212,8 @@ def measure(rows: list[dict], words, vocals_wav, key: str) -> dict:
     """줄마다 쉼·말한 시간·빠르기·목표 음절·할 일(줄이기/쉼 맞추기/그대로)을 잰다. API 없음."""
     if not rows:
         return {"lang": "en", "speaker_avg_sps": 0.0, "lines": []}
+    import librosa
+
     segs = load_words(words)
     y, sr = librosa.load(str(vocals_wav), sr=16000, mono=True)
     rms = librosa.feature.rms(y=y, frame_length=400, hop_length=int(HOP * sr))[0]
@@ -322,7 +323,7 @@ def measure_slot(rows: list[dict], slot, key: str) -> dict:
                       "src_syl": (zh_syl if zh else en_syl)(r[key]), "pieces": pieces, "words_found": bool(w),
                       "m": None, "speed": "보통", "ko_rate": SLOT_RATE, "target": tgt, "syl_max": mx,
                       "ko_1st": ko_1st, "cur": cur,
-                      "action": "줄이기" if cur > mx else ("쉼 맞추기" if pieces and T >= MIN_T else "그대로")})
+                      "action": "줄이기" if cur > mx and T >= MIN_T else ("쉼 맞추기" if pieces and T >= MIN_T else "그대로")})
     return {"lang": "zh" if zh else "en", "speaker_avg_sps": None, "ruler": "slot", "lines": lines}
 
 
@@ -337,7 +338,9 @@ def measure_mix(rows: list[dict], words, vocals_wav, slot, key: str) -> dict:
             pc["target"] = max(1, round(t["target"] * pc["T"] / tot))
         t.update({"src_marked": y["src_marked"], "pieces": pcs, "keep_pauses": y["keep_pauses"],
                   "hesitation": y["hesitation"], "pauses": y["pauses"],
-                  "action": "줄이기" if t["cur"] > t["syl_max"] else ("쉼 맞추기" if pcs and t["T"] >= MIN_T else "그대로")})
+                  "words_found": y["words_found"], "disfluent": y["disfluent"],
+                  "action": "줄이기" if t["cur"] > t["syl_max"] and t["T"] >= MIN_T
+                  else ("쉼 맞추기" if pcs and t["T"] >= MIN_T else "그대로")})
     tg["ruler"] = "slot_length+audio_pauses"
     return tg
 
@@ -376,12 +379,16 @@ def clean(t: str) -> str:
     return re.sub(r"\s*/\s*", " ", t).strip()
 
 
+def _has_bieup_batchim(ch: str) -> bool:
+    return "가" <= ch <= "힣" and (ord(ch) - 0xAC00) % 28 == 17
+
+
 def level(t: str) -> str:
     """마지막 문장 끝의 말투: 합쇼 / 해요 / 반말."""
     s = re.sub(r"[^가-힣]+$", "", clean(t))
-    if re.search(r"(니다|니까|십시오|습죠|읍시다)$", s):
+    if re.search(r"(니다|습니까|십시오|습죠|읍시다)$", s):
         return "합쇼"
-    if len(s) >= 3 and s.endswith("시다") and (ord(s[-3]) - 0xAC00) % 28 == 17:
+    if len(s) >= 3 and s.endswith(("니까", "시다")) and _has_bieup_batchim(s[-3]):
         return "합쇼"
     if re.search(r"(요|죠)$", s):
         return "해요"
@@ -401,27 +408,31 @@ def _score(x: dict, text: str, syl_: int) -> float:
 
 
 _COUNTERS_ALL = r"(?:시간|퍼센트|달러|킬로|미터|마일|호|년|살|세|명|시|분|초|개|번|층|월|일|원|도|위|등|대|권|장|편|회|주|배)"
-_COUNTERS_UNAMBIG = r"(?:시간|퍼센트|달러|킬로|미터|마일|호|년|살|세|초|층|월|원|도|위|등|배)"
-_COUNTERS_HAN = r"(?:시간|퍼센트|달러|킬로|미터|마일|호|년|살|세|명|시|초|개|층|월|원|도|위|등|대|권)"
+_COUNTERS_SINO_TIGHT = r"(?:시간|퍼센트|달러|킬로|미터|마일|호|년|살|초|층|위|등|배|권|개|번|시)"
+_COUNTERS_NATIVE_TIGHT = r"(?:시간|퍼센트|달러|킬로|미터|마일|살|초|층|개|번|권|병|잔|마리|명|시|배)"
 _PARTICLE_END = (
     r"(?=$|[^가-힣]|(?:은|는|이|가|을|를|의|에|에서|으로|로|과|와|도|만|부터|까지|마다|쯤|정도|"
-    r"이야|야|입니다|이에요|예요|이고|이나|나|씩|째)(?![가-힣]))"
+    r"이야|야|입니다|이에요|예요|이고|이나|나|씩|째|짜리(?:야|가|는|를|로|도|만|예요|이에요|입니다)?)(?![가-힣]))"
 )
 _NUM = re.compile(
-    r"(?<![가-힣])(?!만일(?![가-힣]))(?:"
+    r"(?<![가-힣])(?!만일(?![가-힣])|천만에(?![가-힣])|네\s+편(?![가-힣]))(?:"
     r"[영일이삼사오육칠팔구십백천만억조]+점[영일이삼사오육칠팔구]+\s?" + _COUNTERS_ALL
     + r"|(?=[영일이삼사오육칠팔구십백천만억조]*[십백천만억조])[영일이삼사오육칠팔구십백천만억조]{2,}\s?" + _COUNTERS_ALL
-    + r"|[삼사오육칠팔구십백천만억조]\s?" + _COUNTERS_ALL
-    + r"|[일이]\s?" + _COUNTERS_UNAMBIG
+    + r"|[일이삼사오육칠팔구십백천]+[만억조](?:\s?" + _COUNTERS_ALL + r")?"
+    + r"|[삼사오육칠팔구십백천만억조]\s+" + _COUNTERS_ALL
+    + r"|[삼사오육칠팔구십백천만억조]" + _COUNTERS_SINO_TIGHT
+    + r"|[일이]\s+" + _COUNTERS_SINO_TIGHT
+    + r"|[일이](?:시간|퍼센트|달러|킬로|미터|마일|호|년|살|초|층|위|등|배)"
     + r"|(?:스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔)(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉)?\s?" + _COUNTERS_ALL
-    + r"|(?:열(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉)?|두|세|네|다섯|여섯|일곱|여덟|아홉)\s?" + _COUNTERS_ALL
-    + r"|한\s?" + _COUNTERS_HAN
+    + r"|(?:열(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉)?|다섯|여섯|일곱|여덟|아홉)\s?" + _COUNTERS_ALL
+    + r"|(?:한|두|세|네)\s+" + _COUNTERS_ALL
+    + r"|(?:한|두|세|네)" + _COUNTERS_NATIVE_TIGHT
     + r")" + _PARTICLE_END
 )
 
 _SPEECH_LEVEL_WORDS = frozenset({"반말", "존댓말", "높임말", "경어"})
-_LEXICAL_HEAD_RE = re.compile(r"(?:1-3[.)]|Lexical\s+cohesion|Name\s+and\s+term)", re.I)
-_FORMALITY_HEAD_RE = re.compile(r"(?:1-4[.)]|Formality|Speech-level)", re.I)
+_LEXICAL_HEAD_RE = re.compile(r"(?:1-3[.)]|Lexical\s+cohesion|Names?\s+and\s+terms?)", re.I)
+_FORMALITY_HEAD_RE = re.compile(r"(?:1-4[.)]|Formality|Speech[-\s]levels?)", re.I)
 
 
 def key_terms(context: str) -> list[str]:
@@ -608,26 +619,31 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
                     t_clean = raw_t.strip()
                     items.append((x["text"], t_clean))
                     keys.append((sid, k, t_clean))
-        scores = [0.0] * len(items) if mock else _qe_scores(items)
-        per: dict[str, dict] = {}
-        for (sid, k, t), v in zip(keys, scores):
-            per.setdefault(sid, {"cands": {}, "qe": {}})
-            per[sid]["qe"][k] = round(v, 4)
-            if k != "1차":
-                per[sid]["cands"][k] = t
-        for sid, p in per.items():
-            if "1차" not in p["qe"]:
-                continue
-            final[sid] = choose(by_id[sid], p["cands"], p["qe"], must_keep(by_id[sid]["ko_1st"], terms))
+        has_candidate = any(k != "1차" for _, k, _ in keys)
+        if has_candidate:
+            scores = [0.0] * len(items) if mock else _qe_scores(items)
+            per: dict[str, dict] = {}
+            for (sid, k, t), v in zip(keys, scores):
+                per.setdefault(sid, {"cands": {}, "qe": {}})
+                per[sid]["qe"][k] = round(v, 4)
+                if k != "1차":
+                    per[sid]["cands"][k] = t
+            for sid, p in per.items():
+                if "1차" not in p["qe"]:
+                    continue
+                final[sid] = choose(by_id[sid], p["cands"], p["qe"], must_keep(by_id[sid]["ko_1st"], terms))
     out = []
     for r in rows:
         sid = _norm_sid(r["segment_id"])
         x = by_id[sid]
         ko_1st = _row_ko(r)
         text, marked, rec = final[sid]
-        out.append({**r, "translation_ko": text, "translation_ko_1st": ko_1st, "translation_ko_pauses": marked,
-                    "rhythm": {"speed": x["speed"], "spoken_sec": x["T"], "target": x["target"], "cur": x["cur"],
-                               "action": x["action"], "src_marked": x["src_marked"], **rec}})
+        row_out = {**r, "translation_ko": text, "translation_ko_1st": ko_1st, "translation_ko_pauses": marked,
+                   "rhythm": {"speed": x["speed"], "spoken_sec": x["T"], "target": x["target"], "cur": x["cur"],
+                              "action": x["action"], "src_marked": x["src_marked"], **rec}}
+        if "translated_ko" in r:
+            row_out["translated_ko"] = text
+        out.append(row_out)
     log["changed"] = sum(o["translation_ko"] != o["translation_ko_1st"] for o in out)
     say(f"[2차] 바뀐 줄 {log['changed']}개")
     return out, log

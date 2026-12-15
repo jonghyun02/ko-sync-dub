@@ -247,9 +247,17 @@ def run(ctx: JobCtx, *, lipsync: bool, until: str | None, from_stage: str | None
             return {"paused": paused, "result": out.get("result"), "log": list(ctx.visited), "resumed": resume}
         except sqlite3.DatabaseError as e:
             conn.close()
-            if attempt == 0:
+            msg_l = str(e).lower()
+            non_corrupt = isinstance(e, sqlite3.OperationalError) and any(
+                k in msg_l for k in ("disk is full", "readonly", "locked", "unable to open", "permission")
+            )
+            if attempt == 0 and not non_corrupt:
                 print(f"[그래프] 손상된 체크포인트 DB 초기화({e})", flush=True)
                 _reset_graph_db(db)
+                ctx.visited.clear()
+                ctx.current = None
+                ctx.resuming = False
+                ctx.prog.state = "running"
                 continue
             raise
         finally:

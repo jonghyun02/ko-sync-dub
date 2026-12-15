@@ -115,6 +115,26 @@ def resolve_device(device_pref: str) -> str:
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
+_SECRET_ENV_KEYS = (
+    "ANTHROPIC_API_KEY",
+    "GEMINI_API_KEY",
+    "OPENAI_API_KEY",
+    "LANGSMITH_API_KEY",
+)
+_HF_ENV_KEYS = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
+
+
+def clean_subprocess_env(*, strip_hf: bool = True) -> dict[str, str]:
+    """외부 미디어 파서(ffmpeg/ffprobe 등) 하위 프로세스에 불필요한 API 키·토큰이 상속되지 않게 제거한다."""
+    env = dict(os.environ)
+    for key in _SECRET_ENV_KEYS:
+        env.pop(key, None)
+    if strip_hf:
+        for key in _HF_ENV_KEYS:
+            env.pop(key, None)
+    return env
+
+
 def run_ffmpeg(args: list[str], error_context: str, *, timeout: float | None = 1800.0) -> None:
     """FFmpeg 명령을 안전하게 실행하고 실패 시 stderr를 포함해 예외 발생"""
     cmd = ["ffmpeg", "-nostdin", "-y", *args]
@@ -126,6 +146,7 @@ def run_ffmpeg(args: list[str], error_context: str, *, timeout: float | None = 1
         encoding="utf-8",
         errors="replace",
         timeout=timeout,
+        env=clean_subprocess_env(strip_hf=True),
     )
     if proc.returncode != 0:
         raise RuntimeError(

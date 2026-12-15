@@ -46,24 +46,26 @@ import time
 _ORIG_CWD = os.getcwd()
 REPO = os.environ.get("LATENTSYNC_DIR") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "third_party", "LatentSync")
-os.chdir(REPO)
-sys.path.insert(0, REPO)
 
 
 def _resolve_user_path(p):
     return p if not p or os.path.isabs(p) else os.path.abspath(os.path.join(_ORIG_CWD, p))
 
-import cv2  # noqa: E402
-import numpy as np  # noqa: E402
-from omegaconf import OmegaConf  # noqa: E402
 
-from latentsync.utils.image_processor import ImageProcessor, load_fixed_mask  # noqa: E402
+def _enter_repo():
+    if not os.path.isdir(REPO):
+        raise FileNotFoundError(f"LatentSync 저장소 폴더가 없습니다: {REPO}")
+    os.chdir(REPO)
+    if REPO not in sys.path:
+        sys.path.insert(0, REPO)
+
 
 FORMAT_VERSION = 1
 
 
 def patch_face_size(min_w, min_h):
     """run_long.py 의 같은 함수 그대로(검출 기준 크기만 바꿈)."""
+    import numpy as np
     import latentsync.utils.face_detector as fdm
 
     def __call__(self, frame, threshold=0.5):
@@ -146,6 +148,13 @@ def main():
     args = ap.parse_args()
     args.video = _resolve_user_path(args.video)
     args.work = _resolve_user_path(args.work)
+    _enter_repo()
+    import cv2
+    import numpy as np
+    from omegaconf import OmegaConf
+
+    from latentsync.utils.image_processor import ImageProcessor, load_fixed_mask
+
     if (args.min_face_w, args.min_face_h) != (50, 80):
         patch_face_size(args.min_face_w, args.min_face_h)
 
@@ -250,8 +259,24 @@ def main():
                  length=np.array(length, np.int32), affine=np.stack(affine).astype(np.float16),
                  box=np.array(box, np.int32))
         index_path = os.path.join(args.work, "index.npz")
-        with open(index_path, "wb") as f:
-            f.write(buf.getvalue())
+        tmp_index = f"{index_path}.{os.getpid()}.tmp"
+        try:
+            with open(tmp_index, "wb") as f:
+                f.write(buf.getvalue())
+            for _ in range(40):
+                try:
+                    os.replace(tmp_index, index_path)
+                    break
+                except PermissionError:
+                    time.sleep(0.05)
+            else:
+                os.replace(tmp_index, index_path)
+        except BaseException:
+            try:
+                os.unlink(tmp_index)
+            except OSError:
+                pass
+            raise
 
         # 4. 완료 표시(마지막에 원자적으로)
         meta = {

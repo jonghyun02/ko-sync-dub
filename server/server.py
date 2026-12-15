@@ -175,23 +175,36 @@ class JobRunner:
         self.wake = threading.Event()
         self._stop = threading.Event()
         JOBS_DIR.mkdir(parents=True, exist_ok=True)
-        threading.Thread(target=self._loop, daemon=True).start()
+        self._loop_thread = threading.Thread(target=self._loop, daemon=True)
+        self._loop_thread.start()
 
     def shutdown(self) -> None:
-        """서버 종료 시 대기 루프를 멈추고 현재 실행 중인 worker 프로세스 나무를 정리한다."""
+        """서버 종료 시 대기 루프를 멈추고 현재 실행 중인 worker 와 분리 실행된 얼굴 전처리 프로세스를 정리한다."""
         self._stop.set()
         self.wake.set()
         pid_to_kill: int | None = None
         expected_start: int | None = None
+        cur_job: str | None = None
         with self.lock:
-            self.canceled = True
             self.queue.clear()
+            if self.current:
+                cur_job = self.current[0]
             if self.proc and self.proc.poll() is None:
                 pid_to_kill = self.proc.pid
                 expected_start = self._proc_start
         if pid_to_kill is not None:
             if expected_start is None or process_start_time(pid_to_kill) == expected_start:
                 kill_tree(pid_to_kill)
+        # spawn_detached 로 띄운 얼굴 전처리는 worker 프로세스 그룹 밖이므로 별도로 정리한다
+        if cur_job:
+            face_prep.kill(JOBS_DIR / cur_job / "work")
+        if JOBS_DIR.is_dir():
+            for d in JOBS_DIR.iterdir():
+                if d.is_dir() and JOB_ID_RE.match(d.name) and d.name != cur_job:
+                    if (d / "work" / face_prep.INFO_FILE).is_file():
+                        face_prep.kill(d / "work")
+        if self._loop_thread.is_alive() and threading.current_thread() is not self._loop_thread:
+            self._loop_thread.join(timeout=3.0)
 
     # ------------------------------------------------ 상태
     def _active_status_locked(self, job_id: str, lipsync: bool) -> dict | None:
@@ -372,8 +385,9 @@ class JobRunner:
         expected_start: int | None = None
         proc_ref: subprocess.Popen | None = None
         with self.lock:
-            gen_key = self._gen.get(key, 0) + 1
-            self._gen[key] = gen_key
+            # _gen 은 submit() 만 증가시킨다: 동시 중복 cancel 이 서로의 canceled 기록을 무효화하지 않고
+            # 존재하지 않는 job_id 로 _gen 이 무한 누적되는 것도 막는다(cancel→submit ABA 는 그대로 차단).
+            gen_key = self._gen.get(key, 0)
             ls_gen = self._gen.get((job_id, True), 0)
             before = len(self.queue)
             self.queue = deque(q for q in self.queue if (q[0], q[1]) != key)
@@ -573,7 +587,15 @@ class JobRunner:
             rc = proc.wait()
         with self.lock:
             was_canceled = self.canceled and self._run_id == run_id
+            stopping = self._stop.is_set()
         d = read_json(prog) or {"stages": []}
+        if stopping and not was_canceled:
+            # 서버 정상 종료(SIGTERM/Ctrl+C)로 중단된 경우: 이미 완료(rc==0)한 게 아니면 사용자 취소로 덮어쓰지 않는다
+            if rc == 0 and (job_dir / result_name(lipsync)).is_file():
+                d.update(state="done", percent=100.0, error=None)
+                write_json_atomic(prog, d)
+            print(f"[작업 중단(서버 종료)] {job_id} 립싱크={lipsync} exit={rc}", flush=True)
+            return
         if was_canceled:
             # 취소가 도착하기 직전 이미 결과 MP4 까지 정상 종료(rc==0)했으면 완료로 유지한다
             if rc == 0 and (job_dir / result_name(lipsync)).is_file():
@@ -939,10 +961,10 @@ class Handler(BaseHTTPRequestHandler):
         if not parts:
             return self._send_html(index_page(), head)
         if len(parts) == 3 and parts[:2] == ["api", "jobs"] and JOB_ID_RE.match(parts[2]):
-            lipsync = (q.get("lipsync") or ["1"])[0] not in ("0", "false")
+            lipsync = (q.get("lipsync") or ["1"])[0].strip().lower() not in ("0", "false", "no", "off")
             return self._send_json(200, RUNNER.status(parts[2], lipsync))
         if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "chat" and JOB_ID_RE.match(parts[2]):
-            lipsync = (q.get("lipsync") or ["1"])[0] not in ("0", "false")
+            lipsync = (q.get("lipsync") or ["1"])[0].strip().lower() not in ("0", "false", "no", "off")
             return self._send_json(200, RUNNER.chat_view(parts[2], lipsync))
         if len(parts) == 3 and parts[:2] == ["api", "videos"] and VIDEO_ID_RE.match(parts[2]):
             return self._send_json(200, {"jobs": RUNNER.video_jobs(parts[2])})
@@ -1001,12 +1023,13 @@ class Handler(BaseHTTPRequestHandler):
 
     def _send_file(self, path: Path, head: bool, download_name: str | None = None,
                    content_type: str = "video/mp4") -> None:
+        fobj = None
         try:
-            fobj = None if head else open(path, "rb")
-            size = path.stat().st_size if fobj is None else os.fstat(fobj.fileno()).st_size
-        except OSError:
-            return self._send_json(404, {"error": "결과 파일이 없습니다."})
-        try:
+            try:
+                fobj = None if head else open(path, "rb")
+                size = path.stat().st_size if fobj is None else os.fstat(fobj.fileno()).st_size
+            except OSError:
+                return self._send_json(404, {"error": "결과 파일이 없습니다."})
             start, end = 0, max(0, size - 1)
             partial = False
             m = re.match(r"bytes=(\d*)-(\d*)$", self.headers.get("Range") or "")
@@ -1014,12 +1037,17 @@ class Handler(BaseHTTPRequestHandler):
                 unsatisfiable = False
                 if m.group(1):
                     s = int(m.group(1))
-                    if size == 0 or s >= size:
-                        unsatisfiable = True
-                    elif m.group(2):
+                    if m.group(2):
                         e = int(m.group(2))
-                        if e >= s:  # 끝이 시작보다 앞인 Range 는 무시하고 전체를 준다(RFC 9110)
+                        if e < s:
+                            # 끝이 시작보다 앞인 Range 는 문법 오류 → 무시하고 전체(200 OK)를 준다(RFC 9110 §14.1.2)
+                            pass
+                        elif size == 0 or s >= size:
+                            unsatisfiable = True
+                        else:
                             start, end, partial = s, min(e, size - 1), True
+                    elif size == 0 or s >= size:
+                        unsatisfiable = True
                     else:
                         start, end, partial = s, size - 1, True
                 else:  # 끝에서 N 바이트

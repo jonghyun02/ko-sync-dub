@@ -20,7 +20,8 @@ import worker
 
 _STRIP_ENV_KEYS = (
     'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY',
-    'LANGSMITH_API_KEY', 'HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'VIRTUAL_ENV',
+    'LANGSMITH_API_KEY', 'HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN',
+    'VIRTUAL_ENV', 'LD_LIBRARY_PATH', 'CONDA_PREFIX', 'CONDA_DEFAULT_ENV', 'PYTHONPATH',
 )
 
 
@@ -31,14 +32,15 @@ def _clean_env():
     return env
 
 
-def _resolve_job_file(raw, fallback):
+def _resolve_job_file(raw, *fallbacks):
     if raw:
         p = Path(raw)
         if p.is_file():
             return p
-    if fallback.is_file():
-        return fallback
-    raise FileNotFoundError(f'Required file not found: {raw or fallback}')
+    for fb in fallbacks:
+        if fb.is_file():
+            return fb
+    raise FileNotFoundError(f'Required file not found: {raw or (fallbacks[0] if fallbacks else "")}')
 
 
 def sha256(path):
@@ -49,7 +51,7 @@ def sha256(path):
 def probe(path):
     args = ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
             'stream=width,height,nb_frames,avg_frame_rate', '-of', 'json', str(path)]
-    streams = json.loads(subprocess.check_output(args)).get('streams') or []
+    streams = json.loads(subprocess.check_output(args, env=_clean_env())).get('streams') or []
     if not streams:
         raise ValueError(f'No video stream found at {path}')
     stream = streams[0]
@@ -66,7 +68,7 @@ def probe(path):
     else:
         pkt_args = ['ffprobe', '-v', 'error', '-count_packets', '-select_streams', 'v:0',
                     '-show_entries', 'stream=nb_read_packets', '-of', 'json', str(path)]
-        pkt_streams = json.loads(subprocess.check_output(pkt_args)).get('streams') or []
+        pkt_streams = json.loads(subprocess.check_output(pkt_args, env=_clean_env())).get('streams') or []
         nb_pkt = pkt_streams[0].get('nb_read_packets') if pkt_streams else None
         if not nb_pkt or not str(nb_pkt).isdigit():
             raise ValueError(f'Could not determine frame count at {path}')
@@ -79,7 +81,11 @@ def prepare(job, out):
 
     work = job / 'work'
     st = json.loads((job / 'state.json').read_text(encoding='utf-8'))
-    source = _resolve_job_file(st.get('input_video'), work / 'input' / 'source.mp4')
+    source = _resolve_job_file(
+        st.get('input_video'),
+        work / 'input' / 'source.mp4',
+        work / 's0_media' / 'video_only.mp4',
+    )
     mix = _resolve_job_file(st.get('final_mix_wav'), work / 's5_post_mix' / 'final_mixed_master.wav')
     if out.is_relative_to(job) or job.is_relative_to(out):
         raise ValueError('Choose an output directory separate from the server job')
@@ -92,6 +98,7 @@ def prepare(job, out):
         st['dub_vocals_wav'] = str(stem)
     else:
         st.pop('dub_vocals_wav', None)
+        st['bgm_wav'] = str(_resolve_job_file(st.get('bgm_wav'), work / 's1_preprocess' / 'roformer' / 'no_vocals.wav'))
         (stage / 's5_post_mix').mkdir(exist_ok=True)
         shutil.copyfile(work / 'manifest_mix.json', stage / 'manifest_mix.json')
         for seg in worker.load_manifest(work, 'mix'):
@@ -113,7 +120,6 @@ def prepare(job, out):
     same_video = (
         not meta_video
         or os.path.normcase(meta_video) == os.path.normcase(str(source.resolve()))
-        or Path(meta_video).name == source.name
     )
     if (
         cached_video.is_file()
@@ -129,7 +135,7 @@ def prepare(job, out):
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', str(source),
                         '-an', '-r', '25', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
                         '-c:v', 'libx264', '-crf', '16',
-                        '-pix_fmt', 'yuv420p', str(video)], check=True)
+                        '-pix_fmt', 'yuv420p', str(video)], check=True, env=_clean_env())
     width, height, count = probe(video)
     target = round(sf.info(mix).duration * 25)
     if abs(sf.info(vocals).duration - sf.info(mix).duration) > .04:
@@ -139,7 +145,14 @@ def prepare(job, out):
     record = dict(video=str(video), vocals=str(vocals), mix=str(mix), width=width,
                   height=height, frames=min(target,count), video_frames=count,
                   sha256={p.name:sha256(p) for p in (video,vocals,mix)})
-    (out / 'inputs.json').write_text(json.dumps(record,indent=2),encoding='utf-8')
+    inputs_path = out / 'inputs.json'
+    tmp_inputs = inputs_path.with_name(f'.{inputs_path.name}.{os.getpid()}.tmp')
+    try:
+        tmp_inputs.write_text(json.dumps(record, indent=2), encoding='utf-8')
+        os.replace(tmp_inputs, inputs_path)
+    except BaseException:
+        tmp_inputs.unlink(missing_ok=True)
+        raise
     return record
 
 
@@ -176,12 +189,24 @@ def main():
     needs_viddub = not args.prepare_only and (args.protect_jaw or args.protect_profile or raw is None)
     if needs_viddub and not exe.is_file():
         p.error(f'VidDub Python executable not found: {exe}')
+    shot_mode = not args.prepare_only and not (args.protect_jaw or args.protect_profile) and raw is None
+    if shot_mode and not (root / 'scripts' / 'infer_shots.py').is_file():
+        p.error(f'VidDub shot inference script not found: {root / "scripts" / "infer_shots.py"}')
+    if not args.prepare_only and (args.protect_jaw or args.protect_profile):
+        if (out / 'protected.mp4').exists() or (raw is None and (out / 'base.mp4').exists()):
+            p.error('Choose an empty run directory')
     info=prepare(job,out)
     if args.prepare_only:
         print(json.dumps(info,indent=2))
         return
-    if raw and probe(raw)!=(info['width'],info['height'],info['frames']):
-        raise ValueError('Input render does not match the worker timeline')
+    if raw:
+        rw, rh, rf = probe(raw)
+        if args.protect_jaw or args.protect_profile:
+            valid_frames = info['frames'] <= rf <= info['video_frames']
+        else:
+            valid_frames = rf == info['frames']
+        if (rw, rh) != (info['width'], info['height']) or not valid_frames:
+            raise ValueError('Input render does not match the worker timeline')
     sub_env = _clean_env()
     if args.protect_jaw or args.protect_profile:
         protected=out/'protected.mp4'

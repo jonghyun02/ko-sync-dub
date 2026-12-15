@@ -29,6 +29,7 @@ from .audio_utils import (
     compute_speech_gain_db,
     is_valid_wav_file,
 )
+from .utils import clean_subprocess_env
 from .config import (
     MIX_BGM_VOLUME,
     MIX_MAX_HEADROOM_BORROW_SEC,
@@ -157,6 +158,7 @@ def _run_ffmpeg_cmd(cmd: list[str], *, timeout_sec: float = 300.0) -> tuple[int,
         encoding="utf-8",
         errors="replace",
         timeout=timeout_sec,
+        env=clean_subprocess_env(strip_hf=True),
     )
     return proc.returncode, proc.stdout, proc.stderr
 
@@ -210,6 +212,7 @@ def probe_media_info(media_path: Path) -> dict[str, Any]:
         encoding="utf-8",
         errors="replace",
         timeout=30.0,
+        env=clean_subprocess_env(strip_hf=True),
     )
     if proc.returncode != 0:
         raise ValueError(f"미디어 파일 분석 실패({media_path.name}): {proc.stderr[-200:].strip()}")

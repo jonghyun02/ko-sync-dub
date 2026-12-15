@@ -37,7 +37,10 @@ def _run_with_dir(kind: str, cmd, log_path, dub: Path, run_dir: str | None = Non
         extra += ["--run-dir", str(sub_dir)]
     rc = U.run_py([*cmd, *extra], log_path=log_path)
     if sub_dir is not None:
-        hits = [sub_dir] if sub_dir.is_dir() else []
+        # dubsel RunContext 는 --run-dir 아래에 <YYYYMMDD-HHMMSS>_<kind>_<tag>/ 를 생성한다
+        hits = sorted(p for p in sub_dir.glob(f"*_{kind}_{tag}") if p.is_dir()) if sub_dir.is_dir() else []
+        if not hits and sub_dir.is_dir() and (sub_dir / "summary.json").is_file():
+            hits = [sub_dir]
     else:
         rd = runs_dir_default()
         hits = sorted(p for p in rd.glob(f"*_{kind}_{tag}") if p.is_dir()) if rd.is_dir() else []

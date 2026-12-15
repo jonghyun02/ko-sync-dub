@@ -79,10 +79,7 @@ def fetch_latentsync() -> None:
     rev = _opt_rev("DUBAPP_LATENTSYNC_REVISION")
     saved_rev = rev_marker.read_text(encoding="utf-8").strip() if rev_marker.is_file() else ""
     rev_ok = saved_rev == (rev or "")
-    unet_ok = (
-        unet.is_file()
-        and (unet.stat().st_size >= UNET_MIN_BYTES if rev else unet.stat().st_size == UNET_BYTES)
-    )
+    unet_ok = unet.is_file() and unet.stat().st_size >= UNET_MIN_BYTES
     if rev_ok and unet_ok and tiny.is_file() and tiny.stat().st_size >= TINY_MIN_BYTES:
         log("LatentSync 1.5 가중치 있음")
         return
@@ -93,7 +90,7 @@ def fetch_latentsync() -> None:
         f"kw = {{'revision': {rev!r}}} if {rev!r} else {{}}\n"
         f"d({LS_REPO!r}, 'latentsync_unet.pt', local_dir='checkpoints/v15', **kw)\n"
         f"d({LS_REPO!r}, 'whisper/tiny.pt', local_dir='checkpoints', **kw)\n")
-    if not (unet.is_file() and (unet.stat().st_size >= UNET_MIN_BYTES if rev else unet.stat().st_size == UNET_BYTES)):
+    if not (unet.is_file() and unet.stat().st_size >= UNET_MIN_BYTES):
         raise RuntimeError(f"v15/latentsync_unet.pt 크기가 비정상입니다: {unet}")
     if not (tiny.is_file() and tiny.stat().st_size >= TINY_MIN_BYTES):
         raise RuntimeError(f"whisper/tiny.pt 크기가 비정상입니다: {tiny}")
@@ -173,14 +170,6 @@ def fetch_front_asr() -> None:
         "    download_model(ASR_MODEL, local_files_only=True)\n"
         "except Exception:\n"
         "    download_model(ASR_MODEL)\n"
-        "ckpts = Path(" + repr(torch_home) + ") / 'hub' / 'checkpoints'\n"
-        "has_align = ASR_LANGUAGE == 'en' and ckpts.is_dir() and any(p.stat().st_size > 10_000_000 for p in ckpts.glob('wav2vec2*.pth'))\n"
-        "if not has_align:\n"
-        "    import whisperx\n"
-        "    whisperx.load_align_model(language_code=ASR_LANGUAGE, device='cpu')\n"
-        "import torch\n"
-        "from whisperx.vads.pyannote import load_vad_model\n"
-        "load_vad_model(torch.device('cpu'))\n"
         "import nltk\n"
         f"nltk_dir = {nltk_dir!r}\n"
         "if nltk_dir not in nltk.data.path: nltk.data.path.insert(0, nltk_dir)\n"
@@ -188,6 +177,24 @@ def fetch_front_asr() -> None:
         "    nltk.data.find('tokenizers/punkt_tab')\n"
         "except LookupError:\n"
         "    nltk.download('punkt_tab', download_dir=nltk_dir, quiet=True, raise_on_error=True)\n"
+        f"torch_root = Path({torch_home!r})\n"
+        "ckpts = torch_root / 'hub' / 'checkpoints'\n"
+        "has_align = (\n"
+        "    (ASR_LANGUAGE == 'en' and ckpts.is_dir() and any(p.stat().st_size > 10_000_000 for p in ckpts.glob('wav2vec2*.pth')))\n"
+        "    or (ASR_LANGUAGE != 'en' and (Path(os.environ.get('HF_HOME', '/data/cache/huggingface')) / 'hub').is_dir()\n"
+        "        and any('wav2vec2' in p.name.lower() for p in (Path(os.environ.get('HF_HOME', '/data/cache/huggingface')) / 'hub').iterdir()))\n"
+        ")\n"
+        "if not has_align:\n"
+        "    import whisperx\n"
+        "    whisperx.load_align_model(language_code=ASR_LANGUAGE, device='cpu')\n"
+        "has_vad = any(p.stat().st_size > 1_000_000 for p in torch_root.rglob('whisperx-vad-segmentation.bin')) if torch_root.is_dir() else False\n"
+        "if not has_vad:\n"
+        "    try:\n"
+        "        import torch\n"
+        "        from whisperx.vads.pyannote import load_vad_model\n"
+        "        load_vad_model(torch.device('cpu'))\n"
+        "    except Exception as e:\n"
+        "        print(f'[모델] VAD 모델 프리페치 건너뜀(실행 시 재시도): {type(e).__name__}: {e}', flush=True)\n"
     )
     subprocess.run([FRONT_PY, "-c", code], check=True, env=_sub_env(CUDA_VISIBLE_DEVICES=""))
 
@@ -215,8 +222,13 @@ def main() -> int:
     def _on_term(_signum, _frame) -> None:
         raise SystemExit(143)
 
+    def _on_int(_signum, _frame) -> None:
+        raise SystemExit(130)
+
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _on_term)
+    if hasattr(signal, "SIGINT"):
+        signal.signal(signal.SIGINT, _on_int)
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--what", choices=["lipsync", "all"], default="lipsync")

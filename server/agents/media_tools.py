@@ -37,6 +37,7 @@ _lock = threading.Lock()
 _encode_lock = threading.Lock()
 _VID_LOCK_STRIPES = tuple(threading.Lock() for _ in range(32))
 _MAX_DENSE_CHUNKS = 360  # 약 1시간 분량 초과 시 CPU 임베딩 헤드오브라인 차단을 피하고 BM25 만 사용
+_MAX_CAPTION_SEC = 86400.0 * 7  # 비정상 .json3 타임스탬프에 의한 과다/무한 루프 차단 상한(7일)
 _embedder: Any = None
 _embedder_failed_at: float = 0.0
 _EMBEDDER_RETRY_S = 300.0
@@ -67,7 +68,11 @@ def _ytdlp_timeout() -> float:
 
         left = llm.deadline_left()
         if left is not None:
+            if left <= 5.0:
+                raise MediaToolError("이번 대화 차례의 시간이 다 됐습니다.")
             return max(5.0, min(float(YTDLP_TIMEOUT_S), left - 5.0))
+    except MediaToolError:
+        raise
     except Exception:  # noqa: BLE001
         pass
     return float(YTDLP_TIMEOUT_S)
@@ -140,20 +145,35 @@ def video_meta(vid: str, refresh: bool = False) -> dict:
 
 # ---------------------------------------------------------------- 자막
 
+def _finite_float(val: Any) -> float | None:
+    if isinstance(val, bool) or val is None:
+        return None
+    try:
+        f = float(val)
+    except (TypeError, ValueError):
+        return None
+    return f if math.isfinite(f) else None
+
+
 def _parse_json3(path: Path) -> list[dict]:
     data = json.loads(path.read_text(encoding="utf-8"))
     out: list[dict] = []
     for ev in data.get("events") or []:
-        segs = ev.get("segs")
-        if not segs or "tStartMs" not in ev:
+        if not isinstance(ev, dict):
             continue
-        text = "".join(s.get("utf8", "") for s in segs).replace("\n", " ").strip()
+        segs = ev.get("segs")
+        t_ms = _finite_float(ev.get("tStartMs"))
+        if not segs or t_ms is None:
+            continue
+        text = "".join(str(s.get("utf8") or "") for s in segs if isinstance(s, dict)).replace("\n", " ").strip()
         if not text:
             continue
-        start = ev["tStartMs"] / 1000.0
-        end = start + (ev.get("dDurationMs") or 0) / 1000.0
+        d_ms = _finite_float(ev.get("dDurationMs")) or 0.0
+        start = max(0.0, min(_MAX_CAPTION_SEC, t_ms / 1000.0))
+        dur = max(0.0, min(_MAX_CAPTION_SEC - start, d_ms / 1000.0))
+        end = start + dur
         if out and out[-1]["text"] == text:   # 자동 자막의 되풀이 줄
-            out[-1]["end"] = max(out[-1]["end"], end)
+            out[-1]["end"] = max(out[-1]["end"], round(end, 2))
             continue
         out.append({"start": round(start, 2), "end": round(end, 2), "text": text})
     return out
@@ -178,7 +198,7 @@ def captions(vid: str) -> list[dict]:
                     r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
                                        timeout=_ytdlp_timeout(), env=_ytdlp_env())
                     failed = failed or r.returncode != 0
-                except (subprocess.TimeoutExpired, OSError):
+                except (subprocess.TimeoutExpired, OSError, MediaToolError):
                     failed = True
                     continue
                 files = sorted(
@@ -205,30 +225,47 @@ def captions(vid: str) -> list[dict]:
 # ---------------------------------------------------------------- 하이브리드 검색
 
 def _windows(lines: list[dict]) -> list[dict]:
-    if not lines:
+    cleaned: list[dict] = []
+    for x in lines:
+        if not isinstance(x, dict):
+            continue
+        text = str(x.get("text") or "").strip()
+        if not text:
+            continue
+        s = _finite_float(x.get("start"))
+        e = _finite_float(x.get("end"))
+        s = max(0.0, min(_MAX_CAPTION_SEC, s if s is not None else 0.0))
+        e = max(s, min(_MAX_CAPTION_SEC, e if e is not None else s))
+        cleaned.append({"start": s, "end": e, "text": text})
+    if not cleaned:
         return []
-    ordered = sorted(lines, key=lambda x: float(x.get("start") or 0.0))
-    end_all = max(max(float(x.get("end") or 0.0), float(x.get("start") or 0.0)) for x in ordered)
+    ordered = sorted(cleaned, key=lambda x: x["start"])
+    end_all = max(x["end"] for x in ordered)
     if end_all <= 0.0:
-        return [{"start": float(ordered[0].get("start") or 0.0), "end": float(ordered[-1].get("end") or 0.0),
+        return [{"start": ordered[0]["start"], "end": ordered[-1]["end"],
                  "text": " ".join(x["text"] for x in ordered)}]
     out: list[dict] = []
     n = len(ordered)
     lo = 0
     hi = 0
     t = 0.0
-    while t < end_all:
-        while lo < n and float(ordered[lo].get("start") or 0.0) < t:
+    while lo < n and t <= end_all:
+        while lo < n and ordered[lo]["start"] < t:
             lo += 1
+        if lo >= n:
+            break
         if hi < lo:
             hi = lo
-        while hi < n and float(ordered[hi].get("start") or 0.0) < t + WINDOW_S:
+        while hi < n and ordered[hi]["start"] < t + WINDOW_S:
             hi += 1
         if hi > lo:
             inside = ordered[lo:hi]
             out.append({"start": inside[0]["start"], "end": max(x["end"] for x in inside),
                         "text": " ".join(x["text"] for x in inside)})
-        t += STRIDE_S
+            t += STRIDE_S
+        else:
+            # 빈 구간은 다음 자막 시작 시각으로 바로 건너뛰어 비정상 타임스탬프에서도 O(N) 을 보장한다
+            t = max(t + STRIDE_S, ordered[lo]["start"])
     return out
 
 
@@ -299,7 +336,11 @@ def _dense_rank(vid: str, chunks: list[dict], query: str) -> list[int]:
     with _encode_lock:
         q = model.encode([f"query: {query}"], normalize_embeddings=True)[0]
     if getattr(vecs, "ndim", 0) != 2 or vecs.shape[1] != q.shape[0]:
-        cache.unlink(missing_ok=True)
+        with _vid_lock(vid):
+            try:
+                cache.unlink(missing_ok=True)
+            except OSError:
+                pass
         return []
     sims = vecs @ q
     return [int(i) for i in np.argsort(-sims)]

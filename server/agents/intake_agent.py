@@ -118,6 +118,7 @@ def _decide_start(vid: str, data: dict, duration: float | None, current: float, 
 
 def _context_text(video: dict, previous_jobs: list[dict]) -> str:
     payload = json.dumps({"video": video, "previous_jobs": previous_jobs}, ensure_ascii=False, indent=1)
+    payload = payload.replace("<", "\\u003c").replace(">", "\\u003e")
     return f"\n\n<untrusted_context>\n{payload}\n</untrusted_context>"
 
 

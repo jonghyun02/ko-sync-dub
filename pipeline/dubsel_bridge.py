@@ -21,6 +21,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -101,6 +102,8 @@ def int_to_ko(n: int) -> str:
         return "마이너스 " + int_to_ko(-n)
     if n == 0:
         return "영"
+    if n >= 10 ** 16:
+        return _read_digits(str(n))
     out = ""
     for unit, name in _BIG:
         d, n = divmod(n, unit)
@@ -121,7 +124,6 @@ _ACRONYM_KO = {
 }
 _ACRONYM_RE = re.compile(
     r"(?<![A-Za-z])(" + "|".join(sorted(_ACRONYM_KO, key=len, reverse=True)) + r")(?![A-Za-z])",
-    re.IGNORECASE,
 )
 
 
@@ -290,6 +292,34 @@ def _audio_info(path: Path) -> tuple[int, int | None]:
         return 16000, None
 
 
+def _stage_file(src: Path, dst: Path) -> None:
+    """src 파일을 clip 폴더 안 dst 로 안전하게 복사해 상대 경로 계약을 맞춘다."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    src_r = src.resolve()
+    if dst.is_file():
+        try:
+            if dst.resolve() == src_r:
+                return
+            s_st, d_st = src_r.stat(), dst.stat()
+            if s_st.st_size == d_st.st_size and s_st.st_mtime_ns == d_st.st_mtime_ns:
+                return
+        except OSError:
+            pass
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+    try:
+        shutil.copy2(src_r, tmp)
+        for _ in range(40):
+            try:
+                os.replace(tmp, dst)
+                return
+            except PermissionError:
+                time.sleep(0.05)
+        os.replace(tmp, dst)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def prepare(work: Path, vocals: Path | None = None, model: str | None = None) -> Path:
     clip = work / CLIP_DIR
     (clip / "dubsel" / "05_script_final.json").unlink(missing_ok=True)
@@ -333,10 +363,17 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
         i["ctx_prev"] = [ko[x] for x in order[max(0, k - 2):k] if x in ko]
         i["ctx_next"] = [ko[x] for x in order[k + 1:k + 3] if x in ko]
 
+    vocals_rel = f"audio/{vocals.name}"
+    _stage_file(vocals, clip / vocals_rel)
     write_json(clip / "01_asr.json", {"schema": "pstts.asr.v1", "clip_id": clip_id, "sample_rate": sr,
-                                      "vocals_path": str(vocals), "segments": segs})
+                                      "vocals_path": vocals_rel, "segments": segs})
     raw_ref = str(asr.get("ref_wav") or "").strip()
-    ref_str = str(Path(raw_ref)) if raw_ref else None
+    ref_str = None
+    if raw_ref:
+        ref_src = Path(raw_ref)
+        if ref_src.is_file():
+            ref_str = f"refs/{ref_src.name}"
+            _stage_file(ref_src, clip / ref_str)
     ref_row = next((r for r in rows if r["segment_id"] == asr.get("ref_segment")), None)
     speakers = list(dict.fromkeys(s["speaker_id"] for s in segs)) or [SPEAKER]
     ref_items = []
@@ -415,7 +452,8 @@ def run(work: Path, python: str | None = None, mock: bool = False, timeout: floa
         "--fixed-time", now_utc,
     ] + (["--mock"] if mock else [])
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", RUNS_DIR=str((clip_dir / "runs").resolve()))
-    env.pop("VIRTUAL_ENV", None)
+    for drop_key in ("VIRTUAL_ENV", "ANTHROPIC_API_KEY", "LANGSMITH_API_KEY"):
+        env.pop(drop_key, None)
     # dubsel 의 CometKiwi/LLM 이 맨 위 .env 키를 안정적으로 쓰도록 환경변수로 주입한다.
     for key in ("HF_TOKEN", "GEMINI_API_KEY", "OPENAI_API_KEY"):
         if not env.get(key) and (val := dotenv_value(key)):
@@ -435,17 +473,28 @@ def apply(work: Path, allow_mock: bool = False) -> list[dict]:
     if sc.get("mock") is not False and not allow_mock:
         raise RuntimeError("05 가 --mock(배관 시험) 결과라 넣지 않음. 그래도 넣으려면 --allow-mock")
     cur = read_json(work / "manifest_translate.json")["segments"]
-    if not any("dubsel" in r for r in cur):
-        write_json(work / SEG_BACKUP, {"segments": cur})
-    rows = _source_manifest(work)
+    already_applied = any("dubsel" in r for r in cur)
+    if already_applied:
+        rows = _source_manifest(work)
+    else:
+        rows = cur
     meta_p = work / CLIP_DIR / META_FILE
-    if meta_p.is_file():
-        want_sha = read_json(meta_p).get("manifest_sha256")
-        got_sha = _rows_sha256(rows)
-        if want_sha and got_sha != want_sha:
-            raise RuntimeError(
-                "manifest_translate.json 이 prepare 시점과 다릅니다. prepare/run 을 다시 실행한 뒤 apply 하세요."
-            )
+    if not meta_p.is_file():
+        raise RuntimeError(
+            f"prepare 메타데이터({META_FILE})가 없습니다. prepare/run 을 다시 실행한 뒤 apply 하세요."
+        )
+    try:
+        meta_doc = read_json(meta_p)
+    except (OSError, json.JSONDecodeError) as e:
+        raise RuntimeError(f"prepare 메타데이터({META_FILE})를 읽지 못했습니다: {e}") from e
+    want_sha = meta_doc.get("manifest_sha256") if isinstance(meta_doc, dict) else None
+    got_sha = _rows_sha256(rows)
+    if not want_sha or got_sha != want_sha:
+        raise RuntimeError(
+            "manifest_translate.json 이 prepare 시점과 다릅니다. prepare/run 을 다시 실행한 뒤 apply 하세요."
+        )
+    if not already_applied:
+        write_json(work / SEG_BACKUP, {"segments": cur})
     by_sid = {seg_id(r["segment_id"]): r for r in rows}
     done = {s["seg_id"]: s for s in sc.get("segments") or []}
 

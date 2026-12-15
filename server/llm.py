@@ -69,7 +69,7 @@ def _client():
         if _client_obj is None or _client_key != cur_key:
             import anthropic
 
-            _client_obj = anthropic.Anthropic()  # 키는 ANTHROPIC_API_KEY 에서 읽는다
+            _client_obj = anthropic.Anthropic(api_key=cur_key)  # 공백 제거된 키를 명시 전달
             _client_key = cur_key
         return _client_obj
 

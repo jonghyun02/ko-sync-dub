@@ -169,7 +169,9 @@
     const v = video();
     const ad = !!p?.classList.contains('ad-showing');  // 광고는 같은 <video> 에서 재생되므로 시간·길이가 본 영상 것이 아님
     const dur = v?.duration;
-    const dvrLive = !!p?.querySelector('.ytp-time-display.ytp-live, .ytp-live-badge:not([disabled])') || !!p?.classList.contains('ytp-live');
+    const liveBadge = p?.querySelector('.ytp-live-badge:not([disabled])');
+    const liveBadgeVisible = !!liveBadge && liveBadge.offsetParent !== null && getComputedStyle(liveBadge).display !== 'none';
+    const dvrLive = !!p?.querySelector('.ytp-time-display.ytp-live') || liveBadgeVisible || !!p?.classList.contains('ytp-live');
     return {
       vid: S.vid,
       platform: S.kind,
@@ -263,6 +265,8 @@
       return false;
     }
     if (typeof msg.job_id !== 'string') return false;
+    // 쇼츠 스와이프 직후(<1초)에도 지금 영상 기준으로 비교해 옛 작업 명령이 새 영상에 적용되지 않게 한다
+    mount();
     // 패널이 보고 있는 작업이 지금 영상의 것이 아니면(다른 영상으로 옮긴 뒤) 무시한다
     if (vidOf(msg.job_id) !== S.vid) return false;
     if (msg.type === 'ksd-seek' && Number.isFinite(msg.t)) {
