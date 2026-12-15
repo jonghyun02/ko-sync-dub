@@ -52,7 +52,11 @@ def generate(root, info, output):
     tmp_out = output.with_name(f'.{output.name}.{os.getpid()}.tmp.mp4')
     try:
         with infer.Mp4StreamWriter(tmp_out, source.width, source.height, audio=audio, fps=25) as writer:
-            target_writer = infer.TrimmingFrameWriter(writer, skip_start=skip, keep_frames=n_frames) if skip else writer
+            target_writer = (
+                infer.TrimmingFrameWriter(writer, skip_start=skip, keep_frames=n_frames)
+                if (skip or part.num_frames != n_frames)
+                else writer
+            )
             infer.dub_video_stream(
                 runtime['models'], part, samples, target_writer, steps=runtime['steps'],
                 audio_cfg=runtime['audio_cfg'], sample_fn=runtime['sample_fn'],

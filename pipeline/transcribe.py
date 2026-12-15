@@ -54,11 +54,12 @@ def _sec(v: Any) -> float | None:
 def build_manifest(rows: list[dict[str, Any]], *, audio_duration_sec: float | None = None) -> list[dict[str, Any]]:
     """정렬된 문장 [{start, end, text}] → 줄 목록. 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과
     목표 한국어 음절 수(허용 시간 x 4.9, 최소 6)를 붙인다. 시각이 없거나 거꾸로 된 문장은 앞 문장 끝에 붙여 둔다."""
-    max_end = (
+    raw_max_end = (
         round(float(audio_duration_sec), 2)
         if audio_duration_sec is not None and math.isfinite(float(audio_duration_sec)) and float(audio_duration_sec) > 0.0
         else None
     )
+    max_end = raw_max_end if raw_max_end is not None and raw_max_end > 0.0 else None
     clean: list[dict[str, Any]] = []
     last_end = 0.0
     for r in rows:
@@ -72,7 +73,12 @@ def build_manifest(rows: list[dict[str, Any]], *, audio_duration_sec: float | No
         end = round(end, 2)
         if max_end is not None:
             if start >= max_end:
-                start = max_end
+                if clean:
+                    clean[-1]["text"] = f"{clean[-1]['text']} {text}".strip()
+                    clean[-1]["end"] = max_end
+                    last_end = max_end
+                    continue
+                start = max(0.0, round(max_end - min(0.2, max_end), 2))
             end = min(end, max_end)
         if end <= start:
             end = round(start + 0.2, 2)

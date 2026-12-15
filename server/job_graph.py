@@ -257,7 +257,20 @@ def run(ctx: JobCtx, *, lipsync: bool, until: str | None, from_stage: str | None
                 ctx.visited.clear()
                 ctx.current = None
                 ctx.resuming = False
-                ctx.prog.state = "running"
+                prog_lock = getattr(ctx.prog, "_lock", None)
+                if prog_lock is not None:
+                    with prog_lock:
+                        ctx.prog.state = "running"
+                        ctx.prog.current = None
+                        ctx.prog.frac = 0.0
+                        ctx.prog.detail = ""
+                        ctx.prog.error = None
+                        for s in ctx.prog.stages:
+                            s["status"] = "pending"
+                else:
+                    ctx.prog.state = "running"
+                    for s in getattr(ctx.prog, "stages", ()):
+                        s["status"] = "pending"
                 continue
             raise
         finally:

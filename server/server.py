@@ -196,13 +196,24 @@ class JobRunner:
             if expected_start is None or process_start_time(pid_to_kill) == expected_start:
                 kill_tree(pid_to_kill)
         # spawn_detached 로 띄운 얼굴 전처리는 worker 프로세스 그룹 밖이므로 별도로 정리한다
+        prep_dirs: list[Path] = []
         if cur_job:
-            face_prep.kill(JOBS_DIR / cur_job / "work")
+            prep_dirs.append(JOBS_DIR / cur_job / "work")
         if JOBS_DIR.is_dir():
             for d in JOBS_DIR.iterdir():
                 if d.is_dir() and JOB_ID_RE.match(d.name) and d.name != cur_job:
                     if (d / "work" / face_prep.INFO_FILE).is_file():
-                        face_prep.kill(d / "work")
+                        prep_dirs.append(d / "work")
+        if len(prep_dirs) <= 1:
+            for w in prep_dirs:
+                face_prep.kill(w)
+        else:
+            threads = [threading.Thread(target=face_prep.kill, args=(w,), daemon=True) for w in prep_dirs]
+            for t in threads:
+                t.start()
+            deadline = time.monotonic() + 3.0
+            for t in threads:
+                t.join(timeout=max(0.0, deadline - time.monotonic()))
         if self._loop_thread.is_alive() and threading.current_thread() is not self._loop_thread:
             self._loop_thread.join(timeout=3.0)
 
@@ -549,6 +560,8 @@ class JobRunner:
                 write_json_atomic(prog, d)
                 self._announce(job_id, lipsync, d)
                 return
+            if self._stop.is_set():
+                return
         write_json_atomic(prog, {"state": "running", "percent": 0, "stages": [], "detail": "작업 준비 중",
                                  "updated": time.time()})
         cmd = [sys.executable, "-X", "utf8", str(WORKER_SCRIPT), "--job-dir", str(job_dir.resolve())]
@@ -570,6 +583,8 @@ class JobRunner:
                     write_json_atomic(prog, d)
                     self._announce(job_id, lipsync, d)
                     return
+                if self._stop.is_set():
+                    return
             log.write(f"\n\n######## {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(cmd)}\n")
             log.flush()
             # 리눅스(컨테이너)는 worker 를 따로 프로세스 그룹으로 띄워 취소 때 립싱크 하위 프로세스까지 같이 끈다
@@ -580,7 +595,7 @@ class JobRunner:
             with self.lock:
                 self.proc = proc
                 self._proc_start = p_start
-                if self.canceled and self._run_id == run_id:
+                if (self.canceled and self._run_id == run_id) or self._stop.is_set():
                     kill_now = True
             if kill_now:
                 kill_tree(proc.pid)

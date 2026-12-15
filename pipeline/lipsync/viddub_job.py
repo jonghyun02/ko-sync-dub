@@ -21,14 +21,40 @@ import worker
 _STRIP_ENV_KEYS = (
     'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY',
     'LANGSMITH_API_KEY', 'HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN',
-    'VIRTUAL_ENV', 'LD_LIBRARY_PATH', 'CONDA_PREFIX', 'CONDA_DEFAULT_ENV', 'PYTHONPATH',
+    'VIRTUAL_ENV', 'CONDA_PREFIX', 'CONDA_DEFAULT_ENV', 'PYTHONPATH',
 )
 
 
 def _clean_env():
     env = dict(os.environ)
+    strip_prefixes = ['/opt/conda/envs/']
+    for k in ('VIRTUAL_ENV', 'CONDA_PREFIX'):
+        v = (env.get(k) or '').strip()
+        if v:
+            strip_prefixes.append(v)
+            try:
+                rp = os.path.realpath(v)
+                if rp and rp != v:
+                    strip_prefixes.append(rp)
+            except OSError:
+                pass
     for k in _STRIP_ENV_KEYS:
         env.pop(k, None)
+    ld = env.get('LD_LIBRARY_PATH')
+    if ld and os.name != 'nt':
+        norm_prefixes = tuple(p.rstrip('/') + '/' for p in strip_prefixes if p)
+        kept = []
+        for entry in ld.split(':'):
+            if not entry:
+                continue
+            ep = entry.rstrip('/') + '/'
+            if any(ep.startswith(pref) for pref in norm_prefixes):
+                continue
+            kept.append(entry)
+        if kept:
+            env['LD_LIBRARY_PATH'] = ':'.join(kept)
+        else:
+            env.pop('LD_LIBRARY_PATH', None)
     return env
 
 

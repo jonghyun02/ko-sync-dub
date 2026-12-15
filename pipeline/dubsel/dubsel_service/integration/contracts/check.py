@@ -127,15 +127,33 @@ def check_k01(asr_path: Path, media_path: Optional[Path] = None, refs_path: Opti
     _, problems = validate_data(doc)
     checks.append(chk("K01-a", problems))
 
+    # vocals_path 상대 경로 경계 선검증 (clip_bound 계산과 K01-c 에서 공유)
+    vp_err: list[str] = []
+    raw_vp = str(doc.get("vocals_path", "")) if isinstance(doc, dict) else ""
+    vp: Path | None = None
+    if raw_vp:
+        rel_p = Path(raw_vp)
+        base_r = asr_path.parent.resolve()
+        if rel_p.is_absolute():
+            vp_err.append(f"vocals_path 는 상대 경로여야 합니다: {raw_vp}")
+        else:
+            try:
+                cand = (base_r / rel_p).resolve()
+            except OSError:
+                cand = None
+            if cand is None or cand == base_r or not cand.is_relative_to(base_r):
+                vp_err.append(f"vocals_path 가 클립 폴더 밖을 가리킵니다: {raw_vp}")
+            else:
+                vp = cand
+
     # I3 clamp: 단어 end 가 클립 길이를 넘으면 클립 길이로 자르고 검사하며 stats 에 flag 로 남김(01 원본은 수정하지 않음)
     clip_bound = None
     try:
         if media_path and Path(media_path).is_file():
             _d = load_json(media_path).get("duration_ms")
             clip_bound = _d if _is_int(_d) else None
-        _vn = str(doc.get("vocals_path", "")) if isinstance(doc, dict) else ""
-        if clip_bound is None and _vn and (asr_path.parent / _vn).is_file():
-            _sr, _ch, _fr = wav_info(asr_path.parent / _vn)
+        if clip_bound is None and vp is not None and vp.is_file():
+            _sr, _ch, _fr = wav_info(vp)
             clip_bound = int(round(_fr * 1000 / _sr))
     except Exception:  # noqa: BLE001
         clip_bound = None
@@ -179,23 +197,7 @@ def check_k01(asr_path: Path, media_path: Optional[Path] = None, refs_path: Opti
     checks.append(chk("K01-b", v))
 
     # c vocals 파일: 존재·상대 경로 경계·16 kHz(I7)·모노
-    v, vocals_ms = [], None
-    raw_vp = str(doc.get("vocals_path", "")) if isinstance(doc, dict) else ""
-    vp = None
-    if raw_vp:
-        rel_p = Path(raw_vp)
-        base_r = asr_path.parent.resolve()
-        if rel_p.is_absolute():
-            v.append(f"vocals_path 는 상대 경로여야 합니다: {raw_vp}")
-        else:
-            try:
-                cand = (base_r / rel_p).resolve()
-            except OSError:
-                cand = None
-            if cand is None or cand == base_r or not cand.is_relative_to(base_r):
-                v.append(f"vocals_path 가 클립 폴더 밖을 가리킵니다: {raw_vp}")
-            else:
-                vp = cand
+    v, vocals_ms = list(vp_err), None
     if vp is None:
         if not v:
             v.append(f"vocals 파일 없음: {doc.get('vocals_path') if isinstance(doc, dict) else None}")

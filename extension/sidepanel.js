@@ -196,7 +196,7 @@ async function load() {
   P.netErr = '';
   const prevState = P.view?.job?.state;
   P.view = r.data;
-  if (P.err && (prevState !== P.view?.job?.state || isActive(P.view) || (P.errAt && Date.now() - P.errAt >= 8000))) {
+  if (P.err && ((prevState !== undefined && prevState !== P.view?.job?.state) || isActive(P.view) || (P.errAt && Date.now() - P.errAt >= 8000))) {
     setErr('');
   }
   noteState(P.view.job);

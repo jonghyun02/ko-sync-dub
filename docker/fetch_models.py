@@ -29,7 +29,6 @@ LS_PY = _env_or("DUBAPP_LATENTSYNC_PY", "/usr/local/bin/latentsync-python")
 LS_REPO = "ByteDance/LatentSync-1.5"
 FRONT_PY = _env_or("DUBAPP_FRONT_PY", "/usr/local/bin/front-python")
 SEPARATOR_MODELS = _env_or("DUBAPP_SEPARATOR_MODELS", "/data/cache/audio-separator")
-UNET_BYTES = 5_072_348_184       # latentsync_unet.pt (1.5 기본) 크기
 UNET_MIN_BYTES = 4_000_000_000   # 리비전 변경·손상 감지 하한
 TINY_MIN_BYTES = 70_000_000      # whisper/tiny.pt (~75MB) 손상·빈 파일 감지 하한
 _STRIP_SECRETS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "LANGSMITH_API_KEY")
@@ -162,6 +161,7 @@ def fetch_front_asr() -> None:
     log("받아쓰기(WhisperX large-v3-turbo · VAD · wav2vec2 · nltk) 확인/받는 중")
     nltk_dir = _env_or("NLTK_DATA", "/data/cache/nltk_data")
     torch_home = _env_or("TORCH_HOME", "/data/cache/torch")
+    hf_home = _env_or("HF_HOME", "/data/cache/huggingface")
     code = (
         f"import os, sys; from pathlib import Path; sys.path.insert(0, {str(REPO_ROOT)!r})\n"
         "from pipeline.config import ASR_LANGUAGE, ASR_MODEL\n"
@@ -179,24 +179,36 @@ def fetch_front_asr() -> None:
         "    nltk.download('punkt_tab', download_dir=nltk_dir, quiet=True, raise_on_error=True)\n"
         f"torch_root = Path({torch_home!r})\n"
         "ckpts = torch_root / 'hub' / 'checkpoints'\n"
-        "has_align = (\n"
-        "    (ASR_LANGUAGE == 'en' and ckpts.is_dir() and any(p.stat().st_size > 10_000_000 for p in ckpts.glob('wav2vec2*.pth')))\n"
-        "    or (ASR_LANGUAGE != 'en' and (Path(os.environ.get('HF_HOME', '/data/cache/huggingface')) / 'hub').is_dir()\n"
-        "        and any('wav2vec2' in p.name.lower() for p in (Path(os.environ.get('HF_HOME', '/data/cache/huggingface')) / 'hub').iterdir()))\n"
-        ")\n"
+        "has_align = False\n"
+        "if ASR_LANGUAGE == 'en':\n"
+        "    has_align = ckpts.is_dir() and any(p.stat().st_size > 10_000_000 for p in ckpts.glob('wav2vec2*.pth'))\n"
+        "else:\n"
+        "    from whisperx.alignment import DEFAULT_ALIGN_MODELS_HF, DEFAULT_ALIGN_MODELS_TORCH\n"
+        "    hf_repo = DEFAULT_ALIGN_MODELS_HF.get(ASR_LANGUAGE)\n"
+        "    if hf_repo:\n"
+        "        from huggingface_hub import snapshot_download\n"
+        "        try:\n"
+        "            snapshot_download(repo_id=hf_repo, local_files_only=True)\n"
+        "            has_align = True\n"
+        "        except Exception:\n"
+        "            has_align = False\n"
+        "    elif ASR_LANGUAGE in DEFAULT_ALIGN_MODELS_TORCH and ckpts.is_dir():\n"
+        "        tag = DEFAULT_ALIGN_MODELS_TORCH[ASR_LANGUAGE].lower()\n"
+        "        has_align = any(tag in p.name.lower() and p.stat().st_size > 10_000_000 for p in ckpts.glob('*.pt*'))\n"
         "if not has_align:\n"
         "    import whisperx\n"
         "    whisperx.load_align_model(language_code=ASR_LANGUAGE, device='cpu')\n"
         "has_vad = any(p.stat().st_size > 1_000_000 for p in torch_root.rglob('whisperx-vad-segmentation.bin')) if torch_root.is_dir() else False\n"
         "if not has_vad:\n"
-        "    try:\n"
-        "        import torch\n"
-        "        from whisperx.vads.pyannote import load_vad_model\n"
-        "        load_vad_model(torch.device('cpu'))\n"
-        "    except Exception as e:\n"
-        "        print(f'[모델] VAD 모델 프리페치 건너뜀(실행 시 재시도): {type(e).__name__}: {e}', flush=True)\n"
+        "    import torch\n"
+        "    from whisperx.vads.pyannote import load_vad_model\n"
+        "    load_vad_model(torch.device('cpu'))\n"
     )
-    subprocess.run([FRONT_PY, "-c", code], check=True, env=_sub_env(CUDA_VISIBLE_DEVICES=""))
+    subprocess.run(
+        [FRONT_PY, "-c", code],
+        check=True,
+        env=_sub_env(CUDA_VISIBLE_DEVICES="", HF_HOME=hf_home, TORCH_HOME=torch_home, NLTK_DATA=nltk_dir),
+    )
 
 
 def fetch_front_separator() -> None:
