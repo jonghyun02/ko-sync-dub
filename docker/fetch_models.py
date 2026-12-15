@@ -12,20 +12,27 @@ from __future__ import annotations
 
 import argparse
 import os
+import signal
 import subprocess
 import sys
 import time
 from pathlib import Path
 
+
+def _env_or(name: str, default: str) -> str:
+    return (os.environ.get(name) or "").strip() or default
+
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
-LS_DIR = Path(os.environ.get("DUBAPP_LATENTSYNC_DIR", "/opt/LatentSync"))
-LS_PY = os.environ.get("DUBAPP_LATENTSYNC_PY", "/usr/local/bin/latentsync-python")
+LS_DIR = Path(_env_or("DUBAPP_LATENTSYNC_DIR", "/opt/LatentSync"))
+LS_PY = _env_or("DUBAPP_LATENTSYNC_PY", "/usr/local/bin/latentsync-python")
 LS_REPO = "ByteDance/LatentSync-1.5"
-FRONT_PY = os.environ.get("DUBAPP_FRONT_PY", "/usr/local/bin/front-python")
-SEPARATOR_MODELS = os.environ.get("DUBAPP_SEPARATOR_MODELS", "/data/cache/audio-separator")
+FRONT_PY = _env_or("DUBAPP_FRONT_PY", "/usr/local/bin/front-python")
+SEPARATOR_MODELS = _env_or("DUBAPP_SEPARATOR_MODELS", "/data/cache/audio-separator")
 UNET_BYTES = 5_072_348_184       # latentsync_unet.pt (1.5 기본) 크기
 UNET_MIN_BYTES = 4_000_000_000   # 리비전 변경·손상 감지 하한
 TINY_MIN_BYTES = 70_000_000      # whisper/tiny.pt (~75MB) 손상·빈 파일 감지 하한
+_STRIP_SECRETS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "LANGSMITH_API_KEY")
 
 
 def log(msg: str) -> None:
@@ -34,7 +41,8 @@ def log(msg: str) -> None:
 
 def _sub_env(**extra: str) -> dict[str, str]:
     env = dict(os.environ, **extra)
-    env.pop("ANTHROPIC_API_KEY", None)
+    for key in _STRIP_SECRETS:
+        env.pop(key, None)
     return env
 
 
@@ -89,7 +97,13 @@ def fetch_latentsync() -> None:
         raise RuntimeError(f"v15/latentsync_unet.pt 크기가 비정상입니다: {unet}")
     if not (tiny.is_file() and tiny.stat().st_size >= TINY_MIN_BYTES):
         raise RuntimeError(f"whisper/tiny.pt 크기가 비정상입니다: {tiny}")
-    rev_marker.write_text(rev or "", encoding="utf-8")
+    tmp_rev = rev_marker.with_name(f"{rev_marker.name}.{os.getpid()}.tmp")
+    try:
+        tmp_rev.write_text(rev or "", encoding="utf-8")
+        os.replace(tmp_rev, rev_marker)
+    except BaseException:
+        tmp_rev.unlink(missing_ok=True)
+        raise
     log(f"LatentSync 1.5 가중치 받음({time.time() - t:.0f}초)")
 
 
@@ -111,12 +125,16 @@ def fetch_vae() -> None:
 
 def fetch_buffalo() -> None:
     buffalo = LS_DIR / "checkpoints" / "auxiliary" / "models" / "buffalo_l"
-    if (buffalo / "det_10g.onnx").is_file() and (buffalo / "2d106det.onnx").is_file():
+    det = buffalo / "det_10g.onnx"
+    lmk = buffalo / "2d106det.onnx"
+    if det.is_file() and det.stat().st_size > 0 and lmk.is_file() and lmk.stat().st_size > 0:
         log("얼굴 검출(buffalo_l) 있음")
         return
     log("얼굴 검출 모델(buffalo_l) 받는 중")
     ls_python("from insightface.utils import ensure_available as e\n"
               "e('models', 'buffalo_l', root='checkpoints/auxiliary')\n")
+    if not (det.is_file() and det.stat().st_size > 0 and lmk.is_file() and lmk.stat().st_size > 0):
+        raise RuntimeError(f"buffalo_l 모델 파일이 없거나 비어 있습니다: {buffalo}")
 
 
 def fetch_moss() -> None:
@@ -145,8 +163,8 @@ def fetch_embedder() -> None:
 def fetch_front_asr() -> None:
     """받아쓰기(WhisperX large-v3-turbo · VAD · wav2vec2 낱말 정렬 · nltk punkt_tab). 오프라인 캐시 우선."""
     log("받아쓰기(WhisperX large-v3-turbo · VAD · wav2vec2 · nltk) 확인/받는 중")
-    nltk_dir = os.environ.get("NLTK_DATA", "/data/cache/nltk_data")
-    torch_home = os.environ.get("TORCH_HOME", "/data/cache/torch")
+    nltk_dir = _env_or("NLTK_DATA", "/data/cache/nltk_data")
+    torch_home = _env_or("TORCH_HOME", "/data/cache/torch")
     code = (
         f"import os, sys; from pathlib import Path; sys.path.insert(0, {str(REPO_ROOT)!r})\n"
         "from pipeline.config import ASR_LANGUAGE, ASR_MODEL\n"
@@ -160,12 +178,9 @@ def fetch_front_asr() -> None:
         "if not has_align:\n"
         "    import whisperx\n"
         "    whisperx.load_align_model(language_code=ASR_LANGUAGE, device='cpu')\n"
-        "try:\n"
-        "    import torch\n"
-        "    from whisperx.vads.pyannote import load_vad_model\n"
-        "    load_vad_model(torch.device('cpu'))\n"
-        "except Exception as e:\n"
-        "    print(f'[모델] WhisperX VAD 프리페치 건너뜀: {e}', flush=True)\n"
+        "import torch\n"
+        "from whisperx.vads.pyannote import load_vad_model\n"
+        "load_vad_model(torch.device('cpu'))\n"
         "import nltk\n"
         f"nltk_dir = {nltk_dir!r}\n"
         "if nltk_dir not in nltk.data.path: nltk.data.path.insert(0, nltk_dir)\n"
@@ -197,6 +212,12 @@ def fetch_front_separator() -> None:
 
 
 def main() -> int:
+    def _on_term(_signum, _frame) -> None:
+        raise SystemExit(143)
+
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _on_term)
+
     ap = argparse.ArgumentParser()
     ap.add_argument("--what", choices=["lipsync", "all"], default="lipsync")
     args = ap.parse_args()
@@ -208,12 +229,15 @@ def main() -> int:
     if args.what == "all":
         steps += [fetch_moss, fetch_embedder, fetch_front_asr, fetch_front_separator]
     ok = True
-    for step in steps:
-        try:
-            step()
-        except Exception as e:  # 하나가 실패해도 나머지는 받는다
-            ok = False
-            log(f"실패: {step.__name__}: {type(e).__name__}: {e}")
+    try:
+        for step in steps:
+            try:
+                step()
+            except Exception as e:  # 하나가 실패해도 나머지는 받는다
+                ok = False
+                log(f"실패: {step.__name__}: {type(e).__name__}: {e}")
+    except KeyboardInterrupt:
+        return 130
     return 0 if ok else 1
 
 

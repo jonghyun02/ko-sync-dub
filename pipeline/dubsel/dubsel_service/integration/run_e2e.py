@@ -48,8 +48,17 @@ def _hashes(paths, D: Path) -> dict:
 
 def _source_video(D: Path):
     mi = D / "media_info.json"
-    name = U.ck.load_json(mi).get("source_video", "") if mi.is_file() else ""
-    return next((c for c in [D / str(name), *sorted(D.glob("source.*"))] if c.is_file()), None)
+    cands: list[Path] = []
+    if mi.is_file():
+        try:
+            name = U.ck.load_json(mi).get("source_video", "")
+        except Exception:  # noqa: BLE001
+            name = ""
+        safe = U.safe_child(D, name)
+        if safe is not None:
+            cands.append(safe)
+    cands.extend(sorted(D.glob("source.*")))
+    return next((c for c in cands if c.is_file()), None)
 
 
 def build_specs(D: Path, a):
@@ -64,10 +73,26 @@ def build_specs(D: Path, a):
         asr = D / "01_asr.json"
         if asr.is_file():
             try:
-                return [asr.parent / str(U.ck.load_json(asr).get("vocals_path", ""))]
+                vp = U.safe_child(asr.parent, U.ck.load_json(asr).get("vocals_path", ""))
+                return [vp] if vp is not None else []
             except Exception:  # noqa: BLE001
                 return []
         return []
+
+    def pack_b_outs():
+        mf = hb / "manifest.json"
+        if not mf.is_file():
+            return []
+        try:
+            files = U.ck.load_json(mf).get("files") or {}
+        except Exception:  # noqa: BLE001
+            return []
+        outs = [mf]
+        for r in files:
+            safe = U.safe_child(hb, r)
+            if safe is not None:
+                outs.append(safe)
+        return outs
 
     base_in = lambda: [D / "01_asr.json", D / "media_info.json", D / "refs.json", *vocals()]  # noqa: E731
     sp = {
@@ -82,7 +107,7 @@ def build_specs(D: Path, a):
                                  D / "a_return" / "04_translation_failed.json", D / "handoff_A" / "translate_request.json"],
                     outs=lambda: [D / "contract_report_K04.json"],
                     run=lambda: pa("run_dubsel.py", "--only", "K04", *ft, *rl)),
-        "D1": dict(ins=lambda: [D / "01_asr.json", *vocals()], outs=lambda: [dub / "03_analysis.json"],
+        "D1": dict(ins=lambda: [D / "01_asr.json", *vocals(), U.SERVICE_YAML], outs=lambda: [dub / "03_analysis.json"],
                    run=lambda: pa("run_dubsel.py", "--only", "D1", *ft)),
         "K02": dict(applicable=lambda: (D / "02_video_meta.json").is_file(), why="02_video_meta.json 없음",
                     ins=lambda: [D / "01_asr.json", D / "02_video_meta.json"],
@@ -97,8 +122,7 @@ def build_specs(D: Path, a):
         "PACK_B": dict(ins=lambda: [dub / "05_script_final.json", dub / "03_analysis.json", D / "refs.json",
                                     D / "media_info.json", D / "audio" / "bgm_48k.wav", D / "audio" / "enhanced_48k.wav",
                                     *([_source_video(D)] if _source_video(D) else [])],
-                       outs=lambda: ([hb / "manifest.json"] + [hb / r for r in U.ck.load_json(hb / "manifest.json")["files"]]
-                                     if (hb / "manifest.json").is_file() else []),
+                       outs=pack_b_outs,
                        run=lambda: pa("pack_b.py", *(["--allow-mock"] if a.mock else []), *ft)),
         "WAIT_B": dict(ready=lambda: (br / "dub" / "render_log.json").is_file(), waiting_for="b_return/dub/render_log.json"),
         "KB": dict(ins=lambda: [br / "dub" / "render_log.json", br / "out" / "remix_report.json", hb / "05_script_final.json",
@@ -119,7 +143,11 @@ def reusable(prev: dict | None, ins: dict, params: dict, D: Path) -> bool:
         return False
     if prev.get("inputs") != ins or prev.get("params") != params:
         return False
-    return all((D / r).is_file() and U.sha256_file(D / r) == h for r, h in prev["outputs"].items())
+    for r, h in prev["outputs"].items():
+        p = U.safe_child(D, r)
+        if p is None or not p.is_file() or U.sha256_file(p) != h:
+            return False
+    return True
 
 
 def run_cost(D: Path, stages: list[dict]) -> dict:
@@ -175,18 +203,21 @@ def main(argv=None) -> int:
         print(f"[입력 오류] 없음: {D / '01_asr.json'}", file=sys.stderr)
         return 2
     lo, hi = STAGES.index(a.from_), STAGES.index(a.to)
+    if lo > hi:
+        print(f"[입력 오류] --from({a.from_}) 이 --to({a.to}) 보다 뒤입니다", file=sys.stderr)
+        return 2
     sum_p = D / "e2e_summary.json"
     prev = {s["name"]: s for s in (U.ck.load_json(sum_p).get("stages", []) if sum_p.is_file() else [])}
     clip_id = U.ck.load_json(D / "01_asr.json").get("clip_id", D.name)
     params = {"mock": a.mock, "kind": a.kind, "fixed_time": a.fixed_time, "reject_legacy_01": a.reject_legacy_01}
     specs = build_specs(D, a)
-    records: dict[str, dict] = {}
+    records: dict[str, dict] = {
+        n: prev[n] for i, n in enumerate(STAGES) if (i < lo or i > hi) and n in prev
+    }
     code = 0
     with open_run(a, "integration_run_e2e"):
         for i, name in enumerate(STAGES):
             if i < lo or i > hi:
-                if name in prev:
-                    records[name] = prev[name]
                 continue
             sp = specs[name]
             rec = {"name": name, "status": "OK", "started_at": _now(), "ended_at": None, "seconds": None,

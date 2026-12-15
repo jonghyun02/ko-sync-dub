@@ -20,12 +20,23 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
+import time
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Callable
 
 import librosa
 import numpy as np
+
+from pipeline.translate.translator import (
+    _norm_sid,
+    _one_line,
+    fill as _fill_template,
+    last_json_array as _last_json_array,
+)
+from pipeline.utils import configure_windows_console
 
 PROMPT = Path(__file__).with_name("prompt.txt")
 
@@ -115,11 +126,52 @@ def load_words(words) -> list[dict]:
     return [s for s in out if s["text"]]
 
 
+def _is_zh(rows: list[dict], key: str) -> bool:
+    text = " ".join(str(r.get(key) or "") for r in rows)
+    han = len(re.findall(r"[\u4e00-\u9fff\u3400-\u4dbf]", text))
+    latin = len(re.findall(r"[A-Za-z]+", text))
+    return han > latin
+
+
+def _row_ko(row: dict) -> str:
+    raw = row.get("translation_ko")
+    if raw is None:
+        raw = row.get("translated_ko")
+    return str(raw or "")
+
+
+def _write_json_atomic(path: Path, data: Any) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        for _ in range(40):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                time.sleep(0.05)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def _match(row: dict, segs: list[dict], key: str) -> dict | None:
-    """1차 줄 ↔ 낱말 시각 줄: 원문이 같은 줄 중 시작 시각이 가장 가까운 것, 없으면 시각만으로."""
-    same = [s for s in segs if s["text"] == row[key].strip()] or segs
-    near = [s for s in same if s["start"] is not None]
-    return min(near, key=lambda s: abs(s["start"] - row["start_sec"])) if near else None
+    """1차 줄 ↔ 낱말 시각 줄: 원문이 같은 줄 중 시작 시각이 가장 가까운 것, 없으면 2초 이내·겹치는 줄."""
+    txt = str(row.get(key) or "").strip()
+    same = [s for s in segs if s["text"] == txt]
+    pool = same if same else segs
+    near = [s for s in pool if s["start"] is not None]
+    if not near:
+        return None
+    best = min(near, key=lambda s: abs(s["start"] - row["start_sec"]))
+    if not same:
+        b_end = best["end"] if best["end"] is not None else best["start"]
+        overlaps = min(b_end, row["end_sec"]) > max(best["start"], row["start_sec"])
+        if not overlaps and abs(best["start"] - row["start_sec"]) > 2.0:
+            return None
+    return best
 
 
 def _hesitation(w, k, zh) -> bool:
@@ -132,19 +184,26 @@ def _hesitation(w, k, zh) -> bool:
     return all(t in FUNC_EN for t in toks)
 
 
+_NOISE_FLOOR_DB = -60.0
+
+
 def _silent_runs(db, a, b, min_len):
     """[a, b] 초 안에서 조용한 프레임이 min_len 초 이상 이어진 구간들."""
-    i0, i1 = int(a / HOP), min(int(b / HOP), len(db))
+    i0 = max(0, int(round(a / HOP)))
+    i1 = max(i0, min(int(round(b / HOP)), len(db)))
     seg = db[i0:i1]
     if len(seg) == 0:
         return []
-    quiet = seg < seg.max() - SIL_DB
+    ref = float(np.percentile(seg, 95))
+    if ref <= _NOISE_FLOOR_DB:
+        return [(round(a, 2), round(b, 2))] if round(b - a, 2) >= min_len else []
+    quiet = seg < max(ref - SIL_DB, _NOISE_FLOOR_DB)
     runs, start = [], None
     for k, q in enumerate(np.append(quiet, False)):
         if q and start is None:
             start = k
         elif not q and start is not None:
-            if (k - start) * HOP >= min_len:
+            if round((k - start) * HOP, 4) >= min_len:
                 runs.append((round(a + start * HOP, 2), round(a + k * HOP, 2)))
             start = None
     return runs
@@ -152,11 +211,13 @@ def _silent_runs(db, a, b, min_len):
 
 def measure(rows: list[dict], words, vocals_wav, key: str) -> dict:
     """줄마다 쉼·말한 시간·빠르기·목표 음절·할 일(줄이기/쉼 맞추기/그대로)을 잰다. API 없음."""
+    if not rows:
+        return {"lang": "en", "speaker_avg_sps": 0.0, "lines": []}
     segs = load_words(words)
     y, sr = librosa.load(str(vocals_wav), sr=16000, mono=True)
     rms = librosa.feature.rms(y=y, frame_length=400, hop_length=int(HOP * sr))[0]
     db = librosa.amplitude_to_db(rms + 1e-10)
-    zh = sum(zh_syl(r[key]) for r in rows) > sum(len(r[key].split()) for r in rows)
+    zh = _is_zh(rows, key)
     syl = zh_syl if zh else en_syl
     lines = []
     for r in rows:
@@ -167,12 +228,15 @@ def measure(rows: list[dict], words, vocals_wav, key: str) -> dict:
         a, b = max(a, r["start_sec"]), min(b, r["end_sec"])   # 줄 시간 밖으로 나간 낱말 시각은 자름
         if b <= a:
             a, b = r["start_sec"], r["end_sec"]
+            w = []
         runs = _silent_runs(db, a, b, PAUSE)
         T = round(max(0.1, (b - a) - sum(e - s for s, e in runs)), 2)
         marks, hes = {}, []
         for s, e in runs:                     # 살릴 쉼: 쉼 가운데와 가장 가까운 낱말 경계 뒤에 /
-            if e - s >= KEEP and len(w) > 1:
+            if round(e - s, 2) >= KEEP and len(w) > 1:
                 mid = (s + e) / 2
+                if mid < w[0]["end"] or mid > w[-1]["start"]:
+                    continue
                 k = min(range(len(w) - 1), key=lambda i: abs((w[i]["end"] + w[i + 1]["start"]) / 2 - mid))
                 if _hesitation(w, k, zh):
                     hes.append(" ".join(x["w"] for x in w[:k + 1]) + f" / ({round(e - s, 2)}s)")
@@ -188,21 +252,23 @@ def measure(rows: list[dict], words, vocals_wav, key: str) -> dict:
             st_i = k + 1
         lines.append({"segment_id": r["segment_id"], "text": r[key],
                       "src_marked": " ".join(x["w"] + (" /" if i in marks else "") for i, x in enumerate(w)) if w else r[key],
-                      "span": round(b - a, 2), "pauses": [[s, e, round(e - s, 2)] for s, e in runs],
+                      "span": round(max(0.0, b - a), 2), "pauses": [[s, e, round(e - s, 2)] for s, e in runs],
                       "keep_pauses": len(marks), "hesitation": hes,
                       "disfluent": any(e - s > DISFL for s, e in runs),
                       "T": T, "src_syl": syl(r[key]), "pieces": pieces if marks else [], "words_found": bool(w)})
     base = [x for x in lines if x["T"] >= AVG_MIN_T] or lines
-    avg = sum(x["src_syl"] for x in base) / sum(x["T"] for x in base)
+    total_t = sum(x["T"] for x in base)
+    avg = (sum(x["src_syl"] for x in base) / total_t) if total_t > 0 else 0.0
     for x, r in zip(lines, rows):
-        m = (x["src_syl"] / x["T"]) / avg
+        m = ((x["src_syl"] / x["T"]) / avg) if avg > 0 else 1.0
         rate = min(max(KO_ART * (1 + FOLLOW * (m - 1)), KO_MIN), KO_MAX)
-        cur, tgt = ko_syl(r["translation_ko"]), max(1, round(rate * x["T"]))
+        ko_1st = _row_ko(r)
+        cur, tgt = ko_syl(ko_1st), max(1, round(rate * x["T"]))
         for pc in x["pieces"]:
             pc["target"] = max(1, round(rate * pc["T"]))
         shorten = cur > tgt * OVER and cur - tgt >= OVER_SYL and x["T"] >= MIN_T
         x.update({"m": round(m, 2), "speed": "빠름" if m > FAST else "느림" if m < SLOW else "보통",
-                  "ko_rate": round(rate, 2), "target": tgt, "ko_1st": r["translation_ko"], "cur": cur,
+                  "ko_rate": round(rate, 2), "target": tgt, "ko_1st": ko_1st, "cur": cur,
                   "action": "줄이기" if shorten else ("쉼 맞추기" if x["pieces"] and x["T"] >= MIN_T else "그대로")})
     return {"lang": "zh" if zh else "en", "speaker_avg_sps": round(avg, 2), "lines": lines}
 
@@ -219,9 +285,16 @@ def measure_slot(rows: list[dict], slot, key: str) -> dict:
     slot 파일 구간과 번역 줄은 나뉜 자리가 다를 수 있어서, 낱말을 가장 가까운 번역 줄에 붙이고
     줄마다 위 계산식을 다시 적용한다. 낱말이 없는 줄은 줄 시간 전체를 말하는 시간으로 본다(slot 파일 note 와 같음).
     줄이기 = 1차 음절이 최대(syl_max)보다 많을 때. 이 계산식에는 화자 빠르기 조정이 없어서 빠르기는 '보통'으로 둔다."""
-    allw = [{"w": w["w"], "start": w["start_ms"] / 1000, "end": w["end_ms"] / 1000}
-            for s in _read(slot)["segments"] for w in s.get("words", [])]
-    zh = sum(zh_syl(r[key]) for r in rows) > sum(len(r[key].split()) for r in rows)
+    if not rows:
+        return {"lang": "en", "speaker_avg_sps": None, "ruler": "slot", "lines": []}
+    slot_doc = _read(slot)
+    allw = [
+        {"w": str(w.get("w") or ""), "start": w["start_ms"] / 1000, "end": w["end_ms"] / 1000}
+        for s in (slot_doc.get("segments") or [])
+        for w in (s.get("words") or [])
+        if w.get("start_ms") is not None and w.get("end_ms") is not None
+    ]
+    zh = _is_zh(rows, key)
     def near(x):   # 낱말 가운데 시각에서 가장 가까운 번역 줄 (줄 안이면 거리 0). 전사 시각이 조금 어긋나도 붙게
         mid = (x["start"] + x["end"]) / 2
         d, i = min((max(r["start_sec"] - mid, mid - r["end_sec"], 0), i) for i, r in enumerate(rows))
@@ -232,22 +305,23 @@ def measure_slot(rows: list[dict], slot, key: str) -> dict:
         w = [x for x, o in zip(allw, owner) if o == ri]
         gaps = {i: w[i + 1]["start"] - w[i]["end"] for i in range(len(w) - 1)}
         marks = {i: round(g, 2) for i, g in gaps.items() if g >= SLOT_GAP}
-        span = (w[-1]["end"] - w[0]["start"]) if w else r["end_sec"] - r["start_sec"]
+        span = max(0.0, (w[-1]["end"] - w[0]["start"]) if w else r["end_sec"] - r["start_sec"])
         T = round(max(0.1, span - sum(marks.values())), 2)
         pieces, st_i = [], 0
         for k in (sorted(marks) + [len(w) - 1]) if marks else []:
             pT = (w[k]["end"] - w[st_i]["start"]) - sum(g for i, g in marks.items() if st_i <= i < k)
             pieces.append({"text": " ".join(x["w"] for x in w[st_i:k + 1]), "T": round(max(0.05, pT), 2),
-                           "target": max(1, round(SLOT_RATE * pT))})
+                           "target": max(1, round(SLOT_RATE * max(0.05, pT)))})
             st_i = k + 1
-        cur, tgt, mx = ko_syl(r["translation_ko"]), max(1, round(SLOT_RATE * T)), max(1, round(SLOT_MAX * T))
+        ko_1st = _row_ko(r)
+        cur, tgt, mx = ko_syl(ko_1st), max(1, round(SLOT_RATE * T)), max(1, round(SLOT_MAX * T))
         lines.append({"segment_id": r["segment_id"], "text": r[key],
                       "src_marked": " ".join(x["w"] + (" /" if i in marks else "") for i, x in enumerate(w)) if w else r[key],
                       "span": round(span, 2), "pauses": [], "keep_pauses": len(marks), "hesitation": [],
                       "disfluent": any(g > DISFL for g in marks.values()), "T": T,
                       "src_syl": (zh_syl if zh else en_syl)(r[key]), "pieces": pieces, "words_found": bool(w),
                       "m": None, "speed": "보통", "ko_rate": SLOT_RATE, "target": tgt, "syl_max": mx,
-                      "ko_1st": r["translation_ko"], "cur": cur,
+                      "ko_1st": ko_1st, "cur": cur,
                       "action": "줄이기" if cur > mx else ("쉼 맞추기" if pieces and T >= MIN_T else "그대로")})
     return {"lang": "zh" if zh else "en", "speaker_avg_sps": None, "ruler": "slot", "lines": lines}
 
@@ -271,21 +345,18 @@ def measure_mix(rows: list[dict], words, vocals_wav, slot, key: str) -> dict:
 # ── ② 고쳐 쓰기 프롬프트 ─────────────────────────────────────────────────────
 def build_prompt(lines: list[dict], context: str) -> str:
     todo = [x for x in lines if x["action"] != "그대로"]
-    script = "\n".join(f"[{x['segment_id']}] | {x['text']} | {x['ko_1st']}" for x in lines)
-    src = lambda x: " / ".join(f"{pc['text']} [≈{pc['target']}]" for pc in x["pieces"]) if x["pieces"] else x["src_marked"]  # noqa: E731
-    lst = "\n".join(f"[{x['segment_id']}] | {SPEED_EN[x['speed']]} | {src(x)} | {x['ko_1st']} ({x['cur']}) | {x['target']}"
-                    for x in todo)
+    script = "\n".join(f"[{_norm_sid(x['segment_id'])}] | {_one_line(x['text'])} | {_one_line(x['ko_1st'])}" for x in lines)
+    src = lambda x: " / ".join(f"{_one_line(pc['text'])} [≈{pc['target']}]" for pc in x["pieces"]) if x["pieces"] else _one_line(x["src_marked"])  # noqa: E731
+    lst = "\n".join(
+        f"[{_norm_sid(x['segment_id'])}] | {SPEED_EN[x['speed']]} | {src(x)} | {_one_line(x['ko_1st'])} ({x['cur']}) | {x['target']}"
+        for x in todo
+    )
     p = "\n".join(l for l in PROMPT.read_text(encoding="utf-8").splitlines() if not l.startswith("//"))
-    return p.replace("{{context}}", context).replace("{{script}}", script).replace("{{lines}}", lst)
+    return _fill_template(p, context=context, script=script, lines=lst)
 
 
-def last_json_array(text: str):
-    for a in reversed(re.findall(r"\[\s*\{.*?\}\s*\]", text, re.S)):
-        try:
-            return json.loads(a)
-        except json.JSONDecodeError:
-            continue
-    return None
+def last_json_array(text: str, required_keys: tuple[str, ...] | list[str] | None = None):
+    return _last_json_array(text, required_keys=required_keys)
 
 
 def context_from_log(log: dict) -> str:
@@ -308,7 +379,9 @@ def clean(t: str) -> str:
 def level(t: str) -> str:
     """마지막 문장 끝의 말투: 합쇼 / 해요 / 반말."""
     s = re.sub(r"[^가-힣]+$", "", clean(t))
-    if re.search(r"(니다|니까|십시오|ㅂ시다|습죠)$", s):
+    if re.search(r"(니다|니까|십시오|습죠|읍시다)$", s):
+        return "합쇼"
+    if len(s) >= 3 and s.endswith("시다") and (ord(s[-3]) - 0xAC00) % 28 == 17:
         return "합쇼"
     if re.search(r"(요|죠)$", s):
         return "해요"
@@ -327,21 +400,56 @@ def _score(x: dict, text: str, syl_: int) -> float:
     return tot + 0.5 * sum(max(0, abs(q - pc["target"]) - 2) for q, pc in zip(parts, pcs))
 
 
-_NUM = re.compile(r"(?<![가-힣])[영일이삼사오육칠팔구십백천만억]{2,}\s?"
-                  r"(?:호|년|살|세|명|시|분|초|개|번|층|월|일|원|달러|퍼센트|도|킬로|미터|위|등|대|권|장|편|회|주|억)")
+_COUNTERS_ALL = r"(?:시간|퍼센트|달러|킬로|미터|마일|호|년|살|세|명|시|분|초|개|번|층|월|일|원|도|위|등|대|권|장|편|회|주|배)"
+_COUNTERS_UNAMBIG = r"(?:시간|퍼센트|달러|킬로|미터|마일|호|년|살|세|초|층|월|원|도|위|등|배)"
+_COUNTERS_HAN = r"(?:시간|퍼센트|달러|킬로|미터|마일|호|년|살|세|명|시|초|개|층|월|원|도|위|등|대|권)"
+_PARTICLE_END = (
+    r"(?=$|[^가-힣]|(?:은|는|이|가|을|를|의|에|에서|으로|로|과|와|도|만|부터|까지|마다|쯤|정도|"
+    r"이야|야|입니다|이에요|예요|이고|이나|나|씩|째)(?![가-힣]))"
+)
+_NUM = re.compile(
+    r"(?<![가-힣])(?!만일(?![가-힣]))(?:"
+    r"[영일이삼사오육칠팔구십백천만억조]+점[영일이삼사오육칠팔구]+\s?" + _COUNTERS_ALL
+    + r"|(?=[영일이삼사오육칠팔구십백천만억조]*[십백천만억조])[영일이삼사오육칠팔구십백천만억조]{2,}\s?" + _COUNTERS_ALL
+    + r"|[삼사오육칠팔구십백천만억조]\s?" + _COUNTERS_ALL
+    + r"|[일이]\s?" + _COUNTERS_UNAMBIG
+    + r"|(?:스물|스무|서른|마흔|쉰|예순|일흔|여든|아흔)(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉)?\s?" + _COUNTERS_ALL
+    + r"|(?:열(?:한|두|세|네|다섯|여섯|일곱|여덟|아홉)?|두|세|네|다섯|여섯|일곱|여덟|아홉)\s?" + _COUNTERS_ALL
+    + r"|한\s?" + _COUNTERS_HAN
+    + r")" + _PARTICLE_END
+)
+
+_SPEECH_LEVEL_WORDS = frozenset({"반말", "존댓말", "높임말", "경어"})
+_LEXICAL_HEAD_RE = re.compile(r"(?:1-3[.)]|Lexical\s+cohesion|Name\s+and\s+term)", re.I)
+_FORMALITY_HEAD_RE = re.compile(r"(?:1-4[.)]|Formality|Speech-level)", re.I)
 
 
 def key_terms(context: str) -> list[str]:
-    """1차 번역가가 맥락 분석의 이름·용어 목록에 적어 둔 한국어 표기 (예: "Apollo 11 → 아폴로 십일 호", "Korean: 설샤오루")."""
-    terms = []
-    for line in context.splitlines():
-        m = re.search(r"(?:→|Korean:)\s*([^(;\n]+)", line)
-        if m:
-            for t in m.group(1).split("/"):
-                t = re.sub(r"\s+", " ", re.sub(r"[^가-힣\s]", "", t)).strip()
-                if len(t.replace(" ", "")) >= 2 and not t.endswith("체"):     # 말투 이름(해요체 등)은 빼기
-                    terms.append(t)
-    return terms
+    """1차 번역가가 맥락 분석 1-3(이름·용어 목록)에 적어 둔 한국어 고유명사/핵심어 표기를 꺼낸다."""
+    all_lines = context.splitlines()
+    start_idx = next((i for i, ln in enumerate(all_lines) if _LEXICAL_HEAD_RE.search(ln)), None)
+    if start_idx is not None:
+        end_idx = next(
+            (i for i in range(start_idx + 1, len(all_lines)) if _FORMALITY_HEAD_RE.search(all_lines[i])),
+            len(all_lines),
+        )
+        scan = all_lines[start_idx:end_idx]
+    else:
+        scan = all_lines
+
+    terms: list[str] = []
+    for line in scan:
+        if re.search(r"\bcommon\s+word\b|일반어", line, re.I):
+            continue
+        m = re.search(r"(?:→|Korean:)\s*([^\n]+)", line)
+        if not m:
+            continue
+        raw = re.split(r"(?:\(|\[|;|—|–|,|\s-\s|:)", m.group(1), maxsplit=1)[0]
+        for t in raw.split("/"):
+            t = re.sub(r"\s+", " ", re.sub(r"[^가-힣\s]", "", t)).strip()
+            if len(t.replace(" ", "")) >= 2 and not t.endswith("체") and t not in _SPEECH_LEVEL_WORDS:
+                terms.append(t)
+    return list(dict.fromkeys(terms))
 
 
 def must_keep(ko_1st: str, terms: list[str]) -> list[str]:
@@ -353,7 +461,7 @@ def must_keep(ko_1st: str, terms: list[str]) -> list[str]:
     return list(dict.fromkeys(found))
 
 
-def choose(x: dict, cands: dict[str, str], qe: dict[str, float], must: list[str] = ()) -> tuple[str, str, dict]:
+def choose(x: dict, cands: dict[str, str], qe: dict[str, float], must: Sequence[str] = ()) -> tuple[str, str, dict]:
     """(최종 글, 쉼 표시 글, 기록). 조건: 뜻 점수 ≥ 1차-QE_DROP, 1차보다 길지 않음(쉼 맞추기는 +1), 말투 같음,
     1차의 핵심어(이름·용어·숫자, must)를 모두 지킴."""
     rec = {"qe_1st": qe["1차"], "cands": {}, "must_keep": list(must)}
@@ -361,11 +469,11 @@ def choose(x: dict, cands: dict[str, str], qe: dict[str, float], must: list[str]
     for k, t in cands.items():
         if t.count("/") != nslash:          # 쉼 표시 수가 원문과 다르면 표시만 버리고 문장은 씀
             t = clean(t)
-        flat = re.sub(r"\s", "", t)
+        flat = re.sub(r"\s", "", clean(t))
         lost = [m for m in must if re.sub(r"\s", "", m) not in flat]
         c = {"text": t, "syl": ko_syl(clean(t)), "qe": qe[k], "level_ok": level(t) == lv, "lost": lost}
         c["score"] = round(_score(x, t, c["syl"]), 2)
-        if x["pieces"] and t.count("/") == len(x["pieces"]) and min(ko_syl(s) for s in t.split("/")) <= 1:
+        if x["pieces"] and t.count("/") == len(x["pieces"]) - 1 and min(ko_syl(s) for s in t.split("/")) <= 1:
             c["text"] = clean(t)            # 이상한 끊김("나 / 는")은 표시만 지움
         rec["cands"][k] = c
     limit = x["cur"] + (1 if x["action"] == "쉼 맞추기" else 0)
@@ -383,28 +491,51 @@ def choose(x: dict, cands: dict[str, str], qe: dict[str, float], must: list[str]
 
 
 # ── ④ TTS 용 글 ──────────────────────────────────────────────────────────────
+_AUX_HEAD = re.compile(
+    r"^(?:나면|나서|나니|"
+    r"있(?:어|고|는|었|지|을|네|죠|나|습|다)|"
+    r"싶(?:어|고|은|었|지|네|죠|다)|"
+    r"주(?:세|세요|실|시|고|니|면|셨|었|지|ㄹ|마)|줘|줄게|줄래|"
+    r"보(?:세|세요|실|시|고|니|면|았|지)|봐|볼게|볼래|"
+    r"버리|버려|버렸|"
+    r"놓(?:아|고|으|았|지)|놔|"
+    r"두(?:어|고|으|았|지)|둬)"
+)
+
+
 def for_tts(t: str) -> str:
     """쉼 표시(/) 자리를 쉼표로. 이미 문장부호가 있으면 / 만 지움.
     팀 dubsel 은 쉼표·연결어미로 끝나는 어절에서 덩어리를 우선 자르고, 덩어리 사이를 원문 쉼 시각에 둔다.
     [실험] 한국어로 끊으면 어색한 자리는 쉼표 없이 띄어쓰기만:
       관형격 '-의' 뒤, 목적격 '-을/-를' 뒤("말을, 건네며" ✗), 보조용언 앞("하고 / 나면" ✗)."""
+    t = re.sub(r"^\s*/\s*|\s*/\s*$", "", str(t or "").strip())
     t = re.sub(r"([,.!?…~])\s*/\s*", r"\1 ", t)
-    parts = re.split(r"\s*/\s*", t)
+    parts = [p for p in re.split(r"\s*/\s*", t) if p]
+    if not parts:
+        return ""
     out = parts[0]
     for nxt in parts[1:]:
         left = re.sub(r"[^가-힣]+$", "", out)
-        no_comma = left.endswith(("의", "을", "를")) or re.match(r"(나면|나서|나니|있|싶|주|보|버리|놓|두)", nxt)
+        no_comma = left.endswith(("의", "을", "를")) or bool(_AUX_HEAD.match(nxt))
         out = out + (" " if no_comma else ", ") + nxt
     return out.strip()
 
 
 # ── 전체 ─────────────────────────────────────────────────────────────────────
+_QE_CACHE: dict[str, Any] = {}
+
+
 def _qe_scores(items: list[tuple[str, str]]) -> list[float]:
-    try:
-        from comet import download_model, load_from_checkpoint
-    except ImportError as e:
-        raise RhythmError("뜻 검사용 unbabel-comet 이 없어요: pip install unbabel-comet (처음 한 번 모델을 받음)") from e
-    qe = load_from_checkpoint(download_model(QE_MODEL))
+    if not items:
+        return []
+    qe = _QE_CACHE.get(QE_MODEL)
+    if qe is None:
+        try:
+            from comet import download_model, load_from_checkpoint
+        except ImportError as e:
+            raise RhythmError("뜻 검사용 unbabel-comet 이 없어요: pip install unbabel-comet (처음 한 번 모델을 받음)") from e
+        qe = load_from_checkpoint(download_model(QE_MODEL))
+        _QE_CACHE[QE_MODEL] = qe
     return [float(v) for v in qe.predict([{"src": s, "mt": clean(t)} for s, t in items], batch_size=16, gpus=0).scores]
 
 
@@ -423,6 +554,10 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
     slot_pauses: "audio"(기본)면 쉼표 자리는 소리 분석(measure_mix), "slot" 이면 쉼표 자리도 slot 계산식(measure_slot)."""
     from pipeline.translate.translator import find_source_key   # 원문 칸 이름 찾기는 1차와 같게
 
+    params = {k: globals()[k] for k in ("KO_ART", "KO_MIN", "KO_MAX", "FOLLOW", "PAUSE", "KEEP",
+                                        "DISFL", "SIL_DB", "MIN_T", "FAST", "SLOW", "QE_DROP")}
+    if not rows:
+        return [], {"params": params, "measure": {"lang": "en", "speaker_avg_sps": 0.0, "lines": []}, "mock": mock, "changed": 0}
     key = find_source_key(rows)
     if slot is None:
         tg = measure(rows, words, vocals_wav, key)
@@ -433,20 +568,21 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
     lines = tg["lines"]
     todo = [x for x in lines if x["action"] != "그대로"]
     miss = sum(not x["words_found"] for x in lines)
-    say(f"[2차] 원문 {tg['lang']}, 원화자 평균 {tg['speaker_avg_sps']}음절/초 | 줄 {len(lines)}개 중 "
+    avg_desc = f"원화자 평균 {tg['speaker_avg_sps']}음절/초" if tg.get("speaker_avg_sps") is not None else "slot 기준"
+    say(f"[2차] 원문 {tg['lang']}, {avg_desc} | 줄 {len(lines)}개 중 "
         f"줄이기 {sum(x['action'] == '줄이기' for x in lines)}, 쉼 맞추기 {sum(x['action'] == '쉼 맞추기' for x in lines)}"
         + (f" | 낱말 시각 없는 줄 {miss}개" if miss else ""))
-    log: dict[str, Any] = {"params": {k: globals()[k] for k in ("KO_ART", "KO_MIN", "KO_MAX", "FOLLOW", "PAUSE", "KEEP",
-                                                               "DISFL", "SIL_DB", "MIN_T", "FAST", "SLOW", "QE_DROP")},
-                           "measure": tg, "mock": mock}
-    by_id = {str(x["segment_id"]): x for x in lines}
+    log: dict[str, Any] = {"params": params, "measure": tg, "mock": mock}
+    by_id = {_norm_sid(x["segment_id"]): x for x in lines}
     final = {sid: (x["ko_1st"], "", {"chosen": "대상 아님"}) for sid, x in by_id.items()}
     if todo:
         prompt = build_prompt(lines, context)
         terms = key_terms(context)
         if response is not None:
             text = response
-            cands = last_json_array(text) or []
+            cands = last_json_array(text, required_keys=("segment_id",))
+            if cands is None:
+                raise RhythmError("재사용한 2차 응답(response)에서 JSON 배열을 못 찾았어요")
         elif mock:
             cands = [{"segment_id": x["segment_id"], "short": x["ko_1st"][:-4], "fit": x["ko_1st"][:-2]} for x in todo]
             text = json.dumps(cands, ensure_ascii=False)
@@ -455,18 +591,23 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
             text = r["text"]
             if r.get("stop_reason") == "max_tokens":
                 raise RhythmError("2차 응답이 너무 길어서 잘렸어요")
-            cands = last_json_array(text)
+            cands = last_json_array(text, required_keys=("segment_id",))
             if cands is None:
                 raise RhythmError("2차 응답에서 JSON 배열을 못 찾았어요")
         log.update(prompt=prompt, response=text)
-        got = {str(c.get("segment_id")): c for c in cands if isinstance(c, dict)}
+        got = {_norm_sid(c.get("segment_id")): c for c in cands if isinstance(c, dict) and _norm_sid(c.get("segment_id"))}
         items, keys = [], []
         for x in todo:
-            c = got.get(str(x["segment_id"]), {})
-            for k, t in (("1차", x["ko_1st"]), ("short", c.get("short")), ("fit", c.get("fit"))):
-                if t:
-                    items.append((x["text"], t))
-                    keys.append((str(x["segment_id"]), k, t))
+            sid = _norm_sid(x["segment_id"])
+            ko_1st = str(x.get("ko_1st") or "").strip()
+            if not ko_1st:
+                continue
+            c = got.get(sid, {})
+            for k, raw_t in (("1차", ko_1st), ("short", c.get("short")), ("fit", c.get("fit"))):
+                if isinstance(raw_t, str) and raw_t.strip():
+                    t_clean = raw_t.strip()
+                    items.append((x["text"], t_clean))
+                    keys.append((sid, k, t_clean))
         scores = [0.0] * len(items) if mock else _qe_scores(items)
         per: dict[str, dict] = {}
         for (sid, k, t), v in zip(keys, scores):
@@ -475,13 +616,16 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
             if k != "1차":
                 per[sid]["cands"][k] = t
         for sid, p in per.items():
+            if "1차" not in p["qe"]:
+                continue
             final[sid] = choose(by_id[sid], p["cands"], p["qe"], must_keep(by_id[sid]["ko_1st"], terms))
     out = []
     for r in rows:
-        sid = str(r["segment_id"])
+        sid = _norm_sid(r["segment_id"])
         x = by_id[sid]
+        ko_1st = _row_ko(r)
         text, marked, rec = final[sid]
-        out.append({**r, "translation_ko": text, "translation_ko_1st": r["translation_ko"], "translation_ko_pauses": marked,
+        out.append({**r, "translation_ko": text, "translation_ko_1st": ko_1st, "translation_ko_pauses": marked,
                     "rhythm": {"speed": x["speed"], "spoken_sec": x["T"], "target": x["target"], "cur": x["cur"],
                                "action": x["action"], "src_marked": x["src_marked"], **rec}})
     log["changed"] = sum(o["translation_ko"] != o["translation_ko_1st"] for o in out)
@@ -490,27 +634,41 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
 
 
 def main() -> int:
+    configure_windows_console()
     ap = argparse.ArgumentParser(description="2차 번역단 (리듬 맞추기)")
     ap.add_argument("--rows", type=Path, required=True, help="1차 번역 결과 줄 목록 json (translation_ko 또는 translated_ko)")
     ap.add_argument("--words", type=Path, required=True, help="낱말 시각 (work/s2_asr/whisperx.json)")
     ap.add_argument("--vocals", type=Path, required=True, help="분리된 목소리 wav")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--log", type=Path, help="1차 번역 기록 json (맥락 분석을 꺼냄)")
+    ap.add_argument("--slot", type=Path, default=None, help="음절 칸 정보 json (01_asr_slot.json)")
+    ap.add_argument("--slot-pauses", choices=("audio", "slot"), default="audio", help="slot 사용 시 쉼 자리 기준")
+    ap.add_argument("--response-log", type=Path, default=None, help="이전 2차 기록 json(response 재사용, API 호출 없음)")
     ap.add_argument("--mock", action="store_true", help="API·뜻 검사 없이 흐름만 확인")
     a = ap.parse_args()
-    rows = _read(a.rows)
-    rows = [{**r, "translation_ko": r.get("translation_ko", r.get("translated_ko"))} for r in rows]
+    raw_doc = _read(a.rows)
+    wrapped = isinstance(raw_doc, dict) and isinstance(raw_doc.get("segments"), list)
+    raw_rows = raw_doc["segments"] if wrapped else raw_doc
+    rows = [{**r, "translation_ko": _row_ko(r)} for r in raw_rows]
     context = context_from_log(_read(a.log)) if a.log else ""
+    reuse_resp = None
+    if a.response_log:
+        resp_doc = _read(a.response_log)
+        reuse_resp = resp_doc.get("response") if isinstance(resp_doc, dict) else str(resp_doc)
     llm = None
-    if not a.mock:
+    if not a.mock and reuse_resp is None:
         from pipeline.translate.translator import Claude
         llm = Claude()
-    out, log = run_rhythm(llm, rows, a.words, a.vocals, context=context, mock=a.mock)
+    out, log = run_rhythm(
+        llm, rows, a.words, a.vocals, context=context, mock=a.mock,
+        response=reuse_resp, slot=a.slot, slot_pauses=a.slot_pauses,
+    )
     if llm is not None:
         log["cost_usd"] = round(llm.cost(), 5)
         print(f"[2차] 비용 약 ${llm.cost():.4f}")
-    a.out.write_text(json.dumps(out, ensure_ascii=False, indent=1), encoding="utf-8")
-    a.out.with_name(a.out.stem + "_log.json").write_text(json.dumps(log, ensure_ascii=False, indent=1), encoding="utf-8")
+    out_payload = {**raw_doc, "segments": out} if wrapped else out
+    _write_json_atomic(a.out, out_payload)
+    _write_json_atomic(a.out.with_name(a.out.stem + "_log.json"), log)
     for o in out:
         print(f"[{o['segment_id']}] {o['rhythm']['action']} → {o['rhythm']['chosen']} | {o['translation_ko']}")
     return 0

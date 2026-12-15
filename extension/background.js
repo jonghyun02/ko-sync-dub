@@ -76,28 +76,51 @@ async function rawApi(msg) {
   }
 }
 
-// 영상 탭의 요청은 여기를 거치므로, 응답에 보이는 작업 상태로 '끝날 때까지 지켜볼 작업'을 고친다
-async function callApi(msg, nearTab) {
-  const resp = await rawApi(msg);
-  if (resp.ok) serial(() => trackState(resp.data, nearTab, resp.server));
-  return resp;
+function stripMediaTokens(data) {
+  if (!data || typeof data !== 'object') return data;
+  const scrub = (item) => {
+    if (!item || typeof item !== 'object') return item;
+    const copy = { ...item };
+    delete copy.result_url;
+    delete copy.play_url;
+    return copy;
+  };
+  if (Array.isArray(data.jobs)) {
+    return { ...data, jobs: data.jobs.map(scrub) };
+  }
+  return scrub(data);
 }
 
-// 저장소를 읽고 고쳐 쓰는 일(지켜볼 작업·연 결과)을 하나씩 차례로
+// 영상 탭의 요청은 여기를 거치므로, 응답에 보이는 작업 상태로 '끝날 때까지 지켜볼 작업'을 고친다.
+// content.js(유튜브 페이지 컨텍스트)에는 MEDIA_TOKEN 이 포함된 result_url/play_url 을 돌려주지 않는다.
+async function callApi(msg, nearTab) {
+  const resp = await rawApi(msg);
+  if (resp.ok) serial(() => trackState(resp.data, nearTab, resp.server)).catch(() => {});
+  return resp.ok ? { ...resp, data: stripMediaTokens(resp.data) } : resp;
+}
+
+// 저장소를 읽고 고쳐 쓰는 일(지켜볼 작업·연 결과)을 하나씩 차례로.
+// 실패 시 호출자에게는 예외를 그대로 전파하되 공용 chain 은 끊기지 않게 이어 간다.
 let chain = Promise.resolve();
 function serial(fn) {
-  chain = chain.then(fn).catch(() => {});
-  return chain;
+  const run = chain.then(fn);
+  chain = run.catch(() => {});
+  return run;
 }
 
 // 결과 재생 화면 주소인지(지금 설정된 서버의 /play/<작업>/<결과 파일>?t=…)
-async function playUrlOk(url) {
+async function playUrlOk(url, expectedJobId = null, expectedLipsync = null) {
   if (typeof url !== 'string') return false;
   const { server } = await ksdSettings();
   let u;
   try { u = new URL(url); } catch (e) { return false; }
   if (u.origin !== server || u.hash) return false;
-  if (!/^\/play\/[A-Za-z0-9_-]{11}_\d{1,7}-(?:\d{1,7}|end)\/result(_ls)?\.mp4$/.test(u.pathname)) return false;
+  if (expectedJobId != null) {
+    const wantPath = `/play/${expectedJobId}/${expectedLipsync ? 'result_ls.mp4' : 'result.mp4'}`;
+    if (u.pathname !== wantPath) return false;
+  } else if (!/^\/play\/[A-Za-z0-9_-]{11}_\d{1,7}-(?:\d{1,7}|end)\/result(_ls)?\.mp4$/.test(u.pathname)) {
+    return false;
+  }
   const ts = u.searchParams.getAll('t');
   if (ts.length !== 1 || !/^[A-Za-z0-9_-]+$/.test(ts[0])) return false;
   for (const [k, v] of u.searchParams.entries()) {
@@ -137,8 +160,9 @@ async function openPlayTab(url, nearTab) {
 // 탭을 실제로 연 뒤에야 '열었음'을 남긴다. 돌려주는 값: 'opened' | 'skipped'(끔·이미 엶·주소 거절) | 'failed'(탭을 못 엶)
 async function openDone(st, nearTab) {
   const { autoOpen } = await ksdSettings();
-  if (!autoOpen || !(await playUrlOk(st.play_url))) return 'skipped';
-  const fin = Math.floor(Number(st.finished) || 0);
+  if (!autoOpen || !validJobId(st.job_id) || !(await playUrlOk(st.play_url, st.job_id, !!st.lipsync))) return 'skipped';
+  const rawFin = Number(st.finished);
+  const fin = Number.isFinite(rawFin) && rawFin >= 0 ? Math.floor(rawFin) : 0;
   const key = `opened:${st.job_id}:${st.lipsync ? 1 : 0}:${fin}`;
   if ((await chrome.storage.session.get(key))[key]) return 'skipped';
   if (!(await openPlayTab(st.play_url, nearTab))) return 'failed';
@@ -159,6 +183,7 @@ async function unwatch(key) {
   if (!watch[key]) return;
   delete watch[key];
   await chrome.storage.session.set({ watch });
+  if (!Object.keys(watch).length) await chrome.alarms.clear(WATCH_ALARM);
 }
 
 // ------------------------------------------------------------ 끝날 때까지 지켜보기
@@ -238,7 +263,7 @@ async function checkWatched() {
     }
     const r = await rawApi({ path: `/api/jobs/${w.job_id}?lipsync=${w.lipsync ? 1 : 0}` });
     if (r.server !== snapServer) return null;
-    if (r.ok && r.data?.state && r.data.state !== 'running' && r.data.state !== 'queued') {
+    if (r.ok && r.data?.job_id === w.job_id && r.data?.state && r.data.state !== 'running' && r.data.state !== 'queued') {
       return { ...r.data, job_id: w.job_id, lipsync: w.lipsync, _watchGen: gen };
     }
     return null;
@@ -299,7 +324,7 @@ async function prepareOverlay(jobId, lipsync, tabId) {
     if (expired.length) await chrome.storage.session.remove(expired);
     await chrome.storage.session.set({ [`ov_${oid}`]: entry });
   });
-  return { ok: true, oid, st: r.ok && r.data?.job_id === jobId ? r.data : null };
+  return { ok: true, oid, st: r.ok && r.data?.job_id === jobId ? stripMediaTokens(r.data) : null };
 }
 
 async function claimOverlay(oid, tabId) {
@@ -308,11 +333,17 @@ async function claimOverlay(oid, tabId) {
   }
   const key = `ov_${oid}`;
   let entry = null;
+  let valid = false;
   await serial(async () => {
     entry = (await chrome.storage.session.get(key))[key] || null;
-    if (entry) await chrome.storage.session.remove(key);
+    if (!entry) return;
+    const expired = Date.now() - Number(entry.createdAt || 0) > OVERLAY_TTL_MS;
+    if (entry.tabId === tabId || expired) {
+      await chrome.storage.session.remove(key);
+    }
+    valid = entry.tabId === tabId && !expired;
   });
-  if (!entry || entry.tabId !== tabId || Date.now() - Number(entry.createdAt || 0) > OVERLAY_TTL_MS) {
+  if (!valid || !entry) {
     return { ok: false, error: '유효하지 않거나 만료된 재생 요청입니다. 영상 위 버튼을 다시 눌러 주세요.' };
   }
   return { ok: true, ...entry };
@@ -330,7 +361,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   const tabId = sender.tab?.id;
 
   if (msg.type === 'ksd-api') {
-    if (typeof msg.path !== 'string' || !msg.path.startsWith('/api/')) {
+    if (!isYouTubeTab(sender) || typeof msg.path !== 'string' || !msg.path.startsWith('/api/')) {
       sendResponse({ ok: false, status: 400, error: '허용되지 않은 API 요청입니다.' });
       return false;
     }
@@ -362,23 +393,29 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg.type === 'ksd-done' && validJobId(msg.job_id)) {
+  if (msg.type === 'ksd-done' && validJobId(msg.job_id) && (!sender.tab || isYouTubeTab(sender))) {
     serial(async () => {
       const nearTab = sender.tab || (Number.isInteger(msg.nearTabId)
         ? await chrome.tabs.get(msg.nearTabId).catch(() => null)
         : null);
       if ((await openDone(msg, nearTab)) !== 'failed') await unwatch(watchKey(msg.job_id, msg.lipsync));
-    }).then(() => sendResponse({ ok: true }));
+    })
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
 
-  if (msg.type === 'ksd-watch' && validJobId(msg.job_id)) {  // 사이드 패널이 진행 중인 작업을 봤음(패널은 서버를 직접 부른다)
-    serial(() => addWatch(msg.job_id, msg.lipsync, !!msg.reset)).then(() => sendResponse({ ok: true }));
+  if (msg.type === 'ksd-watch' && !sender.tab && validJobId(msg.job_id)) {  // 사이드 패널이 진행 중인 작업을 봤음(패널은 서버를 직접 부른다)
+    serial(() => addWatch(msg.job_id, msg.lipsync, !!msg.reset))
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
 
-  if (msg.type === 'ksd-unwatch' && validJobId(msg.job_id)) {  // 닫힌 탭 작업을 사이드 패널에서 취소했을 때 즉시 감시 해제
-    serial(() => unwatch(watchKey(msg.job_id, msg.lipsync))).then(() => sendResponse({ ok: true }));
+  if (msg.type === 'ksd-unwatch' && !sender.tab && validJobId(msg.job_id)) {  // 닫힌 탭 작업을 사이드 패널에서 취소했을 때 즉시 감시 해제
+    serial(() => unwatch(watchKey(msg.job_id, msg.lipsync)))
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
 
@@ -405,7 +442,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
       await chrome.storage.session.remove(`tab_${tabId}`);
       const { last } = await chrome.storage.session.get('last');
       if (last?.tabId === tabId) await chrome.storage.session.set({ last: { ...last, tabId: null } });
-    }).then(() => sendResponse({ ok: true }));
+    })
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
 
@@ -428,7 +467,9 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         const all = await chrome.storage.session.get(['last', key]);
         if (all[key]?.none && all.last?.tabId === tabId) await chrome.storage.session.remove('last');
       }
-    }).then(() => sendResponse({ ok: true }));
+    })
+      .then(() => sendResponse({ ok: true }))
+      .catch((e) => sendResponse({ ok: false, error: String(e) }));
     return true;
   }
 
@@ -448,7 +489,7 @@ chrome.tabs.onRemoved.addListener((tabId) => {
     // 닫힌 탭의 작업은 대화·반영만 되고 영상 이동은 안 되므로 탭 연결만 끊어 둔다
     const { last } = await chrome.storage.session.get('last');
     if (last?.tabId === tabId) await chrome.storage.session.set({ last: { ...last, tabId: null } });
-  });
+  }).catch(() => {});
 });
 
 chrome.tabs.onUpdated?.addListener((tabId, changeInfo, tab) => {
@@ -459,7 +500,7 @@ chrome.tabs.onUpdated?.addListener((tabId, changeInfo, tab) => {
       await chrome.storage.session.remove(`tab_${tabId}`);
       const { last } = await chrome.storage.session.get('last');
       if (last?.tabId === tabId) await chrome.storage.session.set({ last: { ...last, tabId: null } });
-    });
+    }).catch(() => {});
   }
 });
 
@@ -496,5 +537,5 @@ chrome.storage.onChanged.addListener((changes, area) => {
     for (const t of await chrome.tabs.query({})) {
       chrome.tabs.sendMessage(t.id, { type: 'ksd-reattach' }).catch(() => {});
     }
-  });
+  }).catch(() => {});
 });

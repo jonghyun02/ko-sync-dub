@@ -5,6 +5,7 @@ or --rendered to finish an already rendered lip-sync video. All output goes
 to a separate run directory. The original job and server state are read-only.
 """
 import argparse
+from fractions import Fraction
 import hashlib
 import json
 import os
@@ -17,6 +18,28 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'server'), str(ROOT)]
 import worker
 
+_STRIP_ENV_KEYS = (
+    'ANTHROPIC_API_KEY', 'GEMINI_API_KEY', 'OPENAI_API_KEY',
+    'LANGSMITH_API_KEY', 'HF_TOKEN', 'HUGGING_FACE_HUB_TOKEN', 'VIRTUAL_ENV',
+)
+
+
+def _clean_env():
+    env = dict(os.environ)
+    for k in _STRIP_ENV_KEYS:
+        env.pop(k, None)
+    return env
+
+
+def _resolve_job_file(raw, fallback):
+    if raw:
+        p = Path(raw)
+        if p.is_file():
+            return p
+    if fallback.is_file():
+        return fallback
+    raise FileNotFoundError(f'Required file not found: {raw or fallback}')
+
 
 def sha256(path):
     with path.open('rb') as f:
@@ -26,10 +49,29 @@ def sha256(path):
 def probe(path):
     args = ['ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
             'stream=width,height,nb_frames,avg_frame_rate', '-of', 'json', str(path)]
-    stream, = json.loads(subprocess.check_output(args))['streams']
-    if stream['avg_frame_rate'] != '25/1':
-        raise ValueError(f'Expected a 25 fps stream at {path}')
-    return stream['width'], stream['height'], int(stream['nb_frames'])
+    streams = json.loads(subprocess.check_output(args)).get('streams') or []
+    if not streams:
+        raise ValueError(f'No video stream found at {path}')
+    stream = streams[0]
+    raw_fps = str(stream.get('avg_frame_rate') or '0/1')
+    try:
+        fps = Fraction(raw_fps)
+    except (ValueError, ZeroDivisionError) as exc:
+        raise ValueError(f'Invalid frame rate {raw_fps!r} at {path}') from exc
+    if abs(float(fps) - 25.0) > 0.01:
+        raise ValueError(f'Expected a 25 fps stream at {path} (got {raw_fps})')
+    nb_raw = stream.get('nb_frames')
+    if nb_raw is not None and str(nb_raw).isdigit():
+        count = int(nb_raw)
+    else:
+        pkt_args = ['ffprobe', '-v', 'error', '-count_packets', '-select_streams', 'v:0',
+                    '-show_entries', 'stream=nb_read_packets', '-of', 'json', str(path)]
+        pkt_streams = json.loads(subprocess.check_output(pkt_args)).get('streams') or []
+        nb_pkt = pkt_streams[0].get('nb_read_packets') if pkt_streams else None
+        if not nb_pkt or not str(nb_pkt).isdigit():
+            raise ValueError(f'Could not determine frame count at {path}')
+        count = int(nb_pkt)
+    return int(stream['width']), int(stream['height']), count
 
 
 def prepare(job, out):
@@ -37,17 +79,19 @@ def prepare(job, out):
 
     work = job / 'work'
     st = json.loads((job / 'state.json').read_text(encoding='utf-8'))
-    source = Path(st['input_video'])
-    mix = Path(st['final_mix_wav'])
-    if out.is_relative_to(job):
+    source = _resolve_job_file(st.get('input_video'), work / 'input' / 'source.mp4')
+    mix = _resolve_job_file(st.get('final_mix_wav'), work / 's5_post_mix' / 'final_mixed_master.wav')
+    if out.is_relative_to(job) or job.is_relative_to(out):
         raise ValueError('Choose an output directory separate from the server job')
     stage = out / 'work'
     stage.mkdir(parents=True, exist_ok=True)
     # Reuse the current worker's stem or its legacy per-segment fallback.
-    stem = Path(st.get('dub_vocals_wav') or work / 's5_post_mix/dub_vocals.wav')
+    stem_raw = st.get('dub_vocals_wav')
+    stem = Path(stem_raw) if stem_raw and Path(stem_raw).is_file() else (work / 's5_post_mix' / 'dub_vocals.wav')
     if stem.is_file() and stem.stat().st_size > 44:
         st['dub_vocals_wav'] = str(stem)
     else:
+        st.pop('dub_vocals_wav', None)
         (stage / 's5_post_mix').mkdir(exist_ok=True)
         shutil.copyfile(work / 'manifest_mix.json', stage / 'manifest_mix.json')
         for seg in worker.load_manifest(work, 'mix'):
@@ -56,15 +100,35 @@ def prepare(job, out):
     vocals = worker.build_dub_vocals(stage, st)
     cache = work / 's6_lipsync/face_cache'
     done = cache / 'done.json'
-    meta = json.loads(done.read_text(encoding='utf-8')) if done.is_file() else {}
-    video = cache / 'video25.mp4'
-    if not (video.is_file() and meta.get('video_size') == source.stat().st_size
-            and meta.get('video_mtime_ns') == source.stat().st_mtime_ns
-            and meta.get('video25_bytes') == video.stat().st_size
-            and not meta.get('start') and not meta.get('duration')):
-        video = stage / 'video25.mp4'
+    meta = {}
+    if done.is_file():
+        try:
+            meta = json.loads(done.read_text(encoding='utf-8'))
+        except (OSError, json.JSONDecodeError):
+            meta = {}
+    cached_video = cache / 'video25.mp4'
+    video = stage / 'video25.mp4'
+    src_stat = source.stat()
+    meta_video = str(meta.get('video') or '')
+    same_video = (
+        not meta_video
+        or os.path.normcase(meta_video) == os.path.normcase(str(source.resolve()))
+        or Path(meta_video).name == source.name
+    )
+    if (
+        cached_video.is_file()
+        and same_video
+        and meta.get('video_size') == src_stat.st_size
+        and meta.get('video_mtime_ns') == src_stat.st_mtime_ns
+        and meta.get('video25_bytes') == cached_video.stat().st_size
+        and not meta.get('start')
+        and not meta.get('duration')
+    ):
+        shutil.copyfile(cached_video, video)
+    else:
         subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', str(source),
-                        '-an', '-r', '25', '-c:v', 'libx264', '-crf', '16',
+                        '-an', '-r', '25', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
+                        '-c:v', 'libx264', '-crf', '16',
                         '-pix_fmt', 'yuv420p', str(video)], check=True)
     width, height, count = probe(video)
     target = round(sf.info(mix).duration * 25)
@@ -99,24 +163,33 @@ def main():
     if args.keep_jaw and (args.protect_jaw or args.protect_profile or args.rendered):
         p.error('--keep-jaw applies to shot-based local generation only')
     out=args.out_dir.resolve()
+    job=args.job.resolve()
+    if out.is_relative_to(job) or job.is_relative_to(out):
+        p.error('Choose an output directory separate from the server job')
     if (out / worker.result_name(True)).exists():
         p.error('Output exists. Choose a new directory.')
-    info=prepare(args.job.resolve(),out)
-    if args.prepare_only:
-        print(json.dumps(info,indent=2))
-        return
     raw=args.rendered
     root=args.viddub_root.resolve()
     exe=args.viddub_python or root/('.venv/Scripts/python.exe' if os.name=='nt' else '.venv/bin/python')
+    if raw is not None and not raw.is_file():
+        p.error(f'Rendered video not found: {raw}')
+    needs_viddub = not args.prepare_only and (args.protect_jaw or args.protect_profile or raw is None)
+    if needs_viddub and not exe.is_file():
+        p.error(f'VidDub Python executable not found: {exe}')
+    info=prepare(job,out)
+    if args.prepare_only:
+        print(json.dumps(info,indent=2))
+        return
     if raw and probe(raw)!=(info['width'],info['height'],info['frames']):
         raise ValueError('Input render does not match the worker timeline')
+    sub_env = _clean_env()
     if args.protect_jaw or args.protect_profile:
         protected=out/'protected.mp4'
         subprocess.run([str(exe),str(Path(__file__).with_name('viddub_protect.py')),
                         '--root',str(root),'--inputs',str(out/'inputs.json'),
                         '--out',str(protected),
                         *(['--protect-profile'] if args.protect_profile else []),
-                        *(['--rendered',str(raw)] if raw else [])],check=True)
+                        *(['--rendered',str(raw)] if raw else [])],check=True,env=sub_env)
         raw=protected
     elif raw is None:
         raw=out/'lipsync_raw.mp4'
@@ -124,7 +197,7 @@ def main():
                         '--video',info['video'],'--audio',info['vocals'],
                         '--frames',str(info['frames']),'--single-speaker','--out',str(raw),
                         *(['--keep-jaw'] if args.keep_jaw else [])],
-                       check=True)
+                       check=True,env=sub_env)
     if probe(raw)!=(info['width'],info['height'],info['frames']):
         raise ValueError('Rendered frames do not match the worker timeline')
     name=worker.stage_finish(out,dict(lipsync_video=str(raw), final_mix_wav=info['mix']),True)

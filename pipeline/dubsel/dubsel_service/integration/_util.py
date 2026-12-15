@@ -21,6 +21,23 @@ SERVICE_YAML = HERE / "config" / "service.yaml"
 CALIBRATION = H / "config" / "p0_calibration.json"
 
 
+def safe_child(base: Path, rel: object) -> Path | None:
+    """base 폴더 안의 상대 경로만 허용한다(절대 경로·상위 디렉터리 탈출 차단)."""
+    if not isinstance(rel, str) or not rel.strip():
+        return None
+    p = Path(rel)
+    if p.is_absolute():
+        return None
+    base_r = Path(base).resolve()
+    try:
+        cand = (base_r / p).resolve()
+    except OSError:
+        return None
+    if cand == base_r or not cand.is_relative_to(base_r):
+        return None
+    return cand
+
+
 def sha256_file(p) -> str:
     return ck.sha256_file(Path(p))
 
@@ -53,7 +70,7 @@ def report_checks(cmd: str, clip_id, checks, stats, inputs, clip_dir: Path, fixe
     for c in checks:
         if excluded and c["id"] in excluded and not c["passed"]:
             c["advisory"] = True
-            c["examples"] = c["examples"] + [f"판정 제외: {excluded[c['id']]}"]
+            c["examples"] = c["examples"][:4] + [f"판정 제외: {excluded[c['id']]}"]
     rep = ck.build_report(clip_id, cmd.upper(), checks, stats, inputs, clip_dir, fixed_time)
     out = clip_dir / f"contract_report_{cmd.upper()}{suffix}.json"
     write_json(out, rep)

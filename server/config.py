@@ -71,7 +71,7 @@ WORKER_SCRIPT = APP_DIR / "worker.py"
 HOST = "127.0.0.1"
 PORT = _env_int("DUBAPP_PORT", 8765, min_val=1, max_val=65535)
 
-# 도커 컨테이너 안에서 돌 때(compose.yaml 이 1 로 줌). 컨테이너의 0.0.0.0 에서 듣고, 바깥에는 compose 가
+# 도커 컨테이너 안에서 돌 때(compose.yaml 이 1 과 0.0.0.0 으로 고정). 바깥에는 compose 가
 # 호스트의 127.0.0.1 로만 포트를 연다. PUBLIC_PORT 는 호스트 쪽 포트(결과 주소·Host 검사에 씀).
 CONTAINER = _env_str("DUBAPP_CONTAINER", "0") == "1"
 BIND = _env_str("DUBAPP_BIND", "0.0.0.0" if CONTAINER else HOST)
@@ -84,7 +84,9 @@ LOOPBACK_PUBLISHED = _env_str("DUBAPP_LOOPBACK_PUBLISHED", "0") == "1"
 CLAUDE_MODEL = _env_str("DUBAPP_CLAUDE_MODEL", "claude-haiku-5-5")
 # 대화 에이전트(시작 전 대화)는 도구 고르기·판단이 필요해서 따로. 추론 수준은 low·medium·high·xhigh·max.
 CLAUDE_AGENT_MODEL = _env_str("DUBAPP_CLAUDE_AGENT_MODEL", "claude-sonnet-5-5")
-CLAUDE_AGENT_EFFORT = _env_str("DUBAPP_CLAUDE_AGENT_EFFORT", "medium")
+_VALID_EFFORTS = frozenset({"low", "medium", "high", "xhigh", "max"})
+_raw_effort = _env_str("DUBAPP_CLAUDE_AGENT_EFFORT", "medium").lower()
+CLAUDE_AGENT_EFFORT = _raw_effort if _raw_effort in _VALID_EFFORTS else "medium"
 
 # 영상 받기(yt-dlp). 립싱크 화질 때문에 1080p 까지, h264 우선.
 # 세로 영상(쇼츠 1080x1920)도 있어서 높이가 아니라 짧은 변(res)으로 1080 까지 고른다.

@@ -20,7 +20,7 @@
       <!-- 마이크 아래: 이 안이 늘어도 마이크는 가운데에 그대로 -->
       <div class="below">
       <div id="caption" class="caption" role="status" aria-live="polite"></div>
-      <div id="stageBar" class="bar" hidden><i id="stageFill"></i></div>
+      <div id="stageBar" class="bar" role="progressbar" aria-label="더빙 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><i id="stageFill"></i></div>
       <button id="stageCancel" class="cancel" type="button" title="진행 중인 더빙 작업을 취소합니다" hidden>취소</button>
       <!-- 시작 전에만: 구간(전체/일부분)과 입모양 -->
       <form id="opts" class="opts" hidden>
@@ -51,7 +51,7 @@
           이어서
         </button>
       </div>
-      <div id="statusBar" class="bar" hidden><i id="statusFill"></i></div>
+      <div id="statusBar" class="bar" role="progressbar" aria-label="더빙 진행률" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0" hidden><i id="statusFill"></i></div>
       <ol id="script" class="script"></ol>
     </section>
   </main>

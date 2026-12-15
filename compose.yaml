@@ -18,6 +18,8 @@ services:
       - path: .env
         required: false
     environment:
+      DUBAPP_CONTAINER: "1"                   # .env 로 덮어쓰지 못하게 컨테이너 모드 고정
+      DUBAPP_BIND: "0.0.0.0"                  # 컨테이너 내부 바인딩 주소 고정(외부 노출은 ports 의 127.0.0.1 이 제어)
       DUBAPP_PORT: "8765"                     # 컨테이너 안 포트는 고정(.env 로 바꾸면 포트 연결·healthcheck 가 어긋남)
       DUBAPP_PUBLIC_PORT: ${DUB_PORT:-8765}   # 결과 주소·Host 검사에 쓰는 호스트 쪽 포트
       DUBAPP_LOOPBACK_PUBLISHED: "1"          # 아래 ports 가 호스트 127.0.0.1 에만 열었다는 표시(지우면 컨테이너 밖 요청을 안 받음)

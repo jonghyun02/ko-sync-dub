@@ -111,17 +111,30 @@ def run(cmd):
     subprocess.run(cmd, check=True)
 
 
+def _configure_console():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
 def probe_frames(path):
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0",
          "-show_entries", "stream=nb_read_packets,width,height", "-of", "json", path],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
     ).stdout
-    s = json.loads(out)["streams"][0]
+    streams = json.loads(out).get("streams") or []
+    if not streams:
+        raise RuntimeError(f"비디오 스트림을 찾지 못했습니다: {path}")
+    s = streams[0]
     return int(s["nb_read_packets"]), int(s["width"]), int(s["height"])
 
 
 def main():
+    _configure_console()
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", required=True)
     ap.add_argument("--work", required=True, help="캐시 폴더(립싱크 --work 와 다른 폴더로)")
@@ -167,8 +180,11 @@ def main():
             trim += ["-t", f"{args.duration}"]
         video25 = os.path.join(args.work, "video25.mp4")
         run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.video,
-             "-an", "-r", "25", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", video25])
+             "-an", "-r", "25", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+             "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", video25])
         n_video, W, H = probe_frames(video25)
+        if n_video <= 0:
+            raise RuntimeError(f"25fps 영상 프레임 수가 0입니다: {video25}")
         prog["frames_total"] = n_video
         write_progress()
 
@@ -183,6 +199,8 @@ def main():
         has_face, offset, length, affine, box = [], [], [], [], []
         pos = 0
         cap = cv2.VideoCapture(video25)
+        if not cap.isOpened():
+            raise RuntimeError(f"25fps 영상을 열 수 없습니다: {video25}")
         t_loop = time.time()
         try:
             with open(os.path.join(args.work, "faces.bin"), "wb") as fb:

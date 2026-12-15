@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import os
@@ -23,10 +24,12 @@ import re
 import subprocess
 import sys
 import time
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
 from pipeline.config import KOREAN_SPS
+from pipeline.utils import configure_windows_console
 
 REPO = Path(__file__).resolve().parents[1]
 DUBSEL_SERVICE = REPO / "pipeline" / "dubsel" / "dubsel_service"
@@ -34,7 +37,9 @@ RUN_DUBSEL = DUBSEL_SERVICE / "integration" / "run_dubsel.py"
 
 CLIP_DIR = "s3b_dubsel"
 SEG_BACKUP = "manifest_translate_seg.json"  # dubsel 을 넣기 전 원래(줄 단위) 대본
+META_FILE = "bridge_meta.json"
 SPEAKER = "SPEAKER_00"  # main 의 전사는 화자를 나누지 않는다
+_PRESERVE_KEYS = ("volume", "align_to_slot", "cetc", "asr_suspect")
 
 # 04 의 text_ko 허용 글자(pipeline/dubsel/dubsel_service/integration/contracts/check.py 의 K04-e·f 와 같은 규칙)
 KO_RE = re.compile(r'^[가-힣\s.,?!…~·"\'()\-]+$')
@@ -91,7 +96,9 @@ def _under_10000(n: int) -> str:
 
 
 def int_to_ko(n: int) -> str:
-    """한자어 수 읽기: 11 → 십일, 1969 → 천구백육십구, 10000 → 만."""
+    """한자어 수 읽기: 11 → 십일, 1969 → 천구백육십구, 10000 → 만, -5 → 마이너스 오."""
+    if n < 0:
+        return "마이너스 " + int_to_ko(-n)
     if n == 0:
         return "영"
     out = ""
@@ -102,20 +109,53 @@ def int_to_ko(n: int) -> str:
     return out + _under_10000(n)
 
 
-_NUM_RE = re.compile(r"(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(\s*%)?")
+_NUM_RE = re.compile(r"(?:(?<![\d가-힣A-Za-z])-)?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)*(?:\s*%)?")
+_ACRONYM_KO = {
+    "AI": "에이아이", "LLM": "엘엘엠", "GPU": "지피유", "CPU": "씨피유", "VRAM": "브이램",
+    "RAM": "램", "API": "에이피아이", "SDK": "에스디케이", "UI": "유아이", "UX": "유엑스",
+    "URL": "유알엘", "USB": "유에스비", "HDMI": "에이치디엠아이", "LED": "엘이디", "OLED": "올레드",
+    "PC": "피씨", "OS": "오에스", "VR": "브이알", "AR": "에이알", "XR": "엑스알",
+    "CEO": "씨이오", "CTO": "씨티오", "CFO": "씨에프오", "NASA": "나사", "UN": "유엔",
+    "EU": "이유", "USA": "미국", "UK": "영국", "IT": "아이티", "SNS": "에스엔에스",
+    "TTS": "티티에스", "ASR": "에이에스알", "FPS": "에프피에스", "HD": "에이치디", "UHD": "유에이치디",
+}
+_ACRONYM_RE = re.compile(
+    r"(?<![A-Za-z])(" + "|".join(sorted(_ACRONYM_KO, key=len, reverse=True)) + r")(?![A-Za-z])",
+    re.IGNORECASE,
+)
+
+
+def _read_digits(s: str) -> str:
+    return "".join(_DIGITS[int(c)] for c in s)
 
 
 def numbers_to_ko(text: str) -> str:
     def rep(m: re.Match) -> str:
-        whole = m.group(1).replace(",", "")
-        out = int_to_ko(int(whole)) if len(whole) <= 16 else "".join(_DIGITS[int(c)] for c in whole)
-        if m.group(2):
-            out += "점" + "".join(_DIGITS[int(c)] for c in m.group(2))
-        if m.group(3):
+        tok = m.group(0)
+        has_pct = tok.endswith("%")
+        if has_pct:
+            tok = tok[:-1].rstrip()
+        neg = tok.startswith("-")
+        if neg:
+            tok = tok[1:]
+        parts = tok.split(".")
+        whole = parts[0].replace(",", "")
+        if len(whole) > 1 and whole.startswith("0"):
+            out = _read_digits(whole)
+        elif len(whole) <= 16:
+            out = int_to_ko(int(whole))
+        else:
+            out = _read_digits(whole)
+        if neg:
+            out = "마이너스 " + out
+        for frac in parts[1:]:
+            out += "점" + _read_digits(frac)
+        if has_pct:
             out += " 퍼센트"
         return out
 
-    return _NUM_RE.sub(rep, text)
+    out = _NUM_RE.sub(rep, text)
+    return re.sub(r"\s*%", " 퍼센트", out)
 
 
 _PUNCT = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'", "—": "-", "–": "-", ":": " ", ";": ",", "/": " "})
@@ -123,7 +163,8 @@ _PUNCT = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'", "—": "
 
 def clean_ko(text: str) -> tuple[str, str | None]:
     """번역문을 04 규칙에 맞춘다. (고친 글, 못 맞춘 까닭 또는 None)."""
-    t = numbers_to_ko(str(text or "")).translate(_PUNCT)
+    raw = _ACRONYM_RE.sub(lambda m: _ACRONYM_KO[m.group(1).upper()], str(text or ""))
+    t = numbers_to_ko(raw).translate(_PUNCT)
     t = " ".join(t.split())  # 줄바꿈·탭 제거
     if not HANGUL_RE.search(t):
         return t, "한글 음절 없음"
@@ -136,11 +177,10 @@ def clean_ko(text: str) -> tuple[str, str | None]:
 # ---------------------------------------------------------------- prepare: main → 01·refs·04
 
 def _words(detail: dict, seg_start_ms: int, seg_end_ms: int) -> list[dict]:
-    """WhisperX 정렬 낱말 → 01 의 words. 시각을 세그먼트 범위로 클램핑하고 단조 비감소(I2)·정수 시각(I1)을 보장한다."""
-    out: list[dict] = []
+    """WhisperX 정렬 낱말 → 01 의 words. 시각을 세그먼트 범위로 클램핑하고,
+    미정렬 낱말 연속 구간은 양쪽 앵커 사이를 글자 수 비례로 보간해 단조 비감소(I2)·정수 시각(I1)을 보장한다."""
     seg_end_ms = max(seg_start_ms, seg_end_ms)
-    prev_start = seg_start_ms
-    cursor = seg_start_ms
+    parsed: list[tuple[str, int | None, int | None]] = []
     for w in detail.get("words") or []:
         text = str(w.get("word") or "").strip()
         if not text:
@@ -155,14 +195,57 @@ def _words(detail: dict, seg_start_ms: int, seg_end_ms: int) -> list[dict]:
             and math.isfinite(e)
             and e >= s
         ):
-            s_ms = max(prev_start, min(seg_end_ms, ms(s)))
-            e_ms = max(s_ms, min(seg_end_ms, ms(e)))
-            cursor = max(cursor, e_ms)
+            parsed.append((text, max(seg_start_ms, min(seg_end_ms, ms(s))), max(seg_start_ms, min(seg_end_ms, ms(e)))))
         else:
-            s_ms = max(prev_start, min(cursor, seg_end_ms))
-            e_ms = s_ms
-        prev_start = s_ms
-        out.append({"w": text, "start_ms": s_ms, "end_ms": e_ms})
+            parsed.append((text, None, None))
+
+    # 1차: 정렬된 앵커들의 시작 시각을 단조 비감소로 정리
+    prev_anchor = seg_start_ms
+    aligned: list[tuple[str, int | None, int | None]] = []
+    for text, s_ms, e_ms in parsed:
+        if s_ms is not None and e_ms is not None:
+            s_ms = max(prev_anchor, min(seg_end_ms, s_ms))
+            e_ms = max(s_ms, min(seg_end_ms, e_ms))
+            prev_anchor = s_ms
+            aligned.append((text, s_ms, e_ms))
+        else:
+            aligned.append((text, None, None))
+
+    # 2차: 미정렬 연속 구간을 양쪽 앵커 사이에서 글자 수 비례 보간
+    out: list[dict] = []
+    n = len(aligned)
+    i = 0
+    prev_start = seg_start_ms
+    while i < n:
+        text, s_ms, e_ms = aligned[i]
+        if s_ms is not None and e_ms is not None:
+            s_ms = max(prev_start, min(seg_end_ms, s_ms))
+            e_ms = max(s_ms, min(seg_end_ms, e_ms))
+            prev_start = s_ms
+            out.append({"w": text, "start_ms": s_ms, "end_ms": e_ms})
+            i += 1
+            continue
+        j = i
+        while j + 1 < n and aligned[j + 1][1] is None:
+            j += 1
+        left = out[-1]["end_ms"] if out else seg_start_ms
+        left = max(prev_start, min(seg_end_ms, left))
+        right = aligned[j + 1][1] if (j + 1 < n and aligned[j + 1][1] is not None) else seg_end_ms
+        right = max(left, min(seg_end_ms, right))
+        span = right - left
+        weights = [max(1, len(aligned[k][0])) for k in range(i, j + 1)]
+        total_w = sum(weights)
+        cum = 0
+        for idx_in_run, k in enumerate(range(i, j + 1)):
+            w_text = aligned[k][0]
+            w_s = left + int(round(span * cum / total_w))
+            cum += weights[idx_in_run]
+            w_e = right if k == j else (left + int(round(span * cum / total_w)))
+            w_s = max(prev_start, min(right, w_s))
+            w_e = max(w_s, min(right, w_e))
+            prev_start = w_s
+            out.append({"w": w_text, "start_ms": w_s, "end_ms": w_e})
+        i = j + 1
     return out
 
 
@@ -190,18 +273,27 @@ def _vocals(work: Path) -> Path:
     raise FileNotFoundError(f"분리한 목소리를 못 찾음: {res} (--vocals 로 알려 주세요)")
 
 
-def _sample_rate(path: Path) -> int:
+def _rows_sha256(rows: list[dict]) -> str:
+    raw = json.dumps(rows, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(raw).hexdigest()
+
+
+def _audio_info(path: Path) -> tuple[int, int | None]:
     try:
         import soundfile as sf
 
-        return int(sf.info(str(path)).samplerate)
+        info = sf.info(str(path))
+        sr = int(info.samplerate)
+        dur_ms = int(round(info.frames * 1000 / sr)) if sr > 0 else None
+        return sr, dur_ms
     except Exception:  # noqa: BLE001  (01 의 sample_rate 는 기록용, dubsel 은 16 kHz 로 바꿔 읽는다)
-        return 16000
+        return 16000, None
 
 
 def prepare(work: Path, vocals: Path | None = None, model: str | None = None) -> Path:
     clip = work / CLIP_DIR
     (clip / "dubsel" / "05_script_final.json").unlink(missing_ok=True)
+    (clip / "dubsel" / "03_analysis.json").unlink(missing_ok=True)
     clip_id = work.resolve().parent.name or "clip"
     asr = read_json(work / "s2_asr" / "asr.json")
     detail = [d for d in read_json(work / "s2_asr" / "whisperx.json").get("segments") or []
@@ -211,28 +303,37 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
         log(f"주의: 낱말 정렬 문장 {len(detail)}개 ≠ 대본 줄 {len(asr.get('segments') or [])}개 → 낱말 시각 없이 넘김")
         detail = []
     vocals = (vocals or _vocals(work)).resolve()
+    sr, vocals_dur_ms = _audio_info(vocals)
 
     segs, items, failed = [], [], []
+    prev_end = 0
     for r in rows:
         sid, n = seg_id(r["segment_id"]), int(r["segment_id"])
         start, end = ms(r["start_sec"]), ms(r["end_sec"])
-        end = max(end, start)
+        if vocals_dur_ms is not None:
+            start = min(start, vocals_dur_ms)
+            end = min(end, vocals_dur_ms)
+        start = max(prev_end, start)
+        end = max(start, end)
+        prev_end = end
         d = detail[n - 1] if 0 < n <= len(detail) else {}
         segs.append({"seg_id": sid, "speaker_id": r.get("speaker_id") or SPEAKER, "start_ms": start,
                      "end_ms": end, "text": str(r.get("source_en") or ""), "words": _words(d, start, end)})
-        text, why = clean_ko(r.get("translated_ko") or "")
+        ko_raw = r.get("translated_ko") or r.get("translation_ko") or ""
+        text, why = clean_ko(ko_raw)
         if why:
             failed.append({"seg_id": sid, "reason": why})
         else:
             items.append({"seg_id": sid, "text_ko": text, "style": None, "listener": None})
     ko = {i["seg_id"]: i["text_ko"] for i in items}
     order = [s["seg_id"] for s in segs]
+    idx_by_sid = {sid: idx for idx, sid in enumerate(order)}
     for i in items:  # 앞뒤 두 줄 번역을 맥락으로(예시 클립과 같은 형식)
-        k = order.index(i["seg_id"])
+        k = idx_by_sid[i["seg_id"]]
         i["ctx_prev"] = [ko[x] for x in order[max(0, k - 2):k] if x in ko]
         i["ctx_next"] = [ko[x] for x in order[k + 1:k + 3] if x in ko]
 
-    write_json(clip / "01_asr.json", {"schema": "pstts.asr.v1", "clip_id": clip_id, "sample_rate": _sample_rate(vocals),
+    write_json(clip / "01_asr.json", {"schema": "pstts.asr.v1", "clip_id": clip_id, "sample_rate": sr,
                                       "vocals_path": str(vocals), "segments": segs})
     raw_ref = str(asr.get("ref_wav") or "").strip()
     ref_str = str(Path(raw_ref)) if raw_ref else None
@@ -254,13 +355,20 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
         "items": ref_items,
         "speaker_map": {spk: spk for spk in speakers}})
     log_p = work / "s3_translate" / "log.json"
-    model = model or (read_json(log_p).get("model") if log_p.is_file() else None) or "claude"
+    log_model = None
+    if log_p.is_file():
+        try:
+            log_model = read_json(log_p).get("model")
+        except (OSError, json.JSONDecodeError, AttributeError):
+            log_model = None
+    model = model or log_model or "claude"
     write_json(clip / "a_return" / "04_translation.json", {
         "schema": "pstts.translation.v1", "clip_id": clip_id,
         "engine": {"name": "ko-sync-dub pipeline/translate", "model": model, "version": "main", "uses_llm": True},
         "items": items})
     write_json(clip / "a_return" / "04_translation_failed.json",
                {"schema": "pstts.translation_failed.v1", "clip_id": clip_id, "items": failed})
+    write_json(clip / META_FILE, {"manifest_sha256": _rows_sha256(rows), "n_segments": len(rows)})
     log(f"준비: 줄 {len(segs)}개 → 04 {len(items)}개, 실패로 뺀 줄 {len(failed)}개 → {clip}")
     for f in failed:
         log(f"  {f['seg_id']} 뺌: {f['reason']}")
@@ -297,17 +405,27 @@ def dotenv_value(name: str, path: Path = REPO / ".env") -> str | None:
     return None
 
 
-def run(work: Path, python: str | None = None, mock: bool = False) -> int:
+def run(work: Path, python: str | None = None, mock: bool = False, timeout: float = 1800.0) -> int:
     py = python or os.environ.get("DUBSEL_PY") or sys.executable
-    cmd = [py, "-X", "utf8", str(RUN_DUBSEL), "--clip-dir", str((work / CLIP_DIR).resolve())] + (["--mock"] if mock else [])
-    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
+    clip_dir = (work / CLIP_DIR).resolve()
+    now_utc = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    cmd = [
+        py, "-X", "utf8", str(RUN_DUBSEL),
+        "--clip-dir", str(clip_dir),
+        "--fixed-time", now_utc,
+    ] + (["--mock"] if mock else [])
+    env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", RUNS_DIR=str((clip_dir / "runs").resolve()))
     env.pop("VIRTUAL_ENV", None)
-    # dubsel 의 CometKiwi 는 HF_TOKEN 을 dubsel_service/.env 에서만 찾으므로, 맨 위 .env 값을 환경변수로 넘긴다.
-    # (GEMINI_API_KEY 는 dubsel 이 맨 위 .env 까지 올라가 찾는다.)
-    if not env.get("HF_TOKEN") and (tok := dotenv_value("HF_TOKEN")):
-        env["HF_TOKEN"] = tok
+    # dubsel 의 CometKiwi/LLM 이 맨 위 .env 키를 안정적으로 쓰도록 환경변수로 주입한다.
+    for key in ("HF_TOKEN", "GEMINI_API_KEY", "OPENAI_API_KEY"):
+        if not env.get(key) and (val := dotenv_value(key)):
+            env[key] = val
     log("실행: " + " ".join(cmd))
-    return subprocess.run(cmd, cwd=str(DUBSEL_SERVICE), env=env).returncode
+    try:
+        return subprocess.run(cmd, cwd=str(DUBSEL_SERVICE), env=env, timeout=timeout).returncode
+    except subprocess.TimeoutExpired:
+        log(f"dubsel 시간 초과 ({int(timeout)}초)")
+        return 124
 
 
 # ---------------------------------------------------------------- apply: 05 → 덩어리 대본
@@ -315,11 +433,19 @@ def run(work: Path, python: str | None = None, mock: bool = False) -> int:
 def apply(work: Path, allow_mock: bool = False) -> list[dict]:
     sc = read_json(work / CLIP_DIR / "dubsel" / "05_script_final.json")
     if sc.get("mock") is not False and not allow_mock:
-        raise SystemExit("05 가 --mock(배관 시험) 결과라 넣지 않음. 그래도 넣으려면 --allow-mock")
+        raise RuntimeError("05 가 --mock(배관 시험) 결과라 넣지 않음. 그래도 넣으려면 --allow-mock")
     cur = read_json(work / "manifest_translate.json")["segments"]
     if not any("dubsel" in r for r in cur):
         write_json(work / SEG_BACKUP, {"segments": cur})
     rows = _source_manifest(work)
+    meta_p = work / CLIP_DIR / META_FILE
+    if meta_p.is_file():
+        want_sha = read_json(meta_p).get("manifest_sha256")
+        got_sha = _rows_sha256(rows)
+        if want_sha and got_sha != want_sha:
+            raise RuntimeError(
+                "manifest_translate.json 이 prepare 시점과 다릅니다. prepare/run 을 다시 실행한 뒤 apply 하세요."
+            )
     by_sid = {seg_id(r["segment_id"]): r for r in rows}
     done = {s["seg_id"]: s for s in sc.get("segments") or []}
 
@@ -329,6 +455,7 @@ def apply(work: Path, allow_mock: bool = False) -> list[dict]:
         if not s or not s.get("chunks"):  # 건너뛴 줄·번역 실패로 뺀 줄: 원래 줄 그대로
             out.append({**r, "dubsel": {"segment_id": r["segment_id"], "seg_id": sid, "chunk": None}})
             continue
+        extra = {k: r[k] for k in _PRESERVE_KEYS if k in r}
         for c in s["chunks"]:
             start = int(c["start_ms"]) / 1000
             dur = int(c["target_ms"]) / 1000
@@ -341,6 +468,7 @@ def apply(work: Path, allow_mock: bool = False) -> list[dict]:
                 "target_ko_syllables": max(1, int(round(dur * KOREAN_SPS))),
                 "source_en": r.get("source_en", ""),
                 "translated_ko": c["text"],
+                **extra,
                 "dubsel": {"segment_id": r["segment_id"], "seg_id": sid, "chunk": int(c["idx"]),
                            "n_chunks": len(s["chunks"]), "pause_after_ms": c.get("pause_after_ms"),
                            "rho": c.get("rho"), "rho_tts": c.get("rho_tts"), "status": s.get("status"),
@@ -357,6 +485,7 @@ def apply(work: Path, allow_mock: bool = False) -> list[dict]:
 
 
 def main() -> int:
+    configure_windows_console()
     ap = argparse.ArgumentParser(description="dubsel 연결(main ↔ dubsel 계약 파일)")
     sub = ap.add_subparsers(dest="cmd", required=True)
     for name in ("prepare", "run", "apply", "all"):
@@ -370,15 +499,19 @@ def main() -> int:
         if name in ("apply", "all"):
             p.add_argument("--allow-mock", action="store_true", help="--mock 결과도 대본에 넣음(시험용)")
     a = ap.parse_args()
-    if a.cmd in ("prepare", "all"):
-        prepare(a.work, a.vocals)
-    if a.cmd in ("run", "all"):
-        rc = run(a.work, a.python, a.mock)
-        if rc != 0:
-            log(f"dubsel 실패(exit {rc}): {a.work / CLIP_DIR} 의 contract_report_*.json·dubsel/*.log 확인")
-            return rc
-    if a.cmd in ("apply", "all"):
-        apply(a.work, a.allow_mock)
+    try:
+        if a.cmd in ("prepare", "all"):
+            prepare(a.work, a.vocals)
+        if a.cmd in ("run", "all"):
+            rc = run(a.work, a.python, a.mock)
+            if rc != 0:
+                log(f"dubsel 실패(exit {rc}): {a.work / CLIP_DIR} 의 contract_report_*.json·dubsel/*.log 확인")
+                return rc
+        if a.cmd in ("apply", "all"):
+            apply(a.work, a.allow_mock)
+    except RuntimeError as e:
+        log(f"오류: {e}")
+        return 1
     return 0
 
 

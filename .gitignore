@@ -12,6 +12,8 @@ __pycache__/
 .pytest_cache/
 .omc/
 *.mp4
+*.sqlite*
+*.tmp
 server/jobs/
 server/local.cmd
 # 도커 없이 윈도에서 직접 돌리는 설치·실행 파일(저장소 밖 ko-sync-dub-extra 로 옮김). 다시 넣어 써도 올라가지 않게
@@ -19,7 +21,6 @@ server/local.cmd
 /musetalk-colab/
 # 그 설치가 받는 외부 프로그램과 앞단·MOSS 가상환경(LatentSync, ffmpeg, front, MOSS-TTS)
 /third_party/
-# dubsel 예시 클립의 소리(저작권·음성 보호, 입력단을 돌리면 생김)와 dubsel 실행 기록
-tests/sample/dubsel/**/*.wav
+# dubsel 실행 기록 및 로컬 캐시
 /pipeline/dubsel/dubsel_service/runs/
 /pipeline/dubsel/dubsel_service/.cache/

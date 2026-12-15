@@ -23,6 +23,16 @@ from winproc import kill_tree, process_start_time, spawn_detached
 
 INFO_FILE = "face_prep.json"
 CACHE_SUB = Path("s6_lipsync") / "face_cache"
+_STRIP_ENV_KEYS = (
+    "VIRTUAL_ENV", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY",
+    "LANGSMITH_API_KEY", "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN",
+)
+
+
+def _valid_pid(val: object) -> int | None:
+    if isinstance(val, bool) or not isinstance(val, int) or val <= 1:
+        return None
+    return val
 
 
 
@@ -41,8 +51,10 @@ def available() -> bool:
 
 
 def _live(info: dict | None) -> bool:
-    return bool(info and info.get("pid") and info.get("start") is not None
-                and process_start_time(int(info["pid"])) == info["start"])
+    if not isinstance(info, dict) or info.get("start") is None:
+        return False
+    pid = _valid_pid(info.get("pid"))
+    return pid is not None and process_start_time(pid) == info["start"]
 
 
 def _matches_video(done: dict, video: str) -> bool:
@@ -90,12 +102,7 @@ def launch(work: Path, st: dict, env: dict | None = None) -> dict:
     if now["status"] in ("done", "running"):
         return now
     if now["status"] == "stale":
-        old_info = read_json(work / INFO_FILE)
         kill(work)
-        # Linux SIGKILL 비동기 종료 대기(최대 1.5초)로 cdir 삭제·재생성과 레이스를 막는다
-        deadline = time.monotonic() + 1.5
-        while _live(old_info) and time.monotonic() < deadline:
-            time.sleep(0.05)
     cdir = cache_dir(work)
     try:
         (cdir / "done.json").unlink(missing_ok=True)
@@ -111,13 +118,17 @@ def launch(work: Path, st: dict, env: dict | None = None) -> dict:
     cmd = [str(LATENTSYNC_PY), "-u", str(LATENTSYNC_PREP), "--video", resolved_video,
            "--work", str(cdir.resolve()), "--config", LATENTSYNC_CONFIG, *min_face_args(st)]
     env = dict(env or os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
-    env.pop("VIRTUAL_ENV", None)
-    env.pop("ANTHROPIC_API_KEY", None)
+    for key in _STRIP_ENV_KEYS:
+        env.pop(key, None)
     proc = spawn_detached(cmd, cdir / "prep.log", env)
     info = {"pid": proc.pid, "start": process_start_time(proc.pid), "since": time.time(), "video": resolved_video,
             "video_size": vstat.st_size if vstat else None, "video_mtime_ns": vstat.st_mtime_ns if vstat else None,
             "cmd": cmd[2:]}
-    write_json_atomic(work / INFO_FILE, info)
+    try:
+        write_json_atomic(work / INFO_FILE, info)
+    except BaseException:
+        kill_tree(proc.pid)
+        raise
     print(f"[얼굴 전처리] 따로 시작 pid={proc.pid} → {cdir}", flush=True)
     return {"status": "running", "pid": proc.pid}
 
@@ -125,27 +136,34 @@ def launch(work: Path, st: dict, env: dict | None = None) -> dict:
 def wait(work: Path, video: str, timeout_s: float, on_tick: Callable[[dict], None] = lambda s: None,
          poll_s: float = 2.0) -> dict:
     """돌고 있으면 끝날 때까지 기다린다. 결과 상태를 돌려준다(실패해도 예외 없음: 립싱크가 직접 계산)."""
-    t0 = time.time()
+    t0 = time.monotonic()
     while True:
         s = state(work, video)
         if s["status"] == "stale" and s.get("pid"):
             kill(work)
-            s["waited_s"] = round(time.time() - t0, 1)
+            s["waited_s"] = round(time.monotonic() - t0, 1)
             return s
         if s["status"] != "running":
-            s["waited_s"] = round(time.time() - t0, 1)
+            s["waited_s"] = round(time.monotonic() - t0, 1)
             return s
-        if time.time() - t0 > timeout_s:
+        if time.monotonic() - t0 > timeout_s:
             kill(work)
-            return {"status": "failed", "why": f"{timeout_s:.0f}초 안에 안 끝나서 멈춤", "waited_s": round(time.time() - t0, 1)}
+            return {"status": "failed", "why": f"{timeout_s:.0f}초 안에 안 끝나서 멈춤",
+                    "waited_s": round(time.monotonic() - t0, 1)}
         on_tick(s)
         time.sleep(poll_s)
 
 
-def kill(work: Path) -> bool:
-    """취소: 이 작업의 전처리 프로세스가 살아 있으면 끈다(같은 pid·생성 시각일 때만)."""
+def kill(work: Path, wait_s: float = 2.5) -> bool:
+    """취소: 이 작업의 전처리 프로세스가 살아 있으면 끄고 종료(VRAM·파일 잠금 해제)를 기다린다."""
     info = read_json(work / INFO_FILE)
     if not _live(info):
         return False
-    kill_tree(int(info["pid"]))
+    pid = _valid_pid(info.get("pid"))
+    if pid is None:
+        return False
+    kill_tree(pid)
+    deadline = time.monotonic() + max(0.0, float(wait_s))
+    while _live(info) and time.monotonic() < deadline:
+        time.sleep(0.05)
     return True

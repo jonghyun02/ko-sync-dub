@@ -221,17 +221,12 @@ def _read_pcm_frame_energies_and_peak(
                     b_peak = max(abs(min(raw_used)), abs(max(raw_used))) / 32768.0
                     if b_peak > sample_peak:
                         sample_peak = b_peak
-                if channels == 1:
-                    mono = [s / 32768.0 for s in samples[:frames_read]]
-                else:
-                    mono = [
-                        sum(samples[i * channels : (i + 1) * channels]) / (32768.0 * channels)
-                        for i in range(frames_read)
-                    ]
-                for offset in range(0, len(mono), chunk_frames):
-                    block = mono[offset : offset + chunk_frames]
-                    if block:
-                        energies.append(sum(x * x for x in block) / len(block))
+                inv_sq = 1.0 / (32768.0 * 32768.0)
+                for offset in range(0, frames_read, chunk_frames):
+                    end_f = min(frames_read, offset + chunk_frames)
+                    block_raw = samples[offset * channels : end_f * channels]
+                    if block_raw:
+                        energies.append(sum(s * s for s in block_raw) * inv_sq / len(block_raw))
             return actual_frame_sec, energies, framerate, sample_peak
     except (OSError, EOFError, wave.Error, ValueError):
         return frame_sec, [], 0, 0.0
@@ -354,7 +349,10 @@ def compute_speech_gain_db(
 
 def build_atempo_filter(speed_ratio: float) -> str:
     """임의 배속(0.25~4.0)을 FFmpeg atempo [0.5, 2.0] 단계 체인으로 구성한다."""
-    ratio = max(0.25, min(float(speed_ratio), 4.0))
+    val = float(speed_ratio)
+    if not math.isfinite(val) or val <= 0.0:
+        raise ValueError(f"유효하지 않은 speed_ratio 입니다: {speed_ratio!r}")
+    ratio = max(0.25, min(val, 4.0))
     stages: list[str] = []
     while ratio > 2.0:
         stages.append("atempo=2.0000")
@@ -377,6 +375,12 @@ def convert_audio_to_ref_wav(
     """임의 오디오 바이트를 48kHz 모노 PCM16 WAV(<= max_duration_sec, 최적 발화 구간)로 정규화한다."""
     if not raw_bytes or len(raw_bytes) <= 44:
         raise ValueError("참고 오디오가 비어 있거나 너무 짧습니다.")
+    if start_sec is not None and (not math.isfinite(float(start_sec)) or float(start_sec) < 0.0):
+        raise ValueError(f"유효하지 않은 start_sec 입니다: {start_sec!r}")
+    if end_sec is not None and (not math.isfinite(float(end_sec)) or float(end_sec) <= 0.0):
+        raise ValueError(f"유효하지 않은 end_sec 입니다: {end_sec!r}")
+    if not math.isfinite(float(max_duration_sec)) or float(max_duration_sec) < MIN_REF_DURATION_SEC:
+        raise ValueError(f"유효하지 않은 max_duration_sec 입니다: {max_duration_sec!r}")
 
     ext = Path(filename or "input.wav").suffix.lower() or ".wav"
     if len(ext) > 10 or not ext.startswith(".") or not ext[1:].isalnum():

@@ -22,7 +22,11 @@ from readmes import README_B
 def find_source(D: Path, media: dict, given):
     if given:
         return Path(given)
-    cands = [D / str(media.get("source_video", "")), *sorted(D.glob("source.*"))]
+    cands: list[Path] = []
+    safe = U.safe_child(D, media.get("source_video", ""))
+    if safe is not None:
+        cands.append(safe)
+    cands.extend(sorted(D.glob("source.*")))
     return next((c for c in cands if c.is_file()), None)
 
 
@@ -47,7 +51,11 @@ def main(argv=None) -> int:
             print("[입력 오류] 없음:", miss, file=sys.stderr)
             return 2
         from dubsel.common.config import load_config
-        clip_id, checks, stats, inputs = U.ck.check_k05(need[0], need[1], need[2], load_config(Path(args.config)))
+        try:
+            clip_id, checks, stats, inputs = U.ck.check_k05(need[0], need[1], need[2], load_config(Path(args.config)))
+        except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError) as e:
+            print(f"[입력 오류] {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         print("K05:")
         excl = {"K05-b": "배관 시험(--allow-mock)"} if args.allow_mock else None
         # run_dubsel 의 K05 보고서(contract_report_K05.json)와 내용이 다를 수 있어 파일을 분리한다
@@ -56,7 +64,11 @@ def main(argv=None) -> int:
         if rc != 0:
             print("K05 실패 → handoff_B 를 만들지 않음")
             return 1
-        media, refs = U.ck.load_json(need[3]), U.ck.load_json(need[2])
+        try:
+            media, refs = U.ck.load_json(need[3]), U.ck.load_json(need[2])
+        except (FileNotFoundError, json.JSONDecodeError, OSError) as e:
+            print(f"[입력 오류] {type(e).__name__}: {e}", file=sys.stderr)
+            return 2
         src = find_source(D, media, args.source_video)
         files = {  # 목적지(handoff_B 기준) → 원본
             "05_script_final.json": need[0], "refs.json": need[2], "media_info.json": need[3],
@@ -65,9 +77,19 @@ def main(argv=None) -> int:
         }
         if src is not None:
             files[f"video/source{src.suffix}"] = src
+        bad_refs: list[str] = []
         for it in refs.get("items", []):
-            if it.get("ref_wav"):
-                files[str(it["ref_wav"])] = D / str(it["ref_wav"])
+            raw_ref = it.get("ref_wav")
+            if raw_ref:
+                safe = U.safe_child(D, raw_ref)
+                if safe is None:
+                    bad_refs.append(str(raw_ref))
+                    continue
+                rel_key = str(safe.relative_to(D.resolve())).replace("\\", "/")
+                files[rel_key] = safe
+        if bad_refs:
+            print("[멈춤] 허용 범위를 벗어난 ref_wav 경로:", *bad_refs, sep="\n  ")
+            return 1
         miss = [f"{k} ← {v}" for k, v in files.items() if not Path(v).is_file()]
         if src is None:
             miss.append("원본 영상(--source-video 또는 D/source.*)")
@@ -76,19 +98,27 @@ def main(argv=None) -> int:
             return 1
         out = D / "handoff_B"
         out.mkdir(exist_ok=True)
+        out_r = out.resolve()
         manifest = {}
         for dst, srcp in files.items():
-            t = out / dst
+            t = (out / dst).resolve()
+            if t == out_r or not t.is_relative_to(out_r):
+                print(f"[멈춤] 허용 범위를 벗어난 목적지 경로: {dst}", file=sys.stderr)
+                return 1
             t.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(srcp, t)
+            if Path(srcp).resolve() != t:
+                shutil.copyfile(srcp, t)
             manifest[dst] = U.sha256_file(t)
         (out / "README_B.md").write_text(README_B, encoding="utf-8")
         manifest["README_B.md"] = U.sha256_file(out / "README_B.md")
+        mock_marker = out / "MOCK_PIPELINE_TEST_DO_NOT_SEND.txt"
         if args.allow_mock and U.ck.load_json(need[0]).get("mock") is True:
-            (out / "MOCK_PIPELINE_TEST_DO_NOT_SEND.txt").write_text(
+            mock_marker.write_text(
                 "이 패키지의 05 는 mock(--mock-llm --mock-qe) 로 만든 배관 시험 결과다. 팀원 B 에게 보내지 말 것.\n",
                 encoding="utf-8")
-            manifest["MOCK_PIPELINE_TEST_DO_NOT_SEND.txt"] = U.sha256_file(out / "MOCK_PIPELINE_TEST_DO_NOT_SEND.txt")
+            manifest["MOCK_PIPELINE_TEST_DO_NOT_SEND.txt"] = U.sha256_file(mock_marker)
+        else:
+            mock_marker.unlink(missing_ok=True)
         man = {"schema": "pstts.manifest.v1", "clip_id": clip_id, "files": dict(sorted(manifest.items()))}
         errs = U.ck.schema_errors(man, "manifest")
         if errs:

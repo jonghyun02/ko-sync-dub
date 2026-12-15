@@ -58,16 +58,19 @@ def describe() -> str:
 # ---------------------------------------------------------------- Claude API
 
 _client_obj = None
+_client_key: str | None = None
 _client_lock = threading.Lock()
 
 
 def _client():
-    global _client_obj
+    global _client_obj, _client_key
+    cur_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     with _client_lock:
-        if _client_obj is None:
+        if _client_obj is None or _client_key != cur_key:
             import anthropic
 
             _client_obj = anthropic.Anthropic()  # 키는 ANTHROPIC_API_KEY 에서 읽는다
+            _client_key = cur_key
         return _client_obj
 
 
@@ -198,8 +201,13 @@ class ClaudeChat(BaseChatModel):
         if left is not None:
             if left < 10:
                 raise LLMError("이번 대화 차례의 시간을 다 썼습니다")
-            timeout = min(timeout, left)
-            retries = 1 if left > 2 * timeout + 10 else 0  # SDK 는 시간 초과도 다시 하므로 두 번이 남은 시간에 들 때만
+            if left >= 70:
+                # 1회 재시도(최대 2회 호출) + 백오프 여유 10초가 남은 마감 시간 안에 들도록 단건 타임아웃을 제한
+                timeout = min(timeout, (left - 10) / 2)
+                retries = 1
+            else:
+                timeout = min(timeout, left)
+                retries = 0
         system, api_msgs = to_api_messages(messages)
         req: dict[str, Any] = {"model": self.model, "max_tokens": MAX_TOKENS, "messages": api_msgs,
                                "output_config": {"effort": self.effort}}

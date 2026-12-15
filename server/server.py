@@ -36,6 +36,7 @@ import os
 import re
 import secrets
 import shutil
+import signal
 import socket
 import subprocess
 import sys
@@ -55,12 +56,13 @@ from config import (  # noqa: E402
     BIND, CONTAINER, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, WORKER_SCRIPT, YTDLP_CMD,
     latentsync_missing, progress_name, result_name)
 from jsonio import read_json, write_json_atomic  # noqa: E402
-from winproc import kill_tree, live_owner, new_group_kwargs  # noqa: E402
+from winproc import kill_tree, live_owner, new_group_kwargs, process_start_time  # noqa: E402
 from access import DockerGate, LocalGate  # noqa: E402
 import chat_log  # noqa: E402
 import face_prep  # noqa: E402
 import intake_agent  # noqa: E402
 import llm  # noqa: E402
+import memory  # noqa: E402
 
 # 영상 id: 유튜브(일반·쇼츠) 11자 id. 작업 id = <영상 id>_<시작초>-<끝초|end>.
 # 유튜브 id 에도 '_' 가 들어가므로 영상 id 는 앞에서 자르지 않고 뒤의 구간을 떼어 얻는다.
@@ -137,19 +139,20 @@ def orphan_owner(job_dir: Path, lipsync: bool | None = None) -> dict | None:
     return d
 
 
-def remove_result(path: Path) -> bool:
-    """결과 파일을 지운다. 재생 중이라 잠겨 있으면 False(옮기기도 같은 이유로 막힌다).
-
-    재생 화면을 막 닫았으면 파일을 보내던 스레드가 연결 끊김을 알아채고 파일을 닫을 때까지 잠깐 걸리므로
-    1초 동안 다시 해 본다.
-    """
-    for _ in range(10):
-        try:
-            path.unlink(missing_ok=True)
+def _parse_bool(val, default: bool | None = None) -> bool | None:
+    if val is None:
+        return default
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, int) and val in (0, 1):
+        return bool(val)
+    if isinstance(val, str):
+        s = val.strip().lower()
+        if s in ("1", "true", "yes", "on"):
             return True
-        except PermissionError:
-            time.sleep(0.1)
-    return False
+        if s in ("0", "false", "no", "off"):
+            return False
+    return None
 
 
 def job_id_for(vid: str, start: int, end: int | None) -> str:
@@ -164,12 +167,31 @@ class JobRunner:
         self.queue: deque[tuple[str, bool, str | None, str | None]] = deque()  # (작업, 립싱크, 시작 단계, 멈출 단계)
         self.current: tuple[str, bool] | None = None
         self._run_id: int = 0
+        self._gen: dict[tuple[str, bool], int] = {}
         self.proc: subprocess.Popen | None = None
+        self._proc_start: int | None = None
         self.canceled = False
         self.intake_busy: dict[str, dict] = {}  # 영상 id → {"detail": ...}: 시작 전 대화를 처리하는 중
         self.wake = threading.Event()
+        self._stop = threading.Event()
         JOBS_DIR.mkdir(parents=True, exist_ok=True)
         threading.Thread(target=self._loop, daemon=True).start()
+
+    def shutdown(self) -> None:
+        """서버 종료 시 대기 루프를 멈추고 현재 실행 중인 worker 프로세스 나무를 정리한다."""
+        self._stop.set()
+        self.wake.set()
+        pid_to_kill: int | None = None
+        expected_start: int | None = None
+        with self.lock:
+            self.canceled = True
+            self.queue.clear()
+            if self.proc and self.proc.poll() is None:
+                pid_to_kill = self.proc.pid
+                expected_start = self._proc_start
+        if pid_to_kill is not None:
+            if expected_start is None or process_start_time(pid_to_kill) == expected_start:
+                kill_tree(pid_to_kill)
 
     # ------------------------------------------------ 상태
     def _active_status_locked(self, job_id: str, lipsync: bool) -> dict | None:
@@ -260,12 +282,16 @@ class JobRunner:
         if isinstance(raw_start, bool) or isinstance(raw_end, bool):
             return 400, {"error": "구간 값이 숫자가 아닙니다."}
         try:
-            sf = float(raw_start or 0)
+            sf = 0.0 if raw_start in (None, "") else float(raw_start)
             ef = float(raw_end) if raw_end not in (None, "") else None
             if not math.isfinite(sf) or (ef is not None and not math.isfinite(ef)):
                 raise ValueError("non-finite")
-            start = max(0, int(sf))
-            end = int(ef) if ef is not None and int(ef) > 0 else None
+            if sf < 0:
+                return 400, {"error": "시작 시각은 0 이상이어야 합니다."}
+            if ef is not None and ef <= 0:
+                return 400, {"error": "끝 시각은 0보다 커야 합니다."}
+            start = int(sf)
+            end = int(ef) if ef is not None else None
         except (TypeError, ValueError, OverflowError):
             return 400, {"error": "구간 값이 숫자가 아닙니다."}
         max_sec = 86400 * 7
@@ -273,14 +299,22 @@ class JobRunner:
             return 400, {"error": "구간 값이 허용 범위를 넘었습니다."}
         if end is not None and end <= start:
             return 400, {"error": "구간 끝이 시작보다 앞입니다."}
-        lipsync = bool(body.get("lipsync", True))
+        lipsync_val = _parse_bool(body.get("lipsync", True))
+        if lipsync_val is None:
+            return 400, {"error": "lipsync 값이 불리언이 아닙니다."}
+        lipsync = lipsync_val
         from_stage = body.get("from")
         if from_stage is not None and from_stage not in STAGE_KEYS:
             return 400, {"error": f"알 수 없는 단계: {from_stage}"}
-        force = bool(body.get("force")) or from_stage is not None
+        force_val = _parse_bool(body.get("force", False))
+        if force_val is None:
+            return 400, {"error": "force 값이 불리언이 아닙니다."}
+        force = force_val or from_stage is not None
         until = body.get("until")
         if until not in (None, "translate"):
             return 400, {"error": "멈출 단계는 translate 만 쓸 수 있습니다."}
+        if from_stage is not None and until is not None and STAGE_KEYS.index(from_stage) > STAGE_KEYS.index(until):
+            return 400, {"error": f"시작 단계({from_stage})가 멈출 단계({until})보다 뒤입니다."}
         job_id = job_id_for(vid, start, end)
         job_dir = JOBS_DIR / job_id
         res_path = job_dir / result_name(lipsync)
@@ -299,7 +333,7 @@ class JobRunner:
                     return 200, st
                 if st["state"] == "script" and until and not force:  # 대본이 이미 나와 기다리는 중
                     return 200, st
-                if force and live_owner(job_dir):
+                if force and self.job_in_use(job_id):
                     return 409, {"error": "같은 구간의 이전 작업이 아직 돌고 있습니다. 끝난 뒤 다시 시도하세요."}
                 job_dir.mkdir(parents=True, exist_ok=True)
                 if force:
@@ -320,6 +354,8 @@ class JobRunner:
                     write_json_atomic(job_dir / "job.json", job)
                     if before_wake is not None:
                         before_wake(job_dir)
+                    key = (job_id, lipsync)
+                    self._gen[key] = self._gen.get(key, 0) + 1
                     self.queue.append((job_id, lipsync, from_stage, until))
                     st = self.status(job_id, lipsync)
             if not retry_sleep:
@@ -332,54 +368,46 @@ class JobRunner:
         job_dir = JOBS_DIR / job_id
         key = (job_id, lipsync)
         mark = False
-        canceled_run_id: int | None = None
         pid_to_kill: int | None = None
+        expected_start: int | None = None
+        proc_ref: subprocess.Popen | None = None
         with self.lock:
+            gen_key = self._gen.get(key, 0) + 1
+            self._gen[key] = gen_key
+            ls_gen = self._gen.get((job_id, True), 0)
             before = len(self.queue)
             self.queue = deque(q for q in self.queue if (q[0], q[1]) != key)
             mark = len(self.queue) != before
             if self.current == key:
                 self.canceled = True  # 아직 Popen 전이면 _run 이 띄우지 않고 바로 끝낸다
-                canceled_run_id = self._run_id
                 mark = True
                 if self.proc and self.proc.poll() is None:
+                    proc_ref = self.proc
                     pid_to_kill = self.proc.pid
+                    expected_start = self._proc_start
             elif not mark:
                 owner = orphan_owner(job_dir, lipsync)  # 서버 재시작 전부터 돌던, 이 변형의 worker
                 if owner:
                     pid_to_kill = int(owner["pid"])
+                    expected_start = owner.get("start")
                     mark = True
         if pid_to_kill is not None:
-            kill_tree(pid_to_kill)
+            still_target = (proc_ref is None or proc_ref.poll() is None) and (
+                expected_start is None or process_start_time(pid_to_kill) == expected_start
+            )
+            if still_target:
+                kill_tree(pid_to_kill)
         if lipsync:
-            # kill_tree 대기 중 새 lipsync=True 실행이 들어오지 않았을 때만 얼굴 전처리를 끈다
+            # kill_tree 대기 중 새 lipsync=True 세대가 들어오지 않았을 때만 얼굴 전처리를 끈다(ABA 방지)
             with self.lock:
-                same_canceled_ls = (
-                    canceled_run_id is not None
-                    and self.current == (job_id, True)
-                    and self._run_id == canceled_run_id
-                    and self.canceled
-                )
-                ls_not_restarted = (
-                    (self.current != (job_id, True) or same_canceled_ls)
-                    and not any((q[0], q[1]) == (job_id, True) for q in self.queue)
-                )
-            if ls_not_restarted and face_prep.kill(job_dir / "work"):
+                ls_unchanged = self._gen.get((job_id, True), 0) == ls_gen
+            if ls_unchanged and face_prep.kill(job_dir / "work"):
                 print(f"[취소] {job_id} 얼굴 전처리도 껐습니다.", flush=True)
                 mark = True
         if mark:
             with self.lock:
-                # 같은 변형이 이미 새로 시작되었거나 큐에 다시 들어왔으면 progress 파일을 덮어쓰지 않는다
-                same_canceled_run = (
-                    canceled_run_id is not None
-                    and self.current == key
-                    and self._run_id == canceled_run_id
-                    and self.canceled
-                )
-                not_superseded = (
-                    (self.current != key or same_canceled_run)
-                    and not any((q[0], q[1]) == key for q in self.queue)
-                )
+                # 같은 변형에 새 세대(재요청 등)가 들어오지 않았을 때만 progress 를 canceled 로 기록
+                not_superseded = self._gen.get(key, 0) == gen_key
                 if not_superseded and not (job_dir / result_name(lipsync)).is_file():
                     p = job_dir / progress_name(lipsync)
                     d = read_json(p) or {"stages": []}
@@ -461,9 +489,11 @@ class JobRunner:
 
     # ------------------------------------------------ 실행
     def _loop(self) -> None:
-        while True:
+        while not self._stop.is_set():
             self.wake.wait(1.0)
             self.wake.clear()
+            if self._stop.is_set():
+                break
             with self.lock:
                 if self.current or not self.queue:
                     continue
@@ -484,7 +514,7 @@ class JobRunner:
                     traceback.print_exc()
             finally:
                 with self.lock:
-                    self.current, self.proc = None, None
+                    self.current, self.proc, self._proc_start = None, None, None
                 self.wake.set()
 
     def _run(self, job_id: str, lipsync: bool, from_stage: str | None, until: str | None = None,
@@ -503,6 +533,7 @@ class JobRunner:
                 d = read_json(prog) or {"stages": []}
                 d.update(state="canceled", error="취소했습니다.")
                 write_json_atomic(prog, d)
+                self._announce(job_id, lipsync, d)
                 return
         write_json_atomic(prog, {"state": "running", "percent": 0, "stages": [], "detail": "작업 준비 중",
                                  "updated": time.time()})
@@ -523,15 +554,18 @@ class JobRunner:
                     d = read_json(prog) or {"stages": []}
                     d.update(state="canceled", error="취소했습니다.")
                     write_json_atomic(prog, d)
+                    self._announce(job_id, lipsync, d)
                     return
             log.write(f"\n\n######## {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(cmd)}\n")
             log.flush()
             # 리눅스(컨테이너)는 worker 를 따로 프로세스 그룹으로 띄워 취소 때 립싱크 하위 프로세스까지 같이 끈다
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(APP_DIR), env=env,
                                     **new_group_kwargs())
+            p_start = process_start_time(proc.pid)
             kill_now = False
             with self.lock:
                 self.proc = proc
+                self._proc_start = p_start
                 if self.canceled and self._run_id == run_id:
                     kill_now = True
             if kill_now:
@@ -574,7 +608,7 @@ class JobRunner:
             text = (f"대본이 나왔어요({n}줄). 줄을 누르면 그 위치를 들어 볼 수 있어요. "
                     "확인하셨으면 '이어서'를 눌러 목소리 합성을 시작하세요.")
         elif state == "done":
-            text = f"더빙을 다 만들었어요(입모양 {'O' if lipsync else 'X'}). 아래 '▶ 결과 보기'로 볼 수 있어요."
+            text = f"더빙을 다 만들었어요(입모양 {'O' if lipsync else 'X'}). 아래 '결과 보기'로 볼 수 있어요."
             failed = (read_json(job_dir / "state.json") or {}).get("tts_failed") or []
             if failed:  # MOSS-TTS 가 세 번 다 빈 소리를 낸 줄(짧은 무음으로 채움)
                 text += f" {', '.join(map(str, failed[:10]))}번 줄은 목소리를 만들지 못해 비어 있어요."
@@ -645,17 +679,25 @@ class JobRunner:
                 intake_agent.move_to_job(vid, jdir, {"job_id": jdir.name, "lipsync": out["lipsync"]})
                 moved = True
 
-            if not self.job_in_use(job_id) and chat_log.script_ready(JOBS_DIR / job_id):  # 이 구간은 대본이 이미 있음
-                msg["note"] = "이 구간은 대본이 이미 있어서 그 대본으로 이어 가요."
-                code, st = 200, {"job_id": job_id}
-            else:
-                code, st = self.submit(body, before_wake=_move_before_wake)
+            code, st = self.submit(body, before_wake=_move_before_wake)
             if code != 200:
                 msg.pop("request", None)
                 msg.update(action="error", text=f"{out['reply']}\n\n시작하지 못했어요: {st.get('error', code)}")
                 chat_log.append_message(d, msg)
                 return
+            try:
+                memory.remember_pref(
+                    vid,
+                    str(out.get("title") or ctx.get("title") or ""),
+                    bool(out["lipsync"]),
+                    int(out["start"]),
+                    out["end"],
+                )
+            except Exception as e:  # noqa: BLE001  기억 실패로 시작을 막지 않는다
+                print(f"[기억] 저장 실패: {e}", flush=True)
             if not moved:
+                if st.get("state") == "script":
+                    msg["note"] = "이 구간은 대본이 이미 있어서 그 대본으로 이어 가요."
                 chat_log.append_message(d, msg)
                 intake_agent.move_to_job(vid, JOBS_DIR / st["job_id"], {"job_id": st["job_id"], "lipsync": out["lipsync"]})
             print(f"[시작 대화] {vid} → {st['job_id']} 립싱크={out['lipsync']}", flush=True)
@@ -806,7 +848,7 @@ class Handler(BaseHTTPRequestHandler):
         sys.stderr.write("%s %s\n" % (self.log_date_time_string(), line))
 
     def _send_json(self, code: int, data: dict) -> None:
-        body = json.dumps(data, ensure_ascii=False).encode("utf-8")
+        body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -945,9 +987,15 @@ class Handler(BaseHTTPRequestHandler):
             code, data = RUNNER.intake_post(parts[2], body)
             return self._send_json(code, data)
         if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel" and JOB_ID_RE.match(parts[2]):
-            return self._send_json(200, RUNNER.cancel(parts[2], bool(body.get("lipsync", True))))
+            ls = _parse_bool(body.get("lipsync", True))
+            if ls is None:
+                return self._send_json(400, {"error": "lipsync 값이 불리언이 아닙니다."})
+            return self._send_json(200, RUNNER.cancel(parts[2], ls))
         if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "render" and JOB_ID_RE.match(parts[2]):
-            code, data = RUNNER.render(parts[2], bool(body.get("lipsync", True)))
+            ls = _parse_bool(body.get("lipsync", True))
+            if ls is None:
+                return self._send_json(400, {"error": "lipsync 값이 불리언이 아닙니다."})
+            code, data = RUNNER.render(parts[2], ls)
             return self._send_json(code, data)
         self._send_json(404, {"error": "없는 주소"})
 
@@ -1065,10 +1113,20 @@ def main() -> None:
     elif CONTAINER:
         print("[도커] compose.yaml 없이 켜져서 컨테이너 안에서 온 요청만 받습니다. 크롬 확장으로 쓰려면 docker compose up 으로 켜 주세요.")
     print("유튜브 영상·쇼츠 오른쪽 아래 '한국어 더빙' 버튼을 누르면 여기서 작업이 돌아갑니다. 끄려면 이 창을 닫으세요.")
+    def _on_term(_signum, _frame) -> None:
+        threading.Thread(target=httpd.shutdown, daemon=True).start()
+
+    if hasattr(signal, "SIGTERM"):
+        signal.signal(signal.SIGTERM, _on_term)
+
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:
         pass
+    finally:
+        if RUNNER is not None:
+            RUNNER.shutdown()
+        httpd.server_close()
 
 
 if __name__ == "__main__":

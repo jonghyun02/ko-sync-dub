@@ -35,7 +35,15 @@ import tracing
 from jsonio import write_json_atomic
 
 THREAD = {"configurable": {"thread_id": "job"}}
-DEVICE_STAGES = ("separate", "asr", "tts")
+
+
+def _reset_graph_db(db: Path) -> None:
+    for suffix in ("", "-wal", "-shm"):
+        p = db if not suffix else db.with_name(db.name + suffix)
+        try:
+            p.unlink(missing_ok=True)
+        except OSError:
+            pass
 
 
 class JobState(TypedDict, total=False):
@@ -57,6 +65,7 @@ class JobCtx:
     prog: Any
     gen: int
     resuming: bool = False
+    force_download: bool = False
     device: str | None = None
     current: str | None = None
     lock: threading.Lock = field(default_factory=threading.Lock)
@@ -92,9 +101,11 @@ def _device(c: JobCtx) -> str:
 def _call_stage(c: JobCtx, key: str, state: JobState) -> None:
     fn = getattr(c.ns, f"stage_{key}")
     if key == "download":
-        fn(c.job, c.work, c.st, c.prog)
-    elif key in ("separate", "asr", "tts"):
+        fn(c.job, c.work, c.st, c.prog, force=c.force_download)
+    elif key in ("separate", "asr"):
         fn(c.work, c.st, _device(c), c.prog)
+    elif key == "tts":
+        fn(c.work, c.st, _device(c), c.prog, lipsync=bool(state.get("lipsync", True)))
     elif key == "translate":
         fn(c.job, c.work, c.st, c.prog, c.gen)
     elif key in ("mix", "lipsync"):
@@ -204,34 +215,49 @@ def _pending_gate(app) -> bool:
 
 def run(ctx: JobCtx, *, lipsync: bool, until: str | None, from_stage: str | None) -> dict:
     """그래프를 한 번 돌린다. 돌려주는 값: {"paused": bool, "result": str|None, "log": [...], "resumed": bool}."""
-    db = ctx.job_dir / "graph.sqlite"
-    conn = sqlite3.connect(str(db), check_same_thread=False)
-    try:
-        saver = SqliteSaver(conn)
-        app = build(saver)
-        # 대본 확인에서 멈춘 그래프가 있고, 이번 실행이 그 뒤(목소리부터)를 하는 실행이면 이어 간다.
-        # 번역부터(또는 그 앞부터) 다시 하는 실행은 새로 처음부터 돈다(끝난 단계는 done 으로 건너뜀).
-        from config import STAGE_KEYS
+    from config import STAGE_KEYS
 
-        later = from_stage is None or STAGE_KEYS.index(from_stage) > STAGE_KEYS.index("translate")
-        pre_done = {"download", "separate", "asr", "translate"} <= set(ctx.done)
-        resume = until is None and later and pre_done and _pending_gate(app)
-        ctx.resuming = resume
-        if resume:
-            print("[그래프] 대본 확인 관문에서 이어 감(체크포인트)", flush=True)
-            # 관문 앞 노드는 다시 돌지 않으므로, 새 진행 화면에 끝난 단계를 여기서 표시한다
-            for k in [x["key"] for x in ctx.prog.stages]:
-                if k in ctx.done and k != "finish":
-                    ctx.prog.end(k, skipped=True)
-            inp: Any = Command(resume={"how": "chat_make", "lipsync": lipsync, "from": from_stage,
-                                       "time": time.time()})
-        else:
-            inp = {"lipsync": lipsync, "until": until, "log": [], "face_prep": {}, "review": {}}
-        out = app.invoke(inp, THREAD, context=ctx)
-        paused = bool(out.get("__interrupt__"))
-        return {"paused": paused, "result": out.get("result"), "log": list(ctx.visited), "resumed": resume}
-    finally:
-        conn.close()
+    db = ctx.job_dir / "graph.sqlite"
+    ctx.force_download = from_stage == "download"
+    later = from_stage is None or STAGE_KEYS.index(from_stage) > STAGE_KEYS.index("translate")
+    if not later:
+        # 대본 관문 이전부터 다시 돌릴 때는 오래된 체크포인트·interrupt 누적을 비운다
+        _reset_graph_db(db)
+
+    for attempt in range(2):
+        conn = sqlite3.connect(str(db), check_same_thread=False)
+        try:
+            saver = SqliteSaver(conn)
+            app = build(saver)
+            pre_done = {"download", "separate", "asr", "translate"} <= set(ctx.done)
+            resume = until is None and later and pre_done and _pending_gate(app)
+            ctx.resuming = resume
+            if resume:
+                print("[그래프] 대본 확인 관문에서 이어 감(체크포인트)", flush=True)
+                # 관문 앞 노드는 다시 돌지 않으므로, 새 진행 화면에 끝난 단계를 여기서 표시한다
+                for k in [x["key"] for x in ctx.prog.stages]:
+                    if k in ctx.done and k != "finish":
+                        ctx.prog.end(k, skipped=True)
+                inp: Any = Command(resume={"how": "chat_make", "lipsync": lipsync, "from": from_stage,
+                                           "time": time.time()})
+            else:
+                inp = {"lipsync": lipsync, "until": until, "log": [], "face_prep": {}, "review": {}}
+            out = app.invoke(inp, THREAD, context=ctx)
+            paused = bool(out.get("__interrupt__"))
+            return {"paused": paused, "result": out.get("result"), "log": list(ctx.visited), "resumed": resume}
+        except sqlite3.DatabaseError as e:
+            conn.close()
+            if attempt == 0:
+                print(f"[그래프] 손상된 체크포인트 DB 초기화({e})", flush=True)
+                _reset_graph_db(db)
+                continue
+            raise
+        finally:
+            try:
+                conn.close()
+            except Exception:
+                pass
+    raise RuntimeError("그래프 실행에 실패했습니다.")
 
 
 def history(job_dir: Path, limit: int = 30) -> list[dict]:

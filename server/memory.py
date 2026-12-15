@@ -36,18 +36,19 @@ def remember_pref(video_id: str, title: str, lipsync: bool, start: int, end: int
         s.put(PREFS, f"{time.time():.3f}-{uuid.uuid4().hex[:6]}",
               {"video_id": video_id, "title": title[:120], "lipsync": lipsync,
                "start": start, "end": end, "time": time.time()})
-        items = sorted(s.search(PREFS, limit=1000), key=lambda it: it.value.get("time", 0))
+        items = sorted(s.search(PREFS, limit=1000), key=lambda it: float(it.value.get("time") or 0))
         for it in items[:-MAX_PREFS]:
             s.delete(PREFS, it.key)
 
 
 def recent_prefs(n: int = 5) -> list[dict]:
     with _store() as s:
-        items = sorted(s.search(PREFS, limit=1000), key=lambda it: -it.value.get("time", 0))
+        items = sorted(s.search(PREFS, limit=1000), key=lambda it: -float(it.value.get("time") or 0))
     out = []
     for it in items[:n]:
         v = dict(it.value)
         v.pop("style", None)  # 예전에 남긴 번역 요구(지금은 받지 않음)
-        v["when"] = time.strftime("%m-%d %H:%M", time.localtime(v.pop("time", 0)))
+        ts = float(v.pop("time", None) or 0)
+        v["when"] = time.strftime("%m-%d %H:%M", time.localtime(ts))
         out.append(v)
     return out

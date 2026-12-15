@@ -52,7 +52,23 @@ async function ensurePermission(origin) {
   return granted;
 }
 
-$('save').addEventListener('click', async () => {
+let busy = false;
+function setBusy(on) {
+  busy = on;
+  for (const id of ['save', 'test', 'local']) $(id).disabled = on;
+}
+
+async function runAction(fn) {
+  if (busy) return;
+  setBusy(true);
+  try {
+    await fn();
+  } finally {
+    setBusy(false);
+  }
+}
+
+$('save').addEventListener('click', () => runAction(async () => {
   const text = $('server').value.trim();
   const server = text ? ksdNormServer(text) : null;
   if (text && !server) return show('이 PC 주소만 쓸 수 있어요. 예: 8770, 127.0.0.1:8770, http://localhost:8770', false);
@@ -64,9 +80,9 @@ $('save').addEventListener('click', async () => {
   await chrome.storage.local.set({ server: server || '', autoOpen: $('autoOpen').checked });
   $('server').value = server || '';
   await test(target);
-});
+}));
 
-$('test').addEventListener('click', async () => {
+$('test').addEventListener('click', () => runAction(async () => {
   const text = $('server').value.trim();
   const server = text ? ksdNormServer(text) : KSD_LOCAL_SERVER;
   if (!server) return show('이 PC 주소만 쓸 수 있어요.', false);
@@ -74,15 +90,22 @@ $('test').addEventListener('click', async () => {
     return show(`${server} 를 부를 권한이 아직 없어요. '저장하고 연결 시험'을 누르면 크롬이 허용할지 묻습니다.`, false);
   }
   await test(server);
-});
+}));
 
-$('local').addEventListener('click', async () => {
+$('local').addEventListener('click', () => runAction(async () => {
   if (!(await ensurePermission(KSD_LOCAL_SERVER))) {
     return show(`${KSD_LOCAL_SERVER} 를 부를 권한을 받지 못했어요. 크롬이 물을 때 '허용'을 눌러 주세요.`, false);
   }
   $('server').value = '';
   await chrome.storage.local.set({ server: '' });
   await test(KSD_LOCAL_SERVER);
+}));
+
+$('server').addEventListener('keydown', (e) => {
+  if (e.key === 'Enter') {
+    e.preventDefault();
+    $('save').click();
+  }
 });
 
 $('autoOpen').addEventListener('change', () => chrome.storage.local.set({ autoOpen: $('autoOpen').checked }));

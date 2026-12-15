@@ -1,7 +1,7 @@
 # pip packages of the 'latentsync' conda env (LatentSync 1.5 lip sync), read by latentsync.yml.
 # Same versions as the LatentSync venv used on the dev PC (Windows, 2026-12-09).
 # Removed: pyreadline3 (Windows only) and nvidia-* CUDA wheels (torch for Linux pins its own).
-# Changed: opencv-python-headless 4.11.0.86 -> 4.9.0.80 to match opencv-python (both write the same cv2 folder).
+# Changed: keep only opencv-python-headless==4.9.0.80 (avoid duplicate cv2 package clash with opencv-python).
 # Keep this file ASCII.
 --extra-index-url https://download.pytorch.org/whl/cu121
 accelerate==0.26.1
@@ -62,7 +62,6 @@ omegaconf==2.3.0
 onnx==1.23.2
 onnxruntime-gpu==1.21.0
 opencv-python-headless==4.9.0.80
-opencv-python==4.9.0.80
 packaging==26.4
 pillow==12.3.0
 platformdirs==4.12.4

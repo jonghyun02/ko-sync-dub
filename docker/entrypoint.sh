@@ -7,18 +7,22 @@ set -uo pipefail
 
 # root 로 기동된 경우 볼륨 소유권을 정리한 뒤 비-root(dubapp)로 권한을 낮춰 이어서 실행한다
 if [ "$(id -u)" -eq 0 ] && id -u dubapp >/dev/null 2>&1; then
-  if ! chown -R dubapp:dubapp /data/jobs /data/cache /opt/LatentSync/checkpoints; then
-    echo "[오류] 볼륨 소유권 변경에 실패했습니다. 마운트 권한(읽기 전용 여부 등)을 확인하세요." >&2
-    exit 1
-  fi
+  for dir in /data/jobs /data/cache /opt/LatentSync/checkpoints; do
+    if [ -d "$dir" ] && ! chown -R dubapp:dubapp "$dir"; then
+      echo "[오류] $dir 볼륨 소유권 변경에 실패했습니다. 마운트 권한(읽기 전용 여부 등)을 확인하세요." >&2
+      exit 1
+    fi
+  done
   HOME=/home/dubapp USER=dubapp LOGNAME=dubapp exec setpriv \
     --reuid="$(id -u dubapp)" --regid="$(id -g dubapp)" --init-groups -- "$0" "$@"
 fi
 
 # 예전 root 소유 볼륨(하위 디렉터리·SQLite/로그 파일 포함)을 그대로 이어 쓴 경우 명확한 복구 명령을 안내한다
+# (현재 사용자 소유의 0444 읽기 전용 캐시 파일은 오탐하지 않도록 디렉터리 또는 타 사용자 소유 파일만 검사)
+my_uid="$(id -u)"
 for dir in /data/jobs /data/cache /opt/LatentSync/checkpoints; do
   if [ -d "$dir" ]; then
-    bad=$(find "$dir" \( -type d -o -type f \) ! -writable -print -quit 2>/dev/null || true)
+    bad=$(find "$dir" \( \( -type d ! -writable \) -o \( -type f ! -user "$my_uid" ! -writable \) \) -print -quit 2>/dev/null || true)
     if [ ! -w "$dir" ] || [ -n "$bad" ]; then
       target="${bad:-$dir}"
       echo "[오류] $target 쓰기 권한이 없습니다(예전 root 볼륨 업그레이드). 한 번만 아래 명령으로 소유권을 맞춘 뒤 다시 켜세요:" >&2
@@ -37,8 +41,18 @@ case "$what" in
     ;;
 esac
 if [ "$what" != "none" ]; then
-  if ! python -X utf8 /app/docker/fetch_models.py --what "$what"; then
-    echo "[경고] 모델을 다 받지 못했습니다. 서버는 켜고, 빠진 모델은 작업할 때 다시 받습니다." >&2
+  python -X utf8 /app/docker/fetch_models.py --what "$what" &
+  fetch_pid=$!
+  trap 'kill -TERM "$fetch_pid" 2>/dev/null || true; wait "$fetch_pid" 2>/dev/null || true; exit 143' TERM
+  trap 'kill -INT "$fetch_pid" 2>/dev/null || true; wait "$fetch_pid" 2>/dev/null || true; exit 130' INT
+  wait "$fetch_pid"
+  fetch_rc=$?
+  trap - TERM INT
+  if [ "$fetch_rc" -eq 130 ] || [ "$fetch_rc" -eq 143 ]; then
+    exit "$fetch_rc"
+  fi
+  if [ "$fetch_rc" -ne 0 ]; then
+    echo "[경고] 모델을 다 받지 못했습니다(exit $fetch_rc). 서버는 켜고, 빠진 모델은 작업할 때 다시 받습니다." >&2
   fi
 fi
 exec "$@"

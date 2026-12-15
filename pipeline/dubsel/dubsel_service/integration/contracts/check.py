@@ -85,6 +85,10 @@ def _is_int(v) -> bool:
     return isinstance(v, int) and not isinstance(v, bool)
 
 
+def _is_num(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
 def wav_info(p: Path):
     i = sf.info(str(p))
     return i.samplerate, i.channels, i.frames
@@ -357,7 +361,7 @@ def check_k05(script_path: Path, analysis_path: Path, refs_path: Path, cfg):
             t = c.get("text")
             if not isinstance(t, str) or not KO_RE.match(t) or re.search(r"[\n\r\t]", t):
                 v.append(f"{s.get('seg_id')}#{c.get('idx')}: {str(t)[:30]!r}")
-            if not (isinstance(c.get("target_ms"), (int, float)) and c["target_ms"] > 0):
+            if not (_is_num(c.get("target_ms")) and c["target_ms"] > 0):
                 g.append(f"{s.get('seg_id')}#{c.get('idx')}: target_ms={c.get('target_ms')!r}")
     checks.append(chk("K05-f", v))
     checks.append(chk("K05-g", g))
@@ -385,8 +389,7 @@ def check_k05(script_path: Path, analysis_path: Path, refs_path: Path, cfg):
             v.append(f"{s.get('seg_id')}: " + " | ".join(why))
     checks.append(chk("K05-h", v))
     all_chunks = [c for s in _segs(sc) for c in (s.get("chunks") or []) if isinstance(c, dict)]
-    rhos_tts = [float(c["rho_tts"]) for c in all_chunks
-                if isinstance(c.get("rho_tts"), (int, float)) and not isinstance(c.get("rho_tts"), bool)]
+    rhos_tts = [float(c["rho_tts"]) for c in all_chunks if _is_num(c.get("rho_tts"))]
     rho_tts_outside_07_16_n = sum(1 for r in rhos_tts if r < S_A_LO - TOL or r > S_A_HI + TOL)
     ko_lt6_syl_n = sum(1 for c in all_chunks if len(HANGUL_RE.findall(c.get("text") or "")) < 6)
     ko_lt6_syl_seg_n = sum(1 for s in _segs(sc) if len(HANGUL_RE.findall(s.get("text_ko") or "")) < 6)
@@ -422,6 +425,8 @@ def _ffmpeg_video_md5(p: Path) -> str:
 def _true_peak_db(p: Path) -> float:
     r = subprocess.run(["ffmpeg", "-nostats", "-i", str(p), "-af", "ebur128=peak=true", "-f", "null", "-"],
                        capture_output=True, text=True, encoding="utf-8")
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip()[:200] or f"ffmpeg 종료코드 {r.returncode}")
     m = re.findall(r"Peak:\s+(-?[\d.]+|-inf)\s+dBFS", r.stderr)
     if not m:
         raise RuntimeError("true peak 파싱 실패")
@@ -431,7 +436,12 @@ def _true_peak_db(p: Path) -> float:
 def _audio_stream_ms(p: Path) -> float:
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration",
                         "-of", "default=nw=1:nk=1", str(p)], capture_output=True, text=True, encoding="utf-8")
-    return float(r.stdout.strip()) * 1000.0
+    if r.returncode != 0:
+        raise RuntimeError(r.stderr.strip()[:200] or f"ffprobe 종료코드 {r.returncode}")
+    val = float(r.stdout.strip())
+    if not math.isfinite(val):
+        raise RuntimeError(f"비정상 오디오 길이: {r.stdout.strip()!r}")
+    return val * 1000.0
 
 
 def check_kb(render_log_path: Path, remix_path: Optional[Path], script_path: Optional[Path], media_path: Path,
@@ -475,10 +485,12 @@ def check_kb(render_log_path: Path, remix_path: Optional[Path], script_path: Opt
     v = []
     for i in nonsil:
         s, a = i.get("s_tts"), i.get("a")
-        if isinstance(s, (int, float)) and isinstance(a, (int, float)):
-            p = s * a
-            if p < S_A_LO - TOL or p > S_A_HI + TOL:
-                v.append(f"{i.get('seg_id')}#{i.get('idx')}: s_tts×a={p:.6f}")
+        if not (_is_num(s) and _is_num(a)):
+            v.append(f"{i.get('seg_id')}#{i.get('idx')}: s_tts={s!r}, a={a!r}")
+            continue
+        p = s * a
+        if p < S_A_LO - TOL or p > S_A_HI + TOL:
+            v.append(f"{i.get('seg_id')}#{i.get('idx')}: s_tts×a={p:.6f}")
     checks.append(chk("KB4", v))
     # KB5 화자 트랙 안 겹침
     v, by = [], {}
@@ -553,19 +565,20 @@ def check_kb(render_log_path: Path, remix_path: Optional[Path], script_path: Opt
     v = []
     for i in nonsil:
         ch, a = i.get("atempo_chain"), i.get("a")
-        if not isinstance(ch, list) or not isinstance(a, (int, float)):
+        if not isinstance(ch, list) or not _is_num(a):
             v.append(f"{i.get('seg_id')}#{i.get('idx')}: atempo_chain/a 없음")
             continue
-        bad = [x for x in ch if not (ATEMPO_LO - TOL <= x <= ATEMPO_HI + TOL)]
-        prod = math.prod(ch) if ch else 1.0
-        if bad or abs(prod - a) > TOL:
+        bad = [x for x in ch if not (_is_num(x) and ATEMPO_LO - TOL <= x <= ATEMPO_HI + TOL)]
+        prod = math.prod(ch) if (ch and not bad) else (1.0 if not bad else float("nan"))
+        if bad or not math.isfinite(prod) or abs(prod - a) > TOL:
             v.append(f"{i.get('seg_id')}#{i.get('idx')}: chain={ch} 곱={prod} a={a}")
     checks.append(chk("KB12", v))
     # KB13 n_resynth <= verify.max_resynth(05)
     if kind == "service":
         mx = {s.get("seg_id"): (s.get("verify") or {}).get("max_resynth") for s in _segs(sc)}
         v = [f"{i.get('seg_id')}#{i.get('idx')}: n_resynth={i.get('n_resynth')} > {mx.get(i.get('seg_id'))}"
-             for i in items if not (_is_int(i.get("n_resynth")) and i["n_resynth"] <= mx.get(i.get("seg_id"), -1))]
+             for i in items
+             if not (_is_int(i.get("n_resynth")) and _is_int(mx.get(i.get("seg_id"))) and i["n_resynth"] <= mx[i.get("seg_id")])]
         checks.append(chk("KB13", v))
     else:
         checks.append(chk("KB13", [], skipped="서비스 외 렌더는 CER 검증 안 함"))
@@ -581,20 +594,20 @@ def check_kb(render_log_path: Path, remix_path: Optional[Path], script_path: Opt
     checks.append(chk("KB14", v))
 
     # 기술통계 (판정 없음)
-    a_vals = [i["a"] for i in nonsil if isinstance(i.get("a"), (int, float))]
-    prods = [i["s_tts"] * i["a"] for i in nonsil if isinstance(i.get("a"), (int, float)) and isinstance(i.get("s_tts"), (int, float))]
-    cers = [i.get("cer") for i in items if isinstance(i.get("cer"), (int, float))]
+    a_vals = [i["a"] for i in nonsil if _is_num(i.get("a"))]
+    prods = [i["s_tts"] * i["a"] for i in nonsil if _is_num(i.get("a")) and _is_num(i.get("s_tts"))]
+    cers = [i.get("cer") for i in items if _is_num(i.get("cer"))]
     stats = {
         "kind": kind, "n_items": len(items), "silent_ratio": ratio,
         "a": dist(a_vals), "a_clamped_ratio": _ratio([i.get("a_clamped") is True for i in nonsil]),
         "a_gt_2_ratio": _ratio([x > 2 for x in a_vals]),
-        "push_ms": dist([i.get("push_ms") for i in nonsil]),
+        "push_ms": dist([i.get("push_ms") for i in nonsil if _is_num(i.get("push_ms"))]),
         "s_tts_x_a_outside_L1_ratio": _ratio([not (L1_LO <= p <= L1_HI) for p in prods]),
         "cer": dist(cers), "cer_fail_ratio": _ratio([i.get("cer_fail") is True for i in items]),
-        "n_resynth": dist([i.get("n_resynth") for i in items]),
+        "n_resynth": dist([i.get("n_resynth") for i in items if _is_num(i.get("n_resynth"))]),
         "needs_reparaphrase_n": len(rl.get("needs_reparaphrase") or []),
         "lufs_dub_after_minus_orig": (remix["lufs_dub_after"] - remix["lufs_orig_vocals"]) if remix and
-        isinstance(remix.get("lufs_dub_after"), (int, float)) and isinstance(remix.get("lufs_orig_vocals"), (int, float)) else None,
+        _is_num(remix.get("lufs_dub_after")) and _is_num(remix.get("lufs_orig_vocals")) else None,
         "recomputed_true_peak_dbtp": tp, "output_audio_ms": a_ms,
         "note": "CER 0.15·silent 0.10 은 참고 기준: 합격·불합격 표현 금지",
     }
@@ -678,7 +691,7 @@ def main(argv=None) -> int:
         out = _p(args.out, D / f"contract_report_{args.cmd.upper()}.json")
         out.write_text(json.dumps(rep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
         for c in checks:
-            tag = "SKIP" if c.get("skipped") else ("ok" if c["passed"] else "FAIL")
+            tag = "SKIP" if c.get("skipped") else ("ok" if c["passed"] else ("WARN" if c.get("advisory") else "FAIL"))
             print(f"{c['id']:8s} {tag:5s} 위반 {c['n_violations']}" + (f"  {c['examples'][0]}" if c["examples"] and tag != "ok" else ""))
         print(f"보고서: {out}")
         return exit_code(checks)

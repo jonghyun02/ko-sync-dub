@@ -147,20 +147,22 @@ def estimate_snr_db(audio: np.ndarray, sr: int = 44100) -> float:
     import math
     import numpy as np
 
-    if sr <= 0 or len(audio) == 0 or not np.isfinite(audio).all():
+    arr = np.asarray(audio, dtype=np.float64).reshape(-1)
+    if sr <= 0 or arr.size == 0 or not np.isfinite(arr).all():
         return -50.0
-    abs_audio = np.abs(audio)
+    abs_audio = np.abs(arr)
     if float(np.max(abs_audio)) < 1e-4 or float(np.mean(abs_audio >= 0.99)) > 0.005:
         return -50.0
     frame_len = max(1, int(0.025 * sr))
     hop_len = max(1, int(0.010 * sr))
-    if len(audio) < frame_len:
+    if arr.size < frame_len:
         return -50.0
-    n_frames = 1 + (len(audio) - frame_len) // hop_len
-    energies = np.array([
-        np.mean(audio[i * hop_len : i * hop_len + frame_len] ** 2) + 1e-10
-        for i in range(n_frames)
-    ])
+    sq = arr * arr
+    csum = np.empty(arr.size + 1, dtype=np.float64)
+    csum[0] = 0.0
+    np.cumsum(sq, out=csum[1:])
+    starts = np.arange(0, arr.size - frame_len + 1, hop_len)
+    energies = (csum[starts + frame_len] - csum[starts]) / frame_len + 1e-10
     val = float(10.0 * np.log10(np.percentile(energies, 75) / np.percentile(energies, 15)))
     return round(val, 2) if math.isfinite(val) else -50.0
 

@@ -71,7 +71,7 @@ from pipeline.config import (  # noqa: E402
     MOSS_DEFAULT_TOP_K,
     MOSS_DEFAULT_TOP_P,
 )
-from pipeline.utils import estimate_snr_db, moss_source_key  # noqa: E402
+from pipeline.utils import configure_windows_console, estimate_snr_db, moss_source_key  # noqa: E402
 
 ENGINE = "MOSS-TTS-Local-Transformer-v1.5"
 DEV = "cuda" if torch.cuda.is_available() else "cpu"  # 시험은 가짜 모델로 "cpu"
@@ -231,7 +231,7 @@ def to_mono(y: np.ndarray) -> np.ndarray:
     if arr.ndim == 3 and arr.shape[0] == 1:
         arr = arr[0]
     if arr.ndim == 2:
-        if arr.shape[0] <= 2 and arr.shape[1] > arr.shape[0]:
+        if arr.shape[0] <= 8 and arr.shape[1] > arr.shape[0]:
             return arr.mean(axis=0)
         return arr.mean(axis=1)
     return arr.reshape(-1)
@@ -502,6 +502,11 @@ def _prepare_global_ref_bytes(ref_wav: Path, cache: Path, vocals_pcm: Path | Non
     if dur > MAX_REF_AUDIO_DURATION_SEC:
         ws, we = find_best_subwindow(raw, 0.0, dur, MAX_REF_AUDIO_DURATION_SEC)
         raw = slice_pcm16_wav(raw, ws, we)
+        rms, _, _, dur = analyze_wav_speech_metrics(raw)
+    if not raw or dur < MIN_REF_DURATION_SEC or rms < MIN_REF_SPEECH_RMS:
+        raise RuntimeError(
+            f"사용 가능한 전역 참고 음성이 없습니다(--ref={ref_wav.name}, 길이={dur:.2f}초, RMS={rms:.5f})."
+        )
     return raw
 
 
@@ -620,13 +625,14 @@ def phase_encode(
                 continue
             want_sha = hashlib.sha256(spk_bytes).hexdigest()[:16]
             old_sha = (meta.get(ref_name(s, ref_strategy)) or {}).get("ref_sha")
-            if old_sha and old_sha != want_sha:
+            if old_sha != want_sha:
                 todo.append(s)
 
     if getattr(processor, "audio_tokenizer", None) is not None:
         processor.audio_tokenizer = processor.audio_tokenizer.to(DEV)
 
     encoded_by_sha: dict[str, Any] = {}
+    metrics_by_sha: dict[str, tuple[float, float, float, float | None]] = {}
 
     def encode_bytes(raw_bytes: bytes) -> tuple[Any, str]:
         sha_key = hashlib.sha256(raw_bytes).hexdigest()[:16]
@@ -655,8 +661,8 @@ def phase_encode(
         for i, s in enumerate(todo):
             spk = str(s.get("speaker_id") or "SPEAKER_00").strip() or "SPEAKER_00"
             spk_bytes = speaker_refs.get(spk)
-            seg_bytes = extract_segment_vocal_slice(vocals_pcm, float(s["start_sec"]), float(s["end_sec"]))
             if ref_strategy == "segment_first":
+                seg_bytes = extract_segment_vocal_slice(vocals_pcm, float(s["start_sec"]), float(s["end_sec"]))
                 if seg_bytes is not None:
                     chosen, mode = seg_bytes, "FULL_SEG_REF"
                 elif spk_bytes is not None:
@@ -666,21 +672,27 @@ def phase_encode(
             else:  # speaker_first (기본: 화자 음색 통일)
                 if spk_bytes is not None:
                     chosen, mode = spk_bytes, "SPEAKER_REF"
-                elif seg_bytes is not None:
-                    chosen, mode = seg_bytes, "FULL_SEG_REF"
                 else:
-                    chosen, mode = global_ref_bytes, "GLOBAL_FALLBACK"
+                    seg_bytes = extract_segment_vocal_slice(vocals_pcm, float(s["start_sec"]), float(s["end_sec"]))
+                    if seg_bytes is not None:
+                        chosen, mode = seg_bytes, "FULL_SEG_REF"
+                    else:
+                        chosen, mode = global_ref_bytes, "GLOBAL_FALLBACK"
 
             codes, sha_key = encode_bytes(chosen)
             rname = ref_name(s, ref_strategy)
             save_pt(codes, cache / rname)
-            rms, active_ratio, _, ref_dur = analyze_wav_speech_metrics(chosen)
-            ref_snr: float | None = None
-            try:
-                wav_data, wav_sr = sf.read(io.BytesIO(chosen), dtype="float32")
-                ref_snr = estimate_snr_db(to_mono(wav_data), int(wav_sr))
-            except Exception:  # noqa: BLE001
+            if sha_key in metrics_by_sha:
+                rms, active_ratio, ref_dur, ref_snr = metrics_by_sha[sha_key]
+            else:
+                rms, active_ratio, _, ref_dur = analyze_wav_speech_metrics(chosen)
                 ref_snr = None
+                try:
+                    wav_data, wav_sr = sf.read(io.BytesIO(chosen), dtype="float32")
+                    ref_snr = estimate_snr_db(to_mono(wav_data), int(wav_sr))
+                except Exception:  # noqa: BLE001
+                    ref_snr = None
+                metrics_by_sha[sha_key] = (rms, active_ratio, ref_dur, ref_snr)
             meta[rname] = {
                 "ref_mode": mode,
                 "ref_sha": sha_key,
@@ -880,12 +892,21 @@ def _decode_entry(processor: Any, g: dict[str, Any]) -> np.ndarray:
                     if parts:
                         wav_np = np.concatenate(parts, axis=0).astype(np.float32, copy=False)
                         break
+        except torch.cuda.OutOfMemoryError as oom_exc:
+            traceback.clear_frames(oom_exc.__traceback__)
+            free_cuda()
+            raise RuntimeError("MOSS-TTS 오디오 디코딩 중 CUDA 메모리 부족(OOM)") from None
         except Exception as exc:  # noqa: BLE001
             log(f"  processor.decode 폴백(_parse_audio_codes): {type(exc).__name__}: {exc}")
 
     if wav_np is None and hasattr(processor, "_parse_audio_codes"):
-        with torch.no_grad():
-            dec = processor._parse_audio_codes(g["start_length"], g["codes"].to(DEV), return_stereo=True)
+        try:
+            with torch.no_grad():
+                dec = processor._parse_audio_codes(g["start_length"], g["codes"].to(DEV), return_stereo=True)
+        except torch.cuda.OutOfMemoryError as oom_exc:
+            traceback.clear_frames(oom_exc.__traceback__)
+            free_cuda()
+            raise RuntimeError("MOSS-TTS 오디오 디코딩 중 CUDA 메모리 부족(OOM)") from None
         if dec:
             wav_np = torch.cat([d.detach().float().cpu() for d in dec], dim=-1).numpy()
 
@@ -917,7 +938,7 @@ def phase_decode(
             bool((rec.rows.get(int(s["segment_id"])) or {}).get("failed"))
             and bool(str(s.get("translated_ko") or "").strip())
         )
-        or not (out_dir / name.format(int(s["segment_id"]))).is_file()
+        or not is_valid_wav_file(out_dir / name.format(int(s["segment_id"])))
     ]
     if not todo:
         prog.update("decode", 1, 1)
@@ -926,7 +947,7 @@ def phase_decode(
     if getattr(processor, "audio_tokenizer", None) is not None:
         processor.audio_tokenizer = processor.audio_tokenizer.to(DEV)
 
-    sr = int(getattr(getattr(processor, "model_config", None), "sampling_rate", 48000))
+    sr = int(getattr(getattr(processor, "model_config", None), "sampling_rate", None) or 48000)
     try:
         for i, s in enumerate(todo):
             sid = int(s["segment_id"])
@@ -1007,6 +1028,7 @@ def _env_int(names: tuple[str, ...], default: int) -> int:
 
 
 def main() -> int:
+    configure_windows_console()
     ap = argparse.ArgumentParser(description="MOSS-TTS 4B 목소리 복제 합성")
     ap.add_argument("--work", required=True, type=Path, help="작업의 work 폴더(manifest_translate.json 이 있는 곳)")
     ap.add_argument("--vocals", required=True, type=Path, help="원본 목소리(분리한 목소리 또는 원본 소리)")

@@ -54,11 +54,18 @@ GPU_STAGES = {"separate", "asr", "tts", "lipsync"}
 EXIT_LOCKED = 3
 
 
-def _non_llm_env(**extra: str) -> dict[str, str]:
-    """LLM 을 부르지 않는 하위 프로세스(yt-dlp·분리·전사·TTS·립싱크)용 환경: API 키와 VIRTUAL_ENV 를 제거한다."""
+_LLM_SECRET_KEYS = ("VIRTUAL_ENV", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "LANGSMITH_API_KEY")
+_HF_SECRET_KEYS = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
+
+
+def _non_llm_env(*, strip_hf: bool = False, **extra: str) -> dict[str, str]:
+    """LLM 을 부르지 않는 하위 프로세스(yt-dlp·분리·전사·TTS·립싱크)용 환경: 불필요한 API 키와 VIRTUAL_ENV 를 제거한다."""
     env = dict(BASE_ENV, **extra)
-    env.pop("VIRTUAL_ENV", None)
-    env.pop("ANTHROPIC_API_KEY", None)
+    for k in _LLM_SECRET_KEYS:
+        env.pop(k, None)
+    if strip_hf:
+        for k in _HF_SECRET_KEYS:
+            env.pop(k, None)
     return env
 
 
@@ -195,6 +202,7 @@ def run_streaming(cmd: list[str], on_line=None, cwd: str | None = None, env: dic
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             encoding="utf-8", errors="replace", cwd=cwd, env=env, bufsize=1)
     assert proc.stdout is not None
+    finished = False
     try:
         for line in proc.stdout:
             print(line.rstrip(), flush=True)
@@ -203,21 +211,40 @@ def run_streaming(cmd: list[str], on_line=None, cwd: str | None = None, env: dic
                     on_line(line)
                 except Exception:
                     pass
+        finished = True
     finally:
         proc.stdout.close()
+        if not finished and proc.poll() is None:
+            proc.terminate()
+            try:
+                proc.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                proc.kill()
+                try:
+                    proc.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
     return proc.wait()
 
 
 def ffprobe_json(path: Path) -> dict:
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
-        capture_output=True, text=True, encoding="utf-8", errors="replace")
-    return json.loads(out.stdout or "{}")
+    try:
+        out = subprocess.run(
+            ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+    except subprocess.TimeoutExpired as e:
+        raise StageError(f"미디어 분석(ffprobe) 시간 초과: {path.name}") from e
+    if out.returncode != 0:
+        raise StageError(f"미디어 분석(ffprobe) 실패({path.name}): {(out.stderr or '').strip()[-200:]}")
+    try:
+        return json.loads(out.stdout or "{}")
+    except json.JSONDecodeError as e:
+        raise StageError(f"미디어 분석(ffprobe) 출력 파싱 실패({path.name})") from e
 
 
 # ---------------------------------------------------------------- 단계
 
-def fetch_full_video(job: dict, prog: Progress) -> Path:
+def fetch_full_video(job: dict, prog: Progress, *, force: bool = False) -> Path:
     """영상 전체를 받아 영상별로 한 번만 보관한다.
 
     유튜브(일반·쇼츠) 모두 job["url"] 로 받는다(서버가 영상 id 로 만든 주소).
@@ -226,9 +253,16 @@ def fetch_full_video(job: dict, prog: Progress) -> Path:
     """
     src_dir = JOBS_DIR / "_src" / job["video_id"]
     full = src_dir / "source.mp4"
-    if full.is_file() and full.stat().st_size > 0:
-        prog.update(0.9, "받아 둔 영상 다시 씀")
-        return full
+    if not force and full.is_file() and full.stat().st_size > 0:
+        try:
+            probe = ffprobe_json(full)
+            kinds = {s.get("codec_type") for s in probe.get("streams", [])}
+            if {"video", "audio"} <= kinds:
+                prog.update(0.9, "받아 둔 영상 다시 씀")
+                return full
+        except StageError:
+            pass
+        print(f"[받기] 캐시 영상이 손상되어 다시 받습니다: {full}", flush=True)
     src_dir.mkdir(parents=True, exist_ok=True)
     # 이전 SIGKILL 취소 등으로 남은 죽은 .dl_<pid> 임시 폴더를 정리한다
     for stale in src_dir.glob(".dl_*"):
@@ -243,7 +277,8 @@ def fetch_full_video(job: dict, prog: Progress) -> Path:
     tmp_dir = src_dir / f".dl_{os.getpid()}"
     shutil.rmtree(tmp_dir, ignore_errors=True)
     tmp_dir.mkdir(parents=True, exist_ok=True)
-    cmd = [*YTDLP_CMD, "--no-playlist", "--newline", "-f", YTDLP_FORMAT, "-S", YTDLP_SORT,
+    cmd = [*YTDLP_CMD, "--no-playlist", "--newline", "--socket-timeout", "30",
+           "-f", YTDLP_FORMAT, "-S", YTDLP_SORT,
            "--merge-output-format", "mp4", "--remux-video", "mp4", "--match-filter", "!is_live",
            "--write-info-json", "-o", str(tmp_dir / "source.%(ext)s")]
     if shutil.which("node"):
@@ -266,7 +301,7 @@ def fetch_full_video(job: dict, prog: Progress) -> Path:
             prog.update(base + span * pct / 100.0, f"받는 중 {pct:.0f}%")
 
     try:
-        rc = run_streaming(cmd, on_line, env=_non_llm_env())
+        rc = run_streaming(cmd, on_line, env=_non_llm_env(strip_hf=True))
         if part["live"]:
             raise StageError("라이브 방송은 더빙할 수 없습니다.")
         if rc != 0:
@@ -289,13 +324,13 @@ def fetch_full_video(job: dict, prog: Progress) -> Path:
         shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
-def stage_download(job: dict, work: Path, st: dict, prog: Progress) -> None:
+def stage_download(job: dict, work: Path, st: dict, prog: Progress, *, force: bool = False) -> None:
     import face_prep
     from pipeline.utils import run_ffmpeg
 
     # 전체 영상·구간 영상 모두 --from download 로 원본을 다시 받기 전 기존 얼굴 전처리를 먼저 정리한다
     face_prep.kill(work)
-    full = fetch_full_video(job, prog)
+    full = fetch_full_video(job, prog, force=force)
     info_path = full.with_name("source.info.json")
     info = read_json(info_path) if info_path.is_file() else None
     if info:
@@ -442,13 +477,19 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
     out.mkdir(parents=True, exist_ok=True)
     write_json_atomic(out / "log.json", {"model": CLAUDE_MODEL, "tokens_in": llm.tokens_in,
                                          "tokens_out": llm.tokens_out, "cost_usd": round(llm.cost(), 5), **log})
-    (work / "manifest_translate_seg.json").unlink(missing_ok=True)  # 재번역 시 구 dubsel 백업 제거
+    (work / "manifest_translate_seg.json").unlink(missing_ok=True)  # 재번역 시 구 dubsel 백업·산출물 제거
+    for stale_dubsel in (
+        work / "s3b_dubsel" / "dubsel" / "05_script_final.json",
+        work / "s3b_dubsel" / "dubsel" / "03_analysis.json",
+        work / "s3b_dubsel" / "bridge_meta.json",
+    ):
+        stale_dubsel.unlink(missing_ok=True)
     save_manifest(work, "translate", rows)
     say(f"원문 {log['lang']}, 검사단이 고른 줄 {len(log.get('ced', []))}개 → 오류로 확인 {len(log.get('cetc', []))}개 "
         f"→ 고친 줄 {len(log.get('before_fix', {}))}개, 비용 약 ${llm.cost():.4f}")
 
 
-def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
+def stage_tts(work: Path, st: dict, device: str, prog: Progress, *, lipsync: bool = True) -> None:
     """MOSS-TTS 4B 로 대본 전체를 합성한다(pipeline/tts.py 를 MOSS 가상환경에서 띄움).
 
     합성 캐시(work/s4_moss)가 있으면 같은 줄은 다시 생성하지 않는다. device 는 다른 단계와 맞춘 자리(MOSS 는 GPU 만)."""
@@ -468,15 +509,19 @@ def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
     lack = moss_missing()
     if lack:
         raise StageError("목소리 합성(MOSS-TTS)이 준비되지 않았습니다. 없음: " + "; ".join(lack))
-    # 대본 확인 동안 띄워 둔 얼굴 전처리가 아직 GPU 를 쓰고 있으면 기다리거나(running), 오래된 전처리(stale)는 끈다
+    # 대본 확인 동안 띄워 둔 얼굴 전처리가 아직 GPU 를 쓰고 있으면:
+    # lipsync=False 면 불필요하므로 즉시 끄고, lipsync=True 면 끝나길 기다리거나(running) 오래된 전처리(stale)를 끈다.
     if st.get("input_video"):
         import face_prep
 
-        fp = face_prep.state(work, st["input_video"])
-        if fp.get("status") == "running":
-            st["face_prep"] = face_prep_wait(work, st, prog)
-        elif fp.get("status") == "stale" and fp.get("pid"):
+        if not lipsync:
             face_prep.kill(work)
+        else:
+            fp = face_prep.state(work, st["input_video"])
+            if fp.get("status") == "running":
+                st["face_prep"] = face_prep_wait(work, st, prog)
+            elif fp.get("status") == "stale" and fp.get("pid"):
+                face_prep.kill(work)
     manifest = load_manifest(work, "translate")
     out = work / "s4_tts"
     out.mkdir(parents=True, exist_ok=True)
@@ -515,7 +560,13 @@ def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
         t.join(timeout=5)
     res = read_json(out / "result.json") or {}
     rows = {int(r["segment_id"]): r for r in res.get("lines") or []}
-    if rc != 0 or any(s["segment_id"] not in rows for s in manifest):
+    if (
+        rc != 0
+        or any(
+            s["segment_id"] not in rows or not Path(str(rows[s["segment_id"]].get("path") or "")).is_file()
+            for s in manifest
+        )
+    ):
         raise StageError(f"MOSS-TTS 합성이 실패했습니다(exit {rc}). 로그를 확인하세요.")
     for seg in manifest:
         r = rows[seg["segment_id"]]
@@ -673,6 +724,7 @@ def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
     except Exception:
         pass
     st["lipsync_video"] = str(ls_out)
+    shutil.rmtree(ls_work, ignore_errors=True)
 
 
 def stage_finish(job_dir: Path, st: dict, lipsync: bool) -> str:
@@ -690,13 +742,7 @@ def stage_finish(job_dir: Path, st: dict, lipsync: bool) -> str:
         else:
             run_ffmpeg(["-i", st["dubbed_mp4"], "-c:v", "copy", "-c:a", "copy", "-movflags", "+faststart",
                         str(part)], error_context="결과 영상 정리")
-        for _ in range(40):
-            try:
-                os.replace(part, dst)
-                return name
-            except PermissionError:
-                time.sleep(0.05)
-        os.replace(part, dst)
+        replace_file_retry(part, dst)
         return name
     except BaseException:
         part.unlink(missing_ok=True)

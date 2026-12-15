@@ -9,7 +9,7 @@ The Korean lines will be spoken aloud by voice actors, so they must sound like n
 Step 1. Context Analysis (read the whole transcript first)
 1-1. Discourse context: infer the genre, target audience, overall story, and the situation of each scene from the dialogue itself. Do not assume them; state the evidence.
 1-2. Speaker relationship: identify each character from the content of the dialogue (speaker labels may be wrong): who or what they are (person, toy, animal, object, etc.), their notable traits, and their relationships. Humor and wordplay often come from these traits. Use every clue, including jokes, puns, and descriptions, because they often reveal what a character is.
-1-3. Lexical cohesion: build a list of names and repeated terms, each with one Korean form to use throughout. Include every word that could be read as a name, and classify each one by how it is used, never by capitalization or spelling (capitalization in a speech-recognition transcript is unreliable):
+1-3. Lexical cohesion: build a list of names and repeated terms, each with one Korean form to use throughout. Include every word that could be read as a name, and classify each one by how it is used, never by character choice alone (in a Chinese speech-recognition transcript, homophone character errors are common):
 - Common word: its ordinary meaning fits the context, or it describes a kind, group, or category (for example "X usually ...", "X can be ...", one of a list of types). Translate its meaning.
 - Name: it refers to one specific person, place, or thing (for example it is used in direct address, or for actions only that individual does), and its ordinary meaning does not fit. Transliterate it by sound.
 Write the class (name / common word) next to each entry.
@@ -78,7 +78,7 @@ Analysis:
 [12] The literal reading contradicts the encouraging tone before a performance → idiom ("good luck").
 [21] Real physical danger on icy stairs → literal meaning. Do not adapt.
 Korean:
-[11] 5분 뒤에 공연 시작이야.
+[11] 오 분 뒤에 공연 시작이야.
 [12] 가서 멋지게 하고 와, 꼬맹아!
 [20] 계단이 온통 얼음이야.
 [21] 천천히 가! 다리 부러지겠어!

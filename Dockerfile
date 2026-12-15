@@ -21,6 +21,7 @@ ENV DEBIAN_FRONTEND=noninteractive \
     TZ=Asia/Seoul \
     PYTHONUTF8=1 \
     PYTHONUNBUFFERED=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
     PIP_DISABLE_PIP_VERSION_CHECK=1 \
     DISABLE_AUTOUPDATER=1 \
     HF_HUB_DISABLE_TELEMETRY=1
@@ -62,34 +63,38 @@ RUN apt-get update \
 # 1) latentsync 환경(가장 덜 바뀜 — insightface 0.7.3 C++ 빌드를 위해 같은 층에서 build-essential 설치 후 즉시 제거)
 COPY docker/conda/latentsync.yml docker/conda/latentsync-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/opt/conda/pkgs \
     apt-get update \
  && apt-get install -y --no-install-recommends build-essential \
  && conda env create -f /build/docker/conda/latentsync.yml \
- && conda clean -afy \
+ && conda clean -y --index-cache --tempfiles \
  && apt-get purge -y --auto-remove build-essential \
  && rm -rf /var/lib/apt/lists/*
 
 # 2) moss 환경(목소리 합성)
 COPY docker/conda/moss.yml docker/conda/moss-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/opt/conda/pkgs \
     conda env create -f /build/docker/conda/moss.yml \
- && conda clean -afy
+ && conda clean -y --index-cache --tempfiles
 
 # 3) front 환경(분리·받아쓰기 — audio-separator 의 Linux diffq Cython 빌드를 위해 같은 층에서 build-essential 설치·제거)
 COPY docker/conda/front.yml docker/conda/front-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/opt/conda/pkgs \
     apt-get update \
  && apt-get install -y --no-install-recommends build-essential \
  && conda env create -f /build/docker/conda/front.yml \
- && conda clean -afy \
+ && conda clean -y --index-cache --tempfiles \
  && apt-get purge -y --auto-remove build-essential \
  && rm -rf /var/lib/apt/lists/*
 
 # 4) dub 환경
 COPY docker/conda/dub.yml docker/conda/dub-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/opt/conda/pkgs \
     conda env create -f /build/docker/conda/dub.yml \
- && conda clean -afy \
+ && conda clean -y --index-cache --tempfiles \
  && rm -rf /build
 
 # 기본 파이썬은 dub 환경. latentsync·front·moss 환경은 docker/latentsync-python·front-python·moss-python 이
@@ -147,5 +152,5 @@ RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/latentsync-python /ap
 
 USER dubapp
 EXPOSE 8765
-ENTRYPOINT ["/usr/bin/tini", "--", "/app/docker/entrypoint.sh"]
+ENTRYPOINT ["/usr/bin/tini", "-g", "--", "/app/docker/entrypoint.sh"]
 CMD ["python", "-X", "utf8", "/app/server/server.py"]

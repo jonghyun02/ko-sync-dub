@@ -1,6 +1,7 @@
 """Single-speaker VidDub compositing via --protect-jaw or --protect-profile."""
 import argparse
 import json
+import os
 import subprocess
 import sys
 from pathlib import Path
@@ -31,8 +32,14 @@ def generate(root, info, output):
 def protect(info, rendered, output, *, keep_profile=False):
     from data.s01_analyze import detect_landmarks_iter
     from viddub.full_context.shot_composite import paste_mouth
+    try:
+        from viddub.full_context.inference import clean_landmark_track
+    except ImportError:
+        clean_landmark_track = None
 
-    width, height, n = info['width'], info['height'], info['frames']
+    width, height, n = int(info['width']), int(info['height']), int(info['frames'])
+    if width % 2 != 0 or height % 2 != 0:
+        raise ValueError(f'yuv420p requires even dimensions (got {width}x{height})')
 
     def frames(path):
         video = cv2.VideoCapture(str(path))
@@ -49,22 +56,30 @@ def protect(info, rendered, output, *, keep_profile=False):
 
     track = (cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)[None] for frame in frames(info['video']))
     landmarks, _ = detect_landmarks_iter(track, n, height, width)
+    if clean_landmark_track is not None:
+        landmarks = clean_landmark_track(landmarks, height, width)
     valid = np.isfinite(landmarks).all(axis=(1, 2))
     print(f'Face tracked in {valid.sum()}/{n} frames')
     if not valid.any():
         raise ValueError('No face track available for compositing')
 
-    # The worker supplies the final audio. Stream only video to the encoder.
-    cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-n', '-f', 'rawvideo',
+    # The worker supplies the final audio. Stream only video to the encoder (atomic output).
+    tmp_out = output.with_name(f'.{output.name}.{os.getpid()}.tmp.mp4')
+    cmd = ['ffmpeg', '-v', 'error', '-nostdin', '-y', '-f', 'rawvideo',
            '-pix_fmt', 'bgr24', '-s', f'{width}x{height}', '-r', '25', '-i', '-',
            '-c:v', 'libx264', '-threads', '4', '-preset', 'fast', '-crf', '15',
-           '-pix_fmt', 'yuv420p', str(output)]
-    with subprocess.Popen(cmd, stdin=subprocess.PIPE) as enc:
-        options = {'keep_profile': True} if keep_profile else {'keep_jaw': True}
-        for src, gen, lm in zip(frames(info['video']), frames(rendered), landmarks, strict=True):
-            enc.stdin.write(paste_mouth(src, gen, lm, **options).tobytes())
-    if enc.returncode:
-        raise subprocess.CalledProcessError(enc.returncode, cmd)
+           '-pix_fmt', 'yuv420p', str(tmp_out)]
+    try:
+        with subprocess.Popen(cmd, stdin=subprocess.PIPE) as enc:
+            options = {'keep_profile': True} if keep_profile else {'keep_jaw': True}
+            for src, gen, lm in zip(frames(info['video']), frames(rendered), landmarks, strict=True):
+                enc.stdin.write(paste_mouth(src, gen, lm, **options).tobytes())
+        if enc.returncode:
+            raise subprocess.CalledProcessError(enc.returncode, cmd)
+        os.replace(tmp_out, output)
+    except BaseException:
+        tmp_out.unlink(missing_ok=True)
+        raise
 
 
 def main():

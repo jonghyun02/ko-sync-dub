@@ -23,7 +23,7 @@ try:
 except ImportError:
     ACRONYM_SYL = {"AI": 2, "LLM": 3, "GPU": 3, "CPU": 3, "VRAM": 3, "API": 3}
 
-_ALLOWED_ACRONYMS = frozenset(ACRONYM_SYL)
+_ALLOWED_ACRONYMS = frozenset(k.upper() for k in ACRONYM_SYL)
 
 PROMPTS_ROOT = Path(__file__).resolve().parent / "prompts"
 LANGS = {"en": "english", "zh": "chinese"}                 # 언어 코드 → 프롬프트 폴더
@@ -110,23 +110,66 @@ def fill(template, **values):
     return re.sub(r"\{\{\s*(\w+)\s*\}\}", rep, template)
 
 
-def _inside_json_string_on_line(text: str, idx: int) -> bool:
-    """현재 줄에서 idx 앞의 이스케이프되지 않은 큰따옴표가 홀수 개면 JSON 문자열 내부로 판단한다."""
+def _norm_sid(v) -> str:
+    if v is None or isinstance(v, bool):
+        return ""
+    if isinstance(v, int):
+        return str(v)
+    if isinstance(v, float) and v.is_integer():
+        return str(int(v))
+    s = str(v).strip()
+    if s.startswith("[") and s.endswith("]"):
+        s = s[1:-1].strip()
+    return s
+
+
+def _one_line(s) -> str:
+    return " ".join(str(s or "").split())
+
+
+def _matches_json_array(val, required_keys: tuple[str, ...] | list[str] | None) -> bool:
+    if not isinstance(val, list):
+        return False
+    if not val:
+        return True
+    if not all(isinstance(x, dict) for x in val):
+        return False
+    if required_keys:
+        return all(all(k in x for k in required_keys) for x in val)
+    return True
+
+
+def _is_standalone_empty_array(text: str, idx: int, end: int) -> bool:
+    raw = text[idx:end]
+    if raw != "[]" and "\n" not in raw:
+        return False
     line_start = text.rfind("\n", 0, idx) + 1
-    in_str = False
-    esc = False
-    for ch in text[line_start:idx]:
-        if esc:
-            esc = False
-        elif ch == "\\" and in_str:
-            esc = True
-        elif ch == '"':
-            in_str = not in_str
-    return in_str
+    line_end = text.find("\n", end)
+    if line_end == -1:
+        line_end = len(text)
+    before = text[line_start:idx].strip()
+    after = text[end:line_end].strip()
+    if after:
+        return False
+    return not before or before.endswith((":", "=>", "→"))
 
 
-def last_json_array(text):
-    """응답에서 마지막으로 읽을 수 있는 JSON 객체 배열(또는 빈 배열 [] / [\\n]). 없으면 None."""
+def last_json_array(text: str, required_keys: tuple[str, ...] | list[str] | None = None):
+    """응답에서 마지막으로 읽을 수 있는 JSON 객체 배열(또는 단독 빈 배열 [] / [\\n]). 없으면 None."""
+    if not isinstance(text, str) or not text:
+        return None
+    # 1. 마크다운 코드 펜스(```json ... ```)를 뒤에서부터 우선 검사
+    for m in reversed(list(re.finditer(r"```(?:json)?\s*\n(.*?)\n?\s*```", text, re.S | re.I))):
+        body = m.group(1).strip()
+        if not body.startswith("["):
+            continue
+        try:
+            val = json.loads(body)
+        except json.JSONDecodeError:
+            continue
+        if _matches_json_array(val, required_keys):
+            return val
+    # 2. 펜스 밖의 본문에서 최상위 JSON 배열을 스캔
     dec = json.JSONDecoder()
     last_val = None
     pos = 0
@@ -138,13 +181,11 @@ def last_json_array(text):
             continue
         if isinstance(val, list):
             if not val:
-                raw = text[idx:end]
-                # 마크다운 체크박스('[ ]' 등 한 줄 공백)와 JSON 문자열 내부의 '[]' 는 빈 JSON 배열로 보지 않는다
-                if (raw == "[]" or "\n" in raw) and not _inside_json_string_on_line(text, idx):
+                if _is_standalone_empty_array(text, idx, end):
                     last_val = []
                     pos = end
                     continue
-            elif all(isinstance(x, dict) for x in val) and not _inside_json_string_on_line(text, idx):
+            elif _matches_json_array(val, required_keys):
                 last_val = val
                 pos = end
                 continue
@@ -152,9 +193,10 @@ def last_json_array(text):
     return last_val
 
 
-def has_english_word(text):
-    """수정 응답에 영어 단어(3글자 이상, 알려진 대문자 약어 제외)가 섞이면 설명문이 섞인 것으로 보고 버림."""
-    return any(m.group(0) not in _ALLOWED_ACRONYMS for m in re.finditer(r"[A-Za-z]{3,}", text))
+def has_english_word(text: str, allowed_words: frozenset[str] | set[str] | None = None) -> bool:
+    """수정 응답에 영어 단어(3글자 이상, 알려진 약어·기존 번역 내 단어 제외)가 섞이면 설명문이 섞인 것으로 보고 버림."""
+    allowed = _ALLOWED_ACRONYMS if not allowed_words else (_ALLOWED_ACRONYMS | {w.upper() for w in allowed_words})
+    return any(m.group(0).upper() not in allowed for m in re.finditer(r"[A-Za-z]{3,}", text))
 
 
 # ── 모델 호출 ─────────────────────────────────────────────────────────────
@@ -192,25 +234,27 @@ class Claude:
 
 # ── ① 번역단 ──────────────────────────────────────────────────────────────
 def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step):
-    lines = "\n".join(f"[{s['segment_id']}] | {s.get('speaker_id', 'SPEAKER')} | {s.get('target_ko_syllables') or '-'} | {s[key]}"
-                      for s in segs)
+    lines = "\n".join(
+        f"[{_norm_sid(s['segment_id'])}] | {_one_line(s.get('speaker_id', 'SPEAKER'))} | {s.get('target_ko_syllables') or '-'} | {_one_line(s[key])}"
+        for s in segs
+    )
     prompt = fill(read_prompt(prompts, "step1_translate.txt"), transcript=lines)
     on_step("translate")
     r = llm(prompt, max_tokens=16000)
     log["calls"].append({"step": "translate", "prompt": prompt, **r})
     if r["stop_reason"] == "max_tokens":
         raise TranslateError("번역 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    data = last_json_array(r["text"])
+    data = last_json_array(r["text"], required_keys=("segment_id", "translation_ko"))
     if not data:
         raise TranslateError("번역 응답에서 최종 번역(JSON 배열)을 찾지 못했어요")
     try:
         by_id: dict[str, str] = {}
         suspect: dict[str, str] = {}
         for d in data:
-            sid = str(d["segment_id"])
+            sid = _norm_sid(d["segment_id"])
             val = d["translation_ko"]
-            if not isinstance(val, str) or not val.strip():
-                raise TranslateError(f"{sid}번 줄 번역이 비어 있거나 문자열이 아니에요")
+            if not sid or not isinstance(val, str) or not val.strip():
+                raise TranslateError(f"{sid or '?'}번 줄 번역이 비어 있거나 문자열이 아니에요")
             by_id[sid] = val.strip()
             if d.get("asr_suspect"):
                 suspect[sid] = d["asr_suspect"]
@@ -218,7 +262,7 @@ def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step):
         raise TranslateError(f"번역 응답의 JSON 줄에 segment_id·translation_ko 칸이 없어요 ({e!r})") from e
     # 검사단 호출 전에 빠진 줄을 먼저 확인해 불필요한 API 호출을 막는다
     for s in segs:
-        sid = str(s["segment_id"])
+        sid = _norm_sid(s["segment_id"])
         if sid not in by_id:
             raise TranslateError(f"{sid}번 줄 번역이 응답에 없어요")
     # 검사단에 넘길 맥락 분석 = 번역 응답의 1번 섹션(1번 안의 번호 목록 '2. ...' 에 잘리지 않게 2번 섹션 제목을 먼저 찾음)
@@ -231,8 +275,11 @@ def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step):
 
 # ── ②③④ 검사단 ──────────────────────────────────────────────────────────
 def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: OnStep = _no_step):
-    src = {str(s["segment_id"]): s[key] for s in segs}
-    script = "\n".join(f"[{s['segment_id']}] | {s[key]} | {by_id.get(str(s['segment_id']), '')}" for s in segs)
+    src = {_norm_sid(s["segment_id"]): _one_line(s[key]) for s in segs}
+    script = "\n".join(
+        f"[{_norm_sid(s['segment_id'])}] | {_one_line(s[key])} | {_one_line(by_id.get(_norm_sid(s['segment_id']), ''))}"
+        for s in segs
+    )
 
     # ② CED: 오류가 있는 줄 고르기
     p = fill(read_prompt(prompts, "step2_find_errors.txt"), context=context, script=script)
@@ -241,17 +288,24 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
     log["calls"].append({"step": "ced", "prompt": p, **r})
     if r.get("stop_reason") == "max_tokens":
         raise TranslateError("검사(CED) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    err = last_json_array(r["text"])
+    err = last_json_array(r["text"], required_keys=("segment_id",))
     if err is None:
         raise TranslateError("검사(CED) 응답에서 JSON 배열을 찾지 못했어요")
-    err = [e for e in err if str(e.get("segment_id")) in by_id and str(e.get("segment_id")) in src]
+    err = [
+        {**e, "segment_id": _norm_sid(e.get("segment_id"))}
+        for e in err
+        if _norm_sid(e.get("segment_id")) in by_id and _norm_sid(e.get("segment_id")) in src
+    ]
     log["ced"], log["cetc"], log["before_fix"] = err, [], {}
     if not err:
         return []
 
     # ③ CETC: 고른 줄의 오류 유형 분류 (NOT = 오류 아님)
     labels = json.loads((prompts / "step3_error_types.json").read_text(encoding="utf-8"))
-    reported = "\n".join(f"[{e['segment_id']}] | {src[str(e['segment_id'])]} | {by_id[str(e['segment_id'])]} | {e.get('error', '')}" for e in err)
+    reported = "\n".join(
+        f"[{e['segment_id']}] | {src[e['segment_id']]} | {_one_line(by_id[e['segment_id']])} | {_one_line(e.get('error', ''))}"
+        for e in err
+    )
     p = fill(read_prompt(prompts, "step3_confirm_error_type.txt"), context=context, script=script, reported=reported,
              label_descriptions="\n".join(f"- {k}: {v['description']}" for k, v in labels.items()),
              label_list=", ".join(labels))
@@ -260,14 +314,15 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
     log["calls"].append({"step": "cetc", "prompt": p, **r})
     if r.get("stop_reason") == "max_tokens":
         raise TranslateError("검사(CETC) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    typed = last_json_array(r["text"])
+    typed = last_json_array(r["text"], required_keys=("segment_id", "label"))
     if typed is None:
         raise TranslateError("검사(CETC) 응답에서 JSON 배열을 찾지 못했어요")
     log["cetc_all"] = typed
-    ced_ids = {str(e["segment_id"]) for e in err}
+    ced_ids = {e["segment_id"] for e in err}
     found = [
-        c for c in typed
-        if str(c.get("segment_id")) in ced_ids
+        {**c, "segment_id": _norm_sid(c.get("segment_id"))}
+        for c in typed
+        if _norm_sid(c.get("segment_id")) in ced_ids
         and isinstance(c.get("label"), str)
         and c["label"] in labels
         and c["label"] != "NOT"
@@ -277,24 +332,46 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
         return []
 
     # ④ 수정: 두 검사자가 모두 오류라고 한 줄만
-    reported = "\n".join(f"[{c['segment_id']}] | {src[str(c['segment_id'])]} | {by_id[str(c['segment_id'])]} | {c['label']}: {c.get('reason', '')}" for c in found)
+    reported = "\n".join(
+        f"[{c['segment_id']}] | {src[c['segment_id']]} | {_one_line(by_id[c['segment_id']])} | {c['label']}: {_one_line(c.get('reason', ''))}"
+        for c in found
+    )
     p = fill(read_prompt(prompts, "step4_fix.txt"), context=context, script=script, reported=reported)
     on_step("fix")
     r = llm(p, max_tokens=4000)
     log["calls"].append({"step": "fix", "prompt": p, **r})
     if r.get("stop_reason") == "max_tokens":
         raise TranslateError("수정 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    fixed = last_json_array(r["text"])
+    fixed = last_json_array(r["text"], required_keys=("segment_id", "translation_ko"))
     if fixed is None:
         raise TranslateError("수정 응답에서 JSON 배열을 찾지 못했어요")
-    found_ids = {str(c["segment_id"]) for c in found}
+    found_ids = {c["segment_id"] for c in found}
+    seen_fixed: set[str] = set()
+    rejected: list[dict] = []
     for d in fixed:
-        sid = str(d.get("segment_id"))
+        sid = _norm_sid(d.get("segment_id"))
         raw_new = d.get("translation_ko")
         new = raw_new.strip() if isinstance(raw_new, str) else ""
-        if sid in found_ids and new and new != by_id[sid] and not has_english_word(new):
-            log["before_fix"].setdefault(sid, by_id[sid])
-            by_id[sid] = new
+        if sid not in found_ids:
+            rejected.append({"segment_id": sid, "reason": "unknown_or_unflagged", "text": new[:80]})
+            continue
+        seen_fixed.add(sid)
+        if not new:
+            rejected.append({"segment_id": sid, "reason": "empty", "text": ""})
+            continue
+        if new == by_id[sid]:
+            continue
+        draft_latin = frozenset(m.group(0).upper() for m in re.finditer(r"[A-Za-z]{3,}", by_id[sid]))
+        if has_english_word(new, allowed_words=draft_latin):
+            rejected.append({"segment_id": sid, "reason": "english_word", "text": new[:80]})
+            continue
+        log["before_fix"].setdefault(sid, by_id[sid])
+        by_id[sid] = new
+    missing = sorted(found_ids - seen_fixed)
+    if rejected:
+        log["rejected_fixes"] = rejected
+    if missing:
+        log["missing_fixes"] = missing
     return found
 
 
@@ -310,10 +387,10 @@ def run(llm, segs, lang: str | None = None, say: Say = _print, on_step: OnStep =
     prompts = PROMPTS_ROOT / LANGS[code]
     log = {"lang": code, "source_key": key, "calls": []}
     by_id, suspect, context = translate(llm, segs, key, prompts, log, on_step)
-    found = {str(c["segment_id"]): c for c in check_and_fix(llm, segs, by_id, context, key, prompts, log, on_step)}
+    found = {_norm_sid(c["segment_id"]): c for c in check_and_fix(llm, segs, by_id, context, key, prompts, log, on_step)}
     out = []
     for s in segs:
-        sid = str(s["segment_id"])
+        sid = _norm_sid(s["segment_id"])
         if sid not in by_id:
             raise TranslateError(f"{sid}번 줄 번역이 응답에 없어요")
         row = {**s, "translation_ko": by_id[sid]}

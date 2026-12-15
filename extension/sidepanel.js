@@ -18,6 +18,7 @@ const P = {
   job: null,           // 작업: { id, lipsync, tabId, title, ... }
   view: null,          // GET /api/jobs/<id>/chat 응답(대본·상태)
   timer: null,
+  loadCtrl: null,      // 직전 load() fetch 취소용 AbortController
   seq: 0,
   lastKey: '',
   scriptKey: '',
@@ -59,18 +60,22 @@ const fmt = (sec) => {
 };
 const rangeText = (start, end) => `${fmt(start)}~${end != null ? fmt(end) : '끝'}`;
 
-async function api(method, path, body) {
+async function api(method, path, body, signal = null) {
+  const timeoutSignal = AbortSignal.timeout(15000);
+  const reqSignal = signal
+    ? (typeof AbortSignal.any === 'function' ? AbortSignal.any([signal, timeoutSignal]) : signal)
+    : timeoutSignal;
   try {
     const r = await fetch(P.server + path, {
       method,
       headers: { 'Content-Type': 'application/json', 'X-Dubapp': '1' },
       body: body ? JSON.stringify(body) : undefined,
       cache: 'no-store',
-      signal: AbortSignal.timeout(15000),
+      signal: reqSignal,
     });
     return { ok: r.ok, status: r.status, data: await r.json().catch(() => ({})) };
   } catch (e) {
-    return { ok: false, status: 0, data: {} };
+    return { ok: false, status: 0, data: {}, aborted: e?.name === 'AbortError' };
   }
 }
 const errText = (r) => {
@@ -120,6 +125,9 @@ async function pick() {
 // ------------------------------------------------------------ 불러오기
 async function load() {
   clearTimeout(P.timer);
+  if (P.loadCtrl) P.loadCtrl.abort();
+  const ctrl = new AbortController();
+  P.loadCtrl = ctrl;
   const seq = ++P.seq;  // 겹친 불러오기에서 늦게 온 옛 응답은 버린다
   const [what, s] = await Promise.all([pick(), ksdSettings()]);
   if (seq !== P.seq) return;
@@ -159,8 +167,8 @@ async function load() {
   P.sent = null;
   P.job = { ...what.job };
   if (switched) renderJob();  // 다른 작업으로 바뀐 직후 옛 대본·버튼이 남지 않게 먼저 로딩 화면으로 전환
-  const r = await api('GET', `/api/jobs/${P.job.id}/chat?lipsync=${P.job.lipsync ? 1 : 0}`);
-  if (seq !== P.seq) return;
+  const r = await api('GET', `/api/jobs/${P.job.id}/chat?lipsync=${P.job.lipsync ? 1 : 0}`, null, ctrl.signal);
+  if (seq !== P.seq || r.aborted) return;
   if (r.ok && r.data.job_id !== P.job.id) {
     P.netErr = `더빙 서버(${P.server}) 응답 형식이 맞지 않아요. 확장 설정의 포트를 확인해 주세요.`;
     renderJob();
@@ -176,11 +184,15 @@ async function load() {
   P.netErr = '';
   const prevState = P.view?.job?.state;
   P.view = r.data;
-  if (P.err && prevState !== P.view?.job?.state) P.err = '';
+  if (P.err && (prevState !== P.view?.job?.state || isActive(P.view))) P.err = '';
   noteState(P.view.job);
-  // 서버가 이 작업을 돌리는 중이면 유튜브 버튼에도 진행률이 나오게 붙인다
+  // 서버가 이 작업을 돌리는 중이면 유튜브 버튼에도 진행률이 나오게 붙인다(응답 확인 후 followed 기록)
   const runKey = `${P.job.id}:${P.job.lipsync}`;
-  if (P.view.in_use && P.followed !== runKey) { P.followed = runKey; toTab({ type: 'ksd-attach' }); }
+  if (P.view.in_use && P.followed !== runKey) {
+    toTab({ type: 'ksd-attach' }).then((ack) => {
+      if (ack?.ok && P.job && `${P.job.id}:${P.job.lipsync}` === runKey) P.followed = runKey;
+    });
+  }
   if (!P.view.in_use && P.followed === runKey) P.followed = '';
   renderJob();
   P.timer = setTimeout(load, isActive(P.view) ? 1500 : 8000);
@@ -264,6 +276,7 @@ function renderJob() {
     $('cancel').disabled = cancelingHere;
     $('retry').hidden = !stopped;
     $('statusBar').hidden = pct == null;
+    $('statusBar').setAttribute('aria-valuenow', String(pct || 0));
     $('statusFill').style.width = `${pct || 0}%`;
     renderScript(v);
   } else {
@@ -275,6 +288,7 @@ function renderJob() {
     mic.setAttribute('aria-label', stopped ? '더빙 이어서 만들기' : active ? '더빙 만드는 중' : '더빙 대기');
     setCaption(stopped && !P.err ? `${text}\n마이크를 누르면 이어서 해요.` : text, cls);
     $('stageBar').hidden = pct == null;
+    $('stageBar').setAttribute('aria-valuenow', String(pct || 0));
     $('stageFill').style.width = `${pct || 0}%`;
     $('stageCancel').hidden = !canCancel;
     $('stageCancel').disabled = cancelingHere;
@@ -503,7 +517,11 @@ async function openResultTab() {
 
 function openOverlay() {
   if (!P.job || P.job.tabId == null) return;
-  chrome.tabs.update(P.job.tabId, { active: true }).catch(() => {});  // 결과 탭 등 다른 탭에서 눌렀으면 영상 탭으로
+  chrome.tabs.update(P.job.tabId, { active: true })
+    .then((tab) => {
+      if (tab?.windowId != null) chrome.windows.update(tab.windowId, { focused: true }).catch(() => {});
+    })
+    .catch(() => {});  // 결과 탭 등 다른 탭·창에서 눌렀으면 영상 탭으로
   toTab({ type: 'ksd-open-result' });
 }
 
@@ -527,7 +545,14 @@ $('tabBtn').addEventListener('click', openResultTab);
 $('subBtn').addEventListener('click', toggleSubs);
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local') {
-    if (changes.server) { load(); return; }
+    if (changes.server) {
+      P.lastState = {};
+      P.followed = '';
+      P.sent = null;
+      P.lastKey = '';
+      load();
+      return;
+    }
     if (changes.subs) { P.subs = changes.subs.newValue === true; render(); }
     return;
   }

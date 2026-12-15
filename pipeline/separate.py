@@ -27,7 +27,7 @@ import os  # noqa: E402
 import time  # noqa: E402
 
 from pipeline.config import SEPARATOR_MODEL  # noqa: E402
-from pipeline.utils import register_windows_cuda_dll_dirs  # noqa: E402
+from pipeline.utils import configure_windows_console, register_windows_cuda_dll_dirs  # noqa: E402
 
 # 이 모델의 두 갈래 이름(판에 따라 Instrumental 이나 Other)을 고정 파일 이름으로
 STEM_NAMES = {"Vocals": "vocals", "Instrumental": "no_vocals", "Other": "no_vocals"}
@@ -38,6 +38,8 @@ def log(msg: str) -> None:
 
 
 def separate(input_wav: Path, out_dir: Path, model: str, model_dir: Path, *, device: str = "cuda") -> tuple[Path, Path]:
+    if not input_wav.is_file():
+        raise FileNotFoundError(f"입력 오디오 파일이 없습니다: {input_wav}")
     if device == "cpu":
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
     else:
@@ -47,7 +49,7 @@ def separate(input_wav: Path, out_dir: Path, model: str, model_dir: Path, *, dev
 
     out_dir.mkdir(parents=True, exist_ok=True)
     model_dir.mkdir(parents=True, exist_ok=True)
-    for name in ("vocals.wav", "no_vocals.wav"):
+    for name in ("vocals.wav", "no_vocals.wav", "result.json"):
         (out_dir / name).unlink(missing_ok=True)  # 지난 결과가 남아 성공처럼 보이지 않게
     # use_soundfile: 기본 pydub 쓰기는 한 시간 넘는 소리에서 메모리가 모자란다(audio-separator 안내). 결과는 같은 16비트 wav
     sep = Separator(output_dir=str(out_dir), model_file_dir=str(model_dir), output_format="WAV", sample_rate=44100,
@@ -63,6 +65,7 @@ def separate(input_wav: Path, out_dir: Path, model: str, model_dir: Path, *, dev
 
 
 def main() -> int:
+    configure_windows_console()
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--input", type=Path, required=True, help="원본 소리(44.1kHz wav)")
     ap.add_argument("--out", type=Path, required=True)
@@ -76,9 +79,17 @@ def main() -> int:
     res = {"engine": f"Mel-Band RoFormer ({args.model})", "vocals": str(vocals.resolve()), "no_vocals": str(bgm.resolve()),
            "secs": round(time.time() - t0, 1)}
     tmp = args.out / f"result.json.{os.getpid()}.tmp"
+    dest = args.out / "result.json"
     try:
         tmp.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
-        os.replace(tmp, args.out / "result.json")
+        for _ in range(40):
+            try:
+                os.replace(tmp, dest)
+                break
+            except PermissionError:
+                time.sleep(0.05)
+        else:
+            os.replace(tmp, dest)
     except BaseException:
         tmp.unlink(missing_ok=True)
         raise

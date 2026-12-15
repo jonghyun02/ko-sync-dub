@@ -28,7 +28,7 @@ def write_json_atomic(path: Path, data: dict) -> None:
     # 같은 프로세스의 두 스레드가 같은 파일을 동시에 써도 임시 파일이 겹치지 않게
     tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
     try:
-        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1, allow_nan=False), encoding="utf-8")
         replace_file_retry(tmp, path)
     except BaseException:
         tmp.unlink(missing_ok=True)
@@ -36,13 +36,19 @@ def write_json_atomic(path: Path, data: dict) -> None:
 
 
 def read_json(path: Path) -> dict | None:
+    decode_errors = 0
     for _ in range(10):
         try:
             data = json.loads(path.read_text(encoding="utf-8"))
             return data if isinstance(data, dict) else None
         except FileNotFoundError:
             return None
-        except (json.JSONDecodeError, PermissionError, UnicodeDecodeError):
+        except PermissionError:
+            time.sleep(0.05)
+        except (json.JSONDecodeError, UnicodeDecodeError):
+            decode_errors += 1
+            if decode_errors >= 2:
+                return None
             time.sleep(0.05)
         except OSError:
             return None

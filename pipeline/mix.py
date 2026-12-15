@@ -339,7 +339,11 @@ def align_segment_audio_file(
     pcm_probe_wav = out_wav.with_name(f".probe_{out_wav.stem}.{os.getpid()}.wav")
     if is_valid_wav_file(src_audio_path):
         with wave.open(str(src_audio_path), "rb") as wf:
-            is_pcm16_48k = wf.getframerate() == OUTPUT_SAMPLE_RATE and wf.getsampwidth() == 2
+            is_pcm16_48k = (
+                wf.getframerate() == OUTPUT_SAMPLE_RATE
+                and wf.getsampwidth() == 2
+                and wf.getnchannels() == 1
+            )
         if is_pcm16_48k:
             source_for_analysis = src_audio_path
         else:
@@ -389,14 +393,21 @@ def align_segment_audio_file(
         speed_deadband = 0.001 if segment.max_headroom_sec == 0.0 else 0.015
         if abs(applied_speed - 1.0) >= speed_deadband:
             filters.append(build_atempo_filter(applied_speed))
+        need_limiter = False
         if abs(gain_db) >= 0.5:
             filters.append(f"volume={gain_db:.2f}dB")
-            filters.append("alimiter=limit=0.95:level=disabled")
+            need_limiter = True
         if abs(segment.volume - 1.0) >= 0.01:
             filters.append(f"volume={segment.volume:.3f}")
-        # 클릭 노이즈 방지용 짧은 페이드 인(15ms)
-        fade_in = min(0.015, max(0.003, (raw_dur / max(0.5, applied_speed)) * 0.25))
-        filters.append(f"afade=t=in:st=0:d={fade_in:.4f}")
+            if segment.volume > 1.0:
+                need_limiter = True
+        if need_limiter:
+            filters.append("alimiter=limit=0.95:level=disabled")
+        # 클릭 노이즈 방지용 짧은 페이드 인·아웃(15ms, 패딩 전 발화 끝에 적용)
+        est_dur = raw_dur / max(0.5, applied_speed)
+        fade_edge = min(0.015, max(0.003, est_dur * 0.25))
+        filters.append(f"afade=t=in:st=0:d={fade_edge:.4f}")
+        filters.append(f"areverse,afade=t=in:st=0:d={fade_edge:.4f},areverse")
         filters.append(f"apad=whole_dur={align_dur:.3f}")
         filters.append(f"aresample={OUTPUT_SAMPLE_RATE}")
 
@@ -768,6 +779,8 @@ def stage5_postprocess_and_mux(
     by_id: dict[int, dict[str, Any]] = {}
     for seg in segments_manifest:
         sid = int(seg["segment_id"])
+        if sid in by_id:
+            raise ValueError(f"중복된 segment_id 가 있습니다: {sid}")
         start_sec = max(0.0, float(seg["start_sec"]))
         end_sec = float(seg.get("end_sec") or (start_sec + float(seg.get("orig_duration_sec") or 0.2)))
         if end_sec <= start_sec:
@@ -784,13 +797,15 @@ def stage5_postprocess_and_mux(
             and (dubsel_meta.get("pause_after_ms") or 0) > 0
             else None
         )
+        raw_vol = seg.get("volume")
+        seg_vol = 1.0 if raw_vol is None else float(raw_vol)
         specs.append(
             TimelineSegment(
                 segment_id=sid,
                 start_sec=start_sec,
                 end_sec=end_sec,
                 raw_tts_path=raw_path,
-                volume=float(seg.get("volume", 1.0)),
+                volume=seg_vol,
                 align_to_slot=bool(seg.get("align_to_slot", True)),
                 max_headroom_sec=max_headroom,
             )

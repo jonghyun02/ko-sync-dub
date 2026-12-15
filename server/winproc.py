@@ -166,8 +166,11 @@ def clear_owner(job_dir: Path) -> None:
 def live_owner(job_dir: Path) -> dict | None:
     """이 작업 폴더를 쥐고 있는 살아 있는 worker 의 owner 정보. 없으면 None."""
     d = read_json(job_dir / OWNER_FILE)
-    if not d or not d.get("pid") or d.get("start") is None:
+    if not d or d.get("start") is None:
         return None
-    if process_start_time(int(d["pid"])) != d["start"]:
+    pid = d.get("pid")
+    if isinstance(pid, bool) or not isinstance(pid, int) or pid <= 1:
+        return None
+    if process_start_time(pid) != d["start"]:
         return None  # 끝났거나, 같은 번호를 다른 프로세스가 받음
     return d

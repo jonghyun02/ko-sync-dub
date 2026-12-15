@@ -96,13 +96,35 @@ def run(cmd):
     subprocess.run(cmd, check=True)
 
 
+def _configure_console():
+    for stream in (sys.stdout, sys.stderr):
+        if hasattr(stream, "reconfigure"):
+            try:
+                stream.reconfigure(encoding="utf-8", errors="replace")
+            except Exception:
+                pass
+
+
+def _replace_file(tmp, dest):
+    for _ in range(40):
+        try:
+            os.replace(tmp, dest)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    os.replace(tmp, dest)
+
+
 def probe_frames(path):
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0",
          "-show_entries", "stream=nb_read_packets,width,height", "-of", "json", path],
         capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
     ).stdout
-    s = json.loads(out)["streams"][0]
+    streams = json.loads(out).get("streams") or []
+    if not streams:
+        raise RuntimeError(f"비디오 스트림을 찾지 못했습니다: {path}")
+    s = streams[0]
     return int(s["nb_read_packets"]), int(s["width"]), int(s["height"])
 
 
@@ -179,6 +201,7 @@ def open_face_cache(cache_dir):
 
 
 def main():
+    _configure_console()
     ap = argparse.ArgumentParser()
     ap.add_argument("--video", required=True)
     ap.add_argument("--audio", required=True)
@@ -236,16 +259,20 @@ def main():
     video25 = os.path.join(args.work, "video25.mp4")
     audio16 = os.path.join(args.work, "audio16k.wav")
     if face_cache is not None:
-        video25 = os.path.join(args.face_cache, "video25.mp4")  # 캐시와 같은 명령으로 만든 파일
-    else:
+        cached_v25 = os.path.join(args.face_cache, "video25.mp4")
+        n_video, W, H = probe_frames(cached_v25)
+        if (n_video, W, H) == (face_cache.get("n_frames"), face_cache.get("W"), face_cache.get("H")):
+            video25 = cached_v25  # 캐시와 같은 명령으로 만든 파일
+        else:
+            print(f"face cache: video25.mp4 불일치({(n_video, W, H)}) -> 그 자리에서 재계산", flush=True)
+            face_cache = None
+    if face_cache is None:
         run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.video,
-             "-an", "-r", "25", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", video25])
+             "-an", "-r", "25", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+             "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", video25])
+        n_video, W, H = probe_frames(video25)
     run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.audio,
          "-vn", "-ac", "1", "-ar", "16000", audio16])
-    n_video, W, H = probe_frames(video25)
-    if face_cache is not None and (n_video, W, H) != (face_cache.get("n_frames"), face_cache.get("W"),
-                                                       face_cache.get("H")):
-        raise SystemExit(f"얼굴 캐시 video25.mp4 가 done.json 과 다름: {(n_video, W, H)}")
 
     # 2. 모델(scripts/inference.py 와 같음)
     dtype = torch.float16
@@ -298,11 +325,18 @@ def main():
     synced_idx = []  # --frame-log 용
     n_total = 0
 
+    t_loop = None
+
     def write_progress(final=False):
         el = time.time() - t_start
         d = stats["frames_done"]
-        eta = (el / d * (n_total - d)) if d and n_total else None
-        info = dict(stats, elapsed_s=round(el, 1), eta_s=round(eta, 1) if eta else None, done=final,
+        proc_d = max(0, d - args.skip_frames)
+        eta = None
+        if not final and t_loop is not None and proc_d > 0 and n_total > d:
+            eta = (time.time() - t_loop) / proc_d * (n_total - d)
+        elif final:
+            eta = 0.0
+        info = dict(stats, elapsed_s=round(el, 1), eta_s=round(eta, 1) if eta is not None else None, done=final,
                     max_vram_gb=round(torch.cuda.max_memory_allocated() / 2**30, 2),
                     face_cache="hit" if face_cache is not None else "miss")
         try:
@@ -319,6 +353,8 @@ def main():
         feat = audio_encoder.audio2feat(audio16)
         chunks = audio_encoder.feature2chunks(feature_array=feat, fps=25)
         n_total = min(n_video, len(chunks))
+        if n_total <= 0:
+            raise RuntimeError(f"처리할 프레임이 없습니다(영상 {n_video}, 소리 조각 {len(chunks)})")
         stats["frames_total"] = n_total
         print(f"영상 프레임 {n_video}, 소리 조각 {len(chunks)}, 처리 {n_total}", flush=True)
 
@@ -381,6 +417,9 @@ def main():
             write_progress()
 
         cap = cv2.VideoCapture(video25)
+        if not cap.isOpened():
+            raise RuntimeError(f"25fps 영상을 열 수 없습니다: {video25}")
+        t_loop = time.time()
         in_run = False
         for gi in range(n_total):
             ok, bgr = cap.read()
@@ -404,6 +443,8 @@ def main():
                 writer.stdin.write(np.ascontiguousarray(frame).tobytes())
                 stats["frames_passthrough"] += 1
                 stats["frames_done"] += 1
+                if stats["frames_done"] % 25 == 0:
+                    write_progress()
                 continue
             if not in_run:
                 in_run = True
@@ -459,13 +500,29 @@ def main():
         run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-f", "concat", "-safe", "0",
              "-i", lst, "-c", "copy", final_video])
 
-    # 6. 소리 붙이기(원래 더빙 소리 그대로, 처리한 길이만큼)
-    seconds = stats["frames_done"] / 25.0
-    run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-i", final_video,
-         *(["-ss", f"{args.start}"] if args.start > 0 else []), "-i", args.audio,
-         "-map", "0:v", "-map", "1:a", "-t", f"{seconds:.3f}", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
-         "-metadata", "comment=AI-generated voice (dubfit) + AI lip sync (LatentSync 1.5)",
-         "-movflags", "+faststart", args.out])
+    # 6. 소리 붙이기(원래 더빙 소리 그대로, 처리한 길이만큼, 원자적 출력 교체)
+    if args.prepend:
+        seconds = stats["frames_done"] / 25.0
+        audio_start = args.start
+    else:
+        seconds = max(0, stats["frames_done"] - args.skip_frames) / 25.0
+        audio_start = args.start + (args.skip_frames / 25.0 if args.skip_frames > 0 else 0.0)
+    out_dir = os.path.dirname(os.path.abspath(args.out))
+    os.makedirs(out_dir, exist_ok=True)
+    tmp_out = f"{args.out}.{os.getpid()}.tmp.mp4"
+    try:
+        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", "-i", final_video,
+             *(["-ss", f"{audio_start:.3f}"] if audio_start > 0 else []), "-i", args.audio,
+             "-map", "0:v", "-map", "1:a", "-t", f"{seconds:.3f}", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k",
+             "-metadata", "comment=AI-generated voice (dubfit) + AI lip sync (LatentSync 1.5)",
+             "-movflags", "+faststart", tmp_out])
+        _replace_file(tmp_out, args.out)
+    except BaseException:
+        try:
+            os.unlink(tmp_out)
+        except OSError:
+            pass
+        raise
     if args.frame_log:
         with open(args.frame_log, "w", encoding="utf-8") as f:
             json.dump({"n_total": n_total, "skip_frames": args.skip_frames, "synced": synced_idx}, f)

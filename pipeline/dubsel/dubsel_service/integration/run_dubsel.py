@@ -24,18 +24,31 @@ def _stop(msg: str) -> int:
     return 1
 
 
-def _run_with_dir(kind: str, cmd, log_path, dub: Path) -> tuple:
+def _run_with_dir(kind: str, cmd, log_path, dub: Path, run_dir: str | None = None) -> tuple:
     """dubsel 하위 프로세스(analyze|select)를 고유 --run-tag 로 실행하고, 그 실행 폴더(runs/<시각>_<kind>_<tag>)를
     <clip>/dubsel/run_dirs.json 에 기록한다. 고유 태그라 같은 시각에 도는 다른 실행(다른 clip·시험)과 섞이지 않는다."""
     import uuid
     from dubsel.common.runlog import runs_dir_default
     tag = "r" + uuid.uuid4().hex[:8]
-    rc = U.run_py([*cmd, "--run-tag", tag], log_path=log_path)
-    rd = runs_dir_default()
-    hits = sorted(p for p in rd.glob(f"*_{kind}_{tag}") if p.is_dir()) if rd.is_dir() else []
+    extra: list = ["--run-tag", tag]
+    sub_dir: Path | None = None
+    if run_dir:
+        sub_dir = Path(run_dir) / f"{kind}_{tag}"
+        extra += ["--run-dir", str(sub_dir)]
+    rc = U.run_py([*cmd, *extra], log_path=log_path)
+    if sub_dir is not None:
+        hits = [sub_dir] if sub_dir.is_dir() else []
+    else:
+        rd = runs_dir_default()
+        hits = sorted(p for p in rd.glob(f"*_{kind}_{tag}") if p.is_dir()) if rd.is_dir() else []
     path = str(hits[-1].resolve()) if hits else None
     f = dub / "run_dirs.json"
-    cur = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+    try:
+        cur = json.loads(f.read_text(encoding="utf-8")) if f.is_file() else {}
+    except (OSError, json.JSONDecodeError):
+        cur = {}
+    if not isinstance(cur, dict):
+        cur = {}
     cur.pop(f"{kind}_new_dirs", None)
     cur[kind], cur[f"{kind}_run_tag"], cur[f"{kind}_matches"] = path, tag, len(hits)         # matches 는 1 이 정상
     U.write_json(f, cur)
@@ -81,13 +94,18 @@ def main(argv=None) -> int:
                 print(f"[입력 오류] 없음: {asr_p}", file=sys.stderr)
                 return 2
             print("D1 analyze:")
-            rc, _ = _run_with_dir("analyze", ["-m", "dubsel.run", "analyze", "--asr", asr_p, "--out", dub / "03_analysis.json",
-                                              "--fixed-time", args.fixed_time], dub / "analyze.log", dub)
+            rc, _ = _run_with_dir("analyze", ["-m", "dubsel.run", "analyze", "--config", args.config, "--asr", asr_p,
+                                              "--out", dub / "03_analysis.json", "--fixed-time", args.fixed_time],
+                                  dub / "analyze.log", dub, run_dir=args.run_dir)
             if rc != 0 or not (dub / "03_analysis.json").is_file():
                 return _stop(f"analyze 실패(rc={rc}), 로그 {dub / 'analyze.log'}")
-            an = U.ck.load_json(dub / "03_analysis.json")
+            try:
+                an = U.ck.load_json(dub / "03_analysis.json")
+                n_01 = len(U.ck.load_json(asr_p)["segments"])
+            except (FileNotFoundError, json.JSONDecodeError, OSError, KeyError, TypeError) as e:
+                print(f"[입력 오류] {type(e).__name__}: {e}", file=sys.stderr)
+                return 2
             n_seg, n_skip = len(an.get("segments") or []), len(an.get("skipped") or [])
-            n_01 = len(U.ck.load_json(asr_p)["segments"])
             print(f"  03 segments {n_seg}, skipped {n_skip}, 01 구간 {n_01}")
             if n_seg == 0:
                 return _stop("03 segments 0개")
@@ -95,7 +113,11 @@ def main(argv=None) -> int:
                 return _stop(f"skipped {n_skip} > 01 구간 {n_01} 의 50%")
         # K02 (선택: 02 가 있을 때만)
         if want("K02") and meta_p.is_file():
-            c_id, ch, st, inp = U.ck.check_k02(asr_p, meta_p)
+            try:
+                c_id, ch, st, inp = U.ck.check_k02(asr_p, meta_p)
+            except (FileNotFoundError, json.JSONDecodeError, OSError) as e:
+                print(f"[입력 오류] {type(e).__name__}: {e}", file=sys.stderr)
+                return 2
             print("K02:")
             _, rc = U.report_checks("k02", c_id, ch, st, inp, D, args.fixed_time)
             if rc != 0:
@@ -112,7 +134,7 @@ def main(argv=None) -> int:
             rc, _ = _run_with_dir("select", ["-m", "dubsel.run", "select", "--config", args.config, "--analysis",
                                              dub / "03_analysis.json", "--translation", tr_p, *sel_extra, "--calibration",
                                              args.calibration, "--out-dir", dub, "--fixed-time", args.fixed_time, *mock_args],
-                                  dub / "select.log", dub)
+                                  dub / "select.log", dub, run_dir=args.run_dir)
             if rc != 0 or not (dub / "05_script_final.json").is_file():
                 return _stop(f"select 실패(rc={rc}), 로그 {dub / 'select.log'}")
         # K05
@@ -122,8 +144,12 @@ def main(argv=None) -> int:
                 print("[입력 오류] 없음:", miss, file=sys.stderr)
                 return 2
             from dubsel.common.config import load_config
-            c_id, ch, st, inp = U.ck.check_k05(dub / "05_script_final.json", dub / "03_analysis.json", D / "refs.json",
-                                               load_config(Path(args.config)))
+            try:
+                c_id, ch, st, inp = U.ck.check_k05(dub / "05_script_final.json", dub / "03_analysis.json", D / "refs.json",
+                                                   load_config(Path(args.config)))
+            except (FileNotFoundError, json.JSONDecodeError, OSError, ValueError) as e:
+                print(f"[입력 오류] {type(e).__name__}: {e}", file=sys.stderr)
+                return 2
             print("K05:")
             excl = {"K05-b": "배관 시험(--mock)이라 mock==true 는 정상"} if args.mock else None
             _, rc = U.report_checks("k05", c_id, ch, st, inp, D, args.fixed_time, excluded=excl)

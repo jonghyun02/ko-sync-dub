@@ -27,9 +27,9 @@
 | `server/` | 더빙 서버(`server.py`)와 작업 실행기(`worker.py`, `job_graph.py`), LLM 연결 |
 | `server/agents/` | 시작 전 대화 에이전트 API, 도우미(자막 검색) |
 | `pipeline/` | 더빙 단계: 받기, 분리(RoFormer), 전사(WhisperX), 번역, `dubsel` 브리지, 목소리(MOSS-TTS), 섞기 |
-| `pipeline/translate/` | 번역단 + 검사단 코드(`translator.py`)와 프롬프트(영어·중국어) |
+| `pipeline/translate/` | 1차 번역단 + 검사단(`translator.py`), 프롬프트(영어·중국어), 2차 리듬 맞추기(`rhythm/`, `01_asr_slot.json` 지원) |
 | `pipeline/dubsel/` | 번역 → TTS 사이 발화 덩어리 분할 모듈과 계약 검사기 |
-| `pipeline/lipsync/` | LatentSync 1.5 얼굴 전처리와 립싱크 실행 도구 |
+| `pipeline/lipsync/` | LatentSync 1.5 얼굴 전처리·립싱크 실행 도구 및 선택형 VidDub 연동(`viddub_job.py`, `viddub_protect.py`) |
 | `docker/`, `Dockerfile`, `compose.yaml` | 실행 환경(conda 환경 넷: dub, front, moss, latentsync) |
 | `docs/` | 구조도(`pipeline.puml`, `pipeline.png`) |
 
@@ -114,6 +114,7 @@ python pipeline/lipsync/viddub_job.py --job server/jobs/JOB_ID --rendered base.m
 
 `--protect-profile`은 고개를 돌릴 때 입술 주변의 생성 영상을 유지하면서 턱 바깥을 원본으로 복원한다.
 기존 턱 보호 방식은 `--protect-jaw`로 선택한다. 얼굴 추적이 끊기면 원본 프레임을 사용한다.
+외부에서 생성한 `--rendered` 영상은 `inputs.json`의 해상도(`width`×`height`), 25fps, 정확한 프레임 수(`frames = min(target, video_frames)`)와 일치해야 한다.
 얼굴을 가리는 물체가 있거나 입 모양이 크게 어긋나는 장면은 결과를 직접 확인한다.
 출력 폴더는 실행마다 새로 지정한다. 기존 작업과 서버의 기본 립싱크 엔진은 그대로 유지된다.
 

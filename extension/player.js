@@ -21,6 +21,7 @@ let activeTabId = null;
 let playBaseUrl = null;
 let lastBlobUrl = null;
 let pendingSeek = null;
+let earlySeek = null;
 
 function showErr(text) {
   err.hidden = false;
@@ -105,6 +106,18 @@ async function init() {
   activeJobId = resp.jobId;
   activeLipsync = ls;
   activeTabId = Number.isInteger(resp.tabId) ? resp.tabId : null;
+  if (earlySeek) {
+    const q = earlySeek;
+    earlySeek = null;
+    if (
+      (activeTabId == null || q.tabId === activeTabId)
+      && q.job_id === activeJobId
+      && q.oid === overlayId
+      && Boolean(q.lipsync) === activeLipsync
+    ) {
+      pendingSeek = q.t;
+    }
+  }
   err.hidden = true;
   video.src = u.href;
   const playUrl = new URL(u.href);
@@ -114,6 +127,7 @@ async function init() {
   const { subs } = await ksdSettings();
   updateNewTabHref(subs);
   attachSubs(resp.subsVtt, subs);
+  window.focus();
 }
 
 video.addEventListener('loadedmetadata', () => {
@@ -138,25 +152,42 @@ video.addEventListener('error', () => {
   showErr('결과 영상을 불러오지 못했습니다. 더빙 서버가 켜져 있는지 확인하세요. 서버를 다시 켰다면 이 화면을 닫고 더빙 버튼에서 다시 여세요.');
 });
 
-function closePlayer() {
+function releaseMedia() {
   video.pause();
+  video.removeAttribute('src');
+  video.load();
   revokeSubs();
-  window.parent.postMessage({ type: 'ksd-close' }, PARENT_ORIGIN);
+}
+
+function closePlayer() {
+  releaseMedia();
+  if (window.parent && window.parent !== window) {
+    window.parent.postMessage({ type: 'ksd-close' }, PARENT_ORIGIN);
+  }
 }
 document.getElementById('x').addEventListener('click', closePlayer);
 document.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') closePlayer();
 });
-window.addEventListener('pagehide', revokeSubs);
+window.addEventListener('pagehide', releaseMedia);
 
 // 콘텐츠 스크립트가 확장 내부 메시지로 보내는 대본 줄 탐색(유튜브 메인월드 스크립트는 보낼 수 없음)
 chrome.runtime.onMessage.addListener((msg, sender) => {
   if (sender.id !== chrome.runtime.id || msg?.type !== 'ksd-overlay-seek') return;
-  if (!activeJobId || !overlayId) return;
-  if (activeTabId != null && sender.tab?.id !== activeTabId) return;
-  if (msg.job_id !== activeJobId || msg.oid !== overlayId || Boolean(msg.lipsync) !== activeLipsync) return;
-  if (!Number.isFinite(msg.t)) return;
+  if (!overlayId || msg.oid !== overlayId || !Number.isFinite(msg.t)) return;
   const target = Math.max(0, msg.t);
+  if (!activeJobId) {
+    earlySeek = {
+      tabId: sender.tab?.id ?? null,
+      job_id: msg.job_id,
+      lipsync: !!msg.lipsync,
+      oid: msg.oid,
+      t: target,
+    };
+    return;
+  }
+  if (activeTabId != null && sender.tab?.id !== activeTabId) return;
+  if (msg.job_id !== activeJobId || Boolean(msg.lipsync) !== activeLipsync) return;
   if (!video.getAttribute('src') || video.readyState < 1) {
     pendingSeek = target;
   } else {

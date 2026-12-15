@@ -37,10 +37,13 @@ def parse_route_table(text: str) -> list:
             continue
         if mask == 0 or gateway != 0 or (flags & 1) == 0:
             continue  # 기본 경로·게이트웨이 경유 정적 경로·비활성 경로는 제외하고 직접 연결된 망만 허용
-        # 이 표의 16진수는 리눅스 호스트 바이트 순서(x86 은 작은 끝)라 그 순서로 풀어야 192.168.0.0 꼴이 된다
-        addr = ipaddress.IPv4Address(struct.pack("<I", dest))
-        netmask = ipaddress.IPv4Address(struct.pack("<I", mask))
-        nets.append(ipaddress.ip_network(f"{addr}/{netmask}", strict=False))
+        # 이 표의 16진수는 리눅스 호스트 바이트 순서라 네이티브 엔디안("=I")으로 풀어야 192.168.0.0 꼴이 된다
+        try:
+            addr = ipaddress.IPv4Address(struct.pack("=I", dest))
+            netmask = ipaddress.IPv4Address(struct.pack("=I", mask))
+            nets.append(ipaddress.ip_network(f"{addr}/{netmask}", strict=False))
+        except (ValueError, struct.error):
+            continue
     return nets
 
 

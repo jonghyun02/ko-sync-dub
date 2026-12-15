@@ -78,7 +78,7 @@ Analysis:
 [12] The literal reading contradicts the encouraging tone before a performance → idiom ("good luck").
 [21] Real physical danger on icy stairs → literal meaning. Do not adapt.
 Korean:
-[11] 5분 뒤에 공연 시작이야.
+[11] 오 분 뒤에 공연 시작이야.
 [12] 가서 멋지게 하고 와, 꼬맹아!
 [20] 계단이 온통 얼음이야.
 [21] 천천히 가! 다리 부러지겠어!

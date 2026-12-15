@@ -14,6 +14,7 @@ from jsonio import read_json, write_json_atomic
 
 CHAT_FILE = "chat.json"
 VIEW_MESSAGES = 60       # 패널에 보내는 최근 대화 수
+MAX_STORED_MESSAGES = 500
 MAX_MESSAGE_CHARS = 1000
 CHAT_LOCK = threading.RLock()    # 대화 파일 읽고-더하고-쓰기를 스레드끼리 겹치지 않게(알림·옮기기·대화가 동시에 올 수 있음)
 
@@ -36,6 +37,8 @@ def append_messages(job_dir: Path, msgs: list[dict]) -> None:
         job_dir.mkdir(parents=True, exist_ok=True)  # 시작 전 대화 폴더(_intake/영상)는 처음 말할 때 만든다
         chat = read_chat(job_dir)
         chat["messages"].extend(msgs)
+        if len(chat["messages"]) > MAX_STORED_MESSAGES:
+            chat["messages"] = chat["messages"][-MAX_STORED_MESSAGES:]
         write_json_atomic(job_dir / CHAT_FILE, chat)
 
 
@@ -45,7 +48,10 @@ def load_script(job_dir: Path) -> list[dict] | None:
 
 
 def _rendered_lines(job_dir: Path) -> dict[int, str]:
-    """마지막으로 소리를 만든 대사(목소리 합성 단계가 쓴 대본)."""
+    """마지막으로 소리를 만든 대사(목소리 합성 단계가 완료된 경우에만 유효)."""
+    st = read_json(job_dir / "state.json") or {}
+    if "tts" not in (st.get("done") or []):
+        return {}
     d = read_json(job_dir / "work" / "manifest_tts.json") or {}
     return {s["segment_id"]: s.get("translated_ko", "") for s in d.get("segments") or []}
 
