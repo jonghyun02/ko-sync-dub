@@ -233,7 +233,8 @@ def context_from_log(log: dict) -> str:
         return log["context"]
     for c in log.get("calls", []):
         if c.get("step") == "translate":
-            m = re.search(r"^[#*\s]*2[.)]\s", c["text"], re.M)
+            m = (re.search(r"^[#*\s]*2[.)]\s*\*{0,2}\s*(?:Local\s+context|Step\s*2|국지|문맥)", c["text"], re.M | re.I)
+                 or re.search(r"^[#*\s]*2[.)]\s", c["text"], re.M))
             return (c["text"][:m.start()] if m else c["text"][:4000]).strip()
     return ""
 
