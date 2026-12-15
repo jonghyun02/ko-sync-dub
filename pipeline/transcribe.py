@@ -54,11 +54,12 @@ def _sec(v: Any) -> float | None:
 def build_manifest(rows: list[dict[str, Any]], *, audio_duration_sec: float | None = None) -> list[dict[str, Any]]:
     """정렬된 문장 [{start, end, text}] → 줄 목록. 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과
     목표 한국어 음절 수(허용 시간 x 4.9, 최소 6)를 붙인다. 시각이 없거나 거꾸로 된 문장은 앞 문장 끝에 붙여 둔다."""
-    max_end = (
+    raw_max_end = (
         round(float(audio_duration_sec), 2)
         if audio_duration_sec is not None and math.isfinite(float(audio_duration_sec)) and float(audio_duration_sec) > 0.0
         else None
     )
+    max_end = raw_max_end if raw_max_end is not None and raw_max_end > 0.0 else None
     clean: list[dict[str, Any]] = []
     last_end = 0.0
     for r in rows:
@@ -72,7 +73,12 @@ def build_manifest(rows: list[dict[str, Any]], *, audio_duration_sec: float | No
         end = round(end, 2)
         if max_end is not None:
             if start >= max_end:
-                start = max(0.0, round(max_end - 0.05, 2))
+                if clean:
+                    clean[-1]["text"] = f"{clean[-1]['text']} {text}".strip()
+                    clean[-1]["end"] = max_end
+                    last_end = max_end
+                    continue
+                start = max(0.0, round(max_end - min(0.2, max_end), 2))
             end = min(end, max_end)
         if end <= start:
             end = round(start + 0.2, 2)
@@ -83,7 +89,12 @@ def build_manifest(rows: list[dict[str, Any]], *, audio_duration_sec: float | No
     out: list[dict[str, Any]] = []
     for idx, item in enumerate(clean):
         orig = round(max(0.0, item["end"] - item["start"]), 2)
-        gap = round(max(0.0, clean[idx + 1]["start"] - item["end"]), 2) if idx + 1 < len(clean) else 0.8
+        if idx + 1 < len(clean):
+            gap = round(max(0.0, clean[idx + 1]["start"] - item["end"]), 2)
+        elif max_end is not None:
+            gap = round(max(0.0, min(0.8, max_end - item["end"])), 2)
+        else:
+            gap = 0.8
         allowed = round(orig + min(gap * 0.5, 0.6), 2)
         out.append({
             "segment_id": idx + 1,
@@ -111,7 +122,16 @@ def _best_subclip(clip: Any, sr: int, max_sec: float = 10.0) -> Any:
     np.cumsum(sq, out=csum[1:])
     starts = np.arange(0, len(clip) - max_samples + 1, hop)
     means = (csum[starts + max_samples] - csum[starts]) / max_samples
-    best_s = int(starts[int(np.argmax(means))])
+    clipped = (np.abs(clip) >= 0.99).astype(np.int64)
+    clip_csum = np.empty(len(clipped) + 1, dtype=np.int64)
+    clip_csum[0] = 0
+    np.cumsum(clipped, out=clip_csum[1:])
+    clip_ratios = (clip_csum[starts + max_samples] - clip_csum[starts]) / float(max_samples)
+    clean_idx = np.flatnonzero(clip_ratios <= 0.005)
+    if clean_idx.size > 0:
+        best_s = int(starts[int(clean_idx[int(np.argmax(means[clean_idx]))])])
+    else:
+        best_s = int(starts[int(np.argmax(means))])
     return clip[best_s : best_s + max_samples]
 
 
@@ -199,7 +219,20 @@ def pick_ref(manifest: list[dict[str, Any]], vocals_wav: Path, out_wav: Path) ->
     if not math.isfinite(best_snr):
         best_snr = -50.0
     out_wav.parent.mkdir(parents=True, exist_ok=True)
-    sf.write(str(out_wav), best_clip, sr)
+    tmp_wav = out_wav.with_name(f".{out_wav.name}.{os.getpid()}.tmp.wav")
+    try:
+        sf.write(str(tmp_wav), best_clip, sr)
+        for _ in range(40):
+            try:
+                os.replace(tmp_wav, out_wav)
+                break
+            except PermissionError:
+                time.sleep(0.05)
+        else:
+            os.replace(tmp_wav, out_wav)
+    except BaseException:
+        tmp_wav.unlink(missing_ok=True)
+        raise
     return int(best_seg["segment_id"]), float(best_snr)
 
 

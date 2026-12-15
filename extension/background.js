@@ -50,7 +50,12 @@ function apiUrlFor(path, server) {
   if (typeof path !== 'string' || !path.startsWith('/api/') || path.includes('\\')) return null;
   let u;
   try { u = new URL(path, server); } catch (e) { return null; }
-  if (u.origin !== server || !API_PATH_RE.test(u.pathname)) return null;
+  if (u.origin !== server || u.hash || !API_PATH_RE.test(u.pathname)) return null;
+  const isJob = u.pathname.startsWith('/api/jobs/');
+  for (const [k, v] of u.searchParams.entries()) {
+    if (isJob && k === 'lipsync' && ['0', '1', 'true', 'false'].includes(v.toLowerCase())) continue;
+    return null;
+  }
   return u.href;
 }
 
@@ -93,9 +98,15 @@ function stripMediaTokens(data) {
 
 // 영상 탭의 요청은 여기를 거치므로, 응답에 보이는 작업 상태로 '끝날 때까지 지켜볼 작업'을 고친다.
 // content.js(유튜브 페이지 컨텍스트)에는 MEDIA_TOKEN 이 포함된 result_url/play_url 을 돌려주지 않는다.
+// 요청 시작 전의 watch 세대 토큰을 스냅샷해 두고 settleWatch 에 넘겨, 비행 중 재시작(ABA)된 작업을 해제하지 않게 한다.
 async function callApi(msg, nearTab) {
+  const { watch = {} } = await chrome.storage.session.get('watch');
+  const watchGens = {};
+  for (const [k, v] of Object.entries(watch)) {
+    watchGens[k] = String(v?.gen || '');
+  }
   const resp = await rawApi(msg);
-  if (resp.ok) serial(() => trackState(resp.data, nearTab, resp.server)).catch(() => {});
+  if (resp.ok) serial(() => trackState(resp.data, nearTab, resp.server, watchGens)).catch(() => {});
   return resp.ok ? { ...resp, data: stripMediaTokens(resp.data) } : resp;
 }
 
@@ -235,12 +246,18 @@ async function settleWatch(st, nearTab, expectedGen = null) {
   await unwatch(key);
 }
 
-async function trackState(d, nearTab, respServer) {
+async function trackState(d, nearTab, respServer, watchGens = null) {
   if (respServer && (await ksdSettings()).server !== respServer) return;
   for (const st of Array.isArray(d?.jobs) ? d.jobs : [d]) {
     if (!st || !validJobId(st.job_id) || typeof st.state !== 'string') continue;
-    if (st.state === 'running' || st.state === 'queued') await addWatch(st.job_id, st.lipsync);
-    else await settleWatch(st, nearTab);
+    if (st.state === 'running' || st.state === 'queued') {
+      await addWatch(st.job_id, st.lipsync);
+    } else {
+      const key = watchKey(st.job_id, st.lipsync);
+      // 요청 시작 시점에 없던 watch 항목(비행 중 재시작)은 빈 센티널('')로 세대 불일치 처리해 해제하지 않는다
+      const expectedGen = watchGens != null ? (Object.prototype.hasOwnProperty.call(watchGens, key) ? watchGens[key] : '') : null;
+      await settleWatch(st, nearTab, expectedGen);
+    }
   }
 }
 
@@ -289,18 +306,16 @@ async function prepareOverlay(jobId, lipsync, tabId) {
     lipsync: ls,
     title: '',
     resultUrl: null,
-    playUrl: null,
     subsVtt: null,
     server: r.server,
     error: '',
     createdAt: now,
   };
-  if (r.ok && r.data?.state === 'done' && typeof r.data.result_url === 'string') {
+  if (r.ok && r.data?.job_id === jobId && r.data?.state === 'done' && typeof r.data.result_url === 'string') {
     const st = r.data;
     const rng = `${fmtSec(st.start)}~${st.end ? fmtSec(st.end) : '끝'}`;
-    entry.title = `${st.title ? `${st.title} · ` : ''}${rng} · 입모양 ${st.lipsync ? 'O' : 'X'}`;
+    entry.title = `${st.title ? `${st.title} · ` : ''}${rng} · 입모양 ${ls ? 'O' : 'X'}`;
     entry.resultUrl = st.result_url;
-    entry.playUrl = st.play_url || null;
     try {
       const mu = new URL(st.result_url);
       const expectedPath = `/media/${jobId}/${ls ? 'result_ls.mp4' : 'result.mp4'}`;
@@ -316,14 +331,20 @@ async function prepareOverlay(jobId, lipsync, tabId) {
       ? (r.data?.error || '결과 영상을 불러오지 못했습니다. 더빙 서버 상태를 확인한 뒤 다시 여세요.')
       : '결과 영상을 불러오지 못했습니다. 더빙 서버가 켜져 있는지 확인하세요.';
   }
+  let stored = false;
   await serial(async () => {
+    if ((await ksdSettings()).server !== r.server) return;
     const all = await chrome.storage.session.get(null);
     const expired = Object.entries(all)
       .filter(([k, v]) => k.startsWith('ov_') && (!v || now - Number(v.createdAt || 0) > OVERLAY_TTL_MS))
       .map(([k]) => k);
     if (expired.length) await chrome.storage.session.remove(expired);
     await chrome.storage.session.set({ [`ov_${oid}`]: entry });
+    stored = true;
   });
+  if (!stored) {
+    return { ok: false, error: '서버 설정이 바뀌었습니다. 다시 열어 주세요.' };
+  }
   return { ok: true, oid, st: r.ok && r.data?.job_id === jobId ? stripMediaTokens(r.data) : null };
 }
 

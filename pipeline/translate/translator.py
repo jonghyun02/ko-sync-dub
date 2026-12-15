@@ -127,15 +127,23 @@ def _one_line(s) -> str:
     return " ".join(str(s or "").split())
 
 
-def _matches_json_array(val, required_keys: tuple[str, ...] | list[str] | None) -> bool:
+def _matches_json_array(
+    val,
+    required_keys: tuple[str, ...] | list[str] | None,
+    *,
+    allow_empty: bool = True,
+    strict_keys: bool = True,
+) -> bool:
     if not isinstance(val, list):
         return False
     if not val:
-        return True
+        return allow_empty
     if not all(isinstance(x, dict) for x in val):
         return False
     if required_keys:
-        return all(all(k in x for k in required_keys) for x in val)
+        if strict_keys:
+            return all(all(k in x for k in required_keys) for x in val)
+        return any(all(k in x for k in required_keys) for x in val)
     return True
 
 
@@ -149,17 +157,28 @@ def _is_standalone_empty_array(text: str, idx: int, end: int) -> bool:
         line_end = len(text)
     before = text[line_start:idx].strip()
     after = text[end:line_end].strip()
-    if after:
+    if before.endswith("`") and after.startswith("`"):
+        before = before.rstrip("`").strip()
+        after = after.lstrip("`").strip()
+    if after and not re.fullmatch(r"(?:\.|\([^)\n]{1,40}\)\.?)", after):
         return False
     return not before or before.endswith((":", "=>", "→"))
 
 
-def last_json_array(text: str, required_keys: tuple[str, ...] | list[str] | None = None):
+def last_json_array(
+    text: str,
+    required_keys: tuple[str, ...] | list[str] | None = None,
+    *,
+    allow_empty: bool = True,
+    strict_keys: bool = True,
+):
     """응답에서 마지막으로 읽을 수 있는 JSON 객체 배열(또는 단독 빈 배열 [] / [\\n]). 없으면 None."""
     if not isinstance(text, str) or not text:
         return None
-    # 1. 마크다운 코드 펜스(```json ... ```)를 뒤에서부터 우선 검사
-    for m in reversed(list(re.finditer(r"```(?:json)?\s*\n(.*?)\n?\s*```", text, re.S | re.I))):
+    best_end = -1
+    best_val = None
+    # 1. 마크다운 코드 펜스(```json ... ```, 인라인 포함) 검사
+    for m in re.finditer(r"```(?:json)?[ \t]*\r?\n?(.*?)\r?\n?[ \t]*```", text, re.S | re.I):
         body = m.group(1).strip()
         if not body.startswith("["):
             continue
@@ -167,11 +186,11 @@ def last_json_array(text: str, required_keys: tuple[str, ...] | list[str] | None
             val = json.loads(body)
         except json.JSONDecodeError:
             continue
-        if _matches_json_array(val, required_keys):
-            return val
-    # 2. 펜스 밖의 본문에서 최상위 JSON 배열을 스캔
+        if _matches_json_array(val, required_keys, allow_empty=allow_empty, strict_keys=strict_keys):
+            if m.end() >= best_end:
+                best_end, best_val = m.end(), val
+    # 2. 본문 전체에서 최상위 JSON 배열을 스캔해 위치(end) 기준으로 가장 뒤의 유효 배열 선택
     dec = json.JSONDecoder()
-    last_val = None
     pos = 0
     while (idx := text.find("[", pos)) != -1:
         try:
@@ -180,17 +199,18 @@ def last_json_array(text: str, required_keys: tuple[str, ...] | list[str] | None
             pos = idx + 1
             continue
         if isinstance(val, list):
+            matched = False
             if not val:
-                if _is_standalone_empty_array(text, idx, end):
-                    last_val = []
-                    pos = end
-                    continue
-            elif _matches_json_array(val, required_keys):
-                last_val = val
+                matched = allow_empty and _is_standalone_empty_array(text, idx, end)
+            else:
+                matched = _matches_json_array(val, required_keys, allow_empty=allow_empty, strict_keys=strict_keys)
+            if matched:
+                if end > best_end:
+                    best_end, best_val = end, val
                 pos = end
                 continue
         pos = idx + 1
-    return last_val
+    return best_val
 
 
 def has_english_word(text: str, allowed_words: frozenset[str] | set[str] | None = None) -> bool:
@@ -205,9 +225,10 @@ class Claude:
 
     def __init__(self, model: str = MODEL, say: Say = _print):
         import anthropic
-        if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
+        api_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
+        if not api_key:
             raise TranslateError("API 키가 없어요. 환경변수(도커는 .env)에 ANTHROPIC_API_KEY 를 넣어 주세요.")
-        self.client = anthropic.Anthropic(max_retries=6, timeout=300.0)
+        self.client = anthropic.Anthropic(api_key=api_key, max_retries=6, timeout=300.0)
         self.model, self.say = model, say
         self.tokens_in = self.tokens_out = 0
 
@@ -244,7 +265,7 @@ def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step):
     log["calls"].append({"step": "translate", "prompt": prompt, **r})
     if r["stop_reason"] == "max_tokens":
         raise TranslateError("번역 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    data = last_json_array(r["text"], required_keys=("segment_id", "translation_ko"))
+    data = last_json_array(r["text"], required_keys=("segment_id", "translation_ko"), allow_empty=False)
     if not data:
         raise TranslateError("번역 응답에서 최종 번역(JSON 배열)을 찾지 못했어요")
     try:
@@ -288,7 +309,7 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
     log["calls"].append({"step": "ced", "prompt": p, **r})
     if r.get("stop_reason") == "max_tokens":
         raise TranslateError("검사(CED) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    err = last_json_array(r["text"], required_keys=("segment_id",))
+    err = last_json_array(r["text"], required_keys=("segment_id",), strict_keys=False)
     if err is None:
         raise TranslateError("검사(CED) 응답에서 JSON 배열을 찾지 못했어요")
     err = [
@@ -314,7 +335,7 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
     log["calls"].append({"step": "cetc", "prompt": p, **r})
     if r.get("stop_reason") == "max_tokens":
         raise TranslateError("검사(CETC) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    typed = last_json_array(r["text"], required_keys=("segment_id", "label"))
+    typed = last_json_array(r["text"], required_keys=("segment_id", "label"), strict_keys=False)
     if typed is None:
         raise TranslateError("검사(CETC) 응답에서 JSON 배열을 찾지 못했어요")
     log["cetc_all"] = typed
@@ -342,7 +363,7 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
     log["calls"].append({"step": "fix", "prompt": p, **r})
     if r.get("stop_reason") == "max_tokens":
         raise TranslateError("수정 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    fixed = last_json_array(r["text"], required_keys=("segment_id", "translation_ko"))
+    fixed = last_json_array(r["text"], required_keys=("segment_id", "translation_ko"), strict_keys=False)
     if fixed is None:
         raise TranslateError("수정 응답에서 JSON 배열을 찾지 못했어요")
     found_ids = {c["segment_id"] for c in found}

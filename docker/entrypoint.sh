@@ -14,15 +14,15 @@ if [ "$(id -u)" -eq 0 ] && id -u dubapp >/dev/null 2>&1; then
     fi
   done
   HOME=/home/dubapp USER=dubapp LOGNAME=dubapp exec setpriv \
-    --reuid="$(id -u dubapp)" --regid="$(id -g dubapp)" --init-groups -- "$0" "$@"
+    --reuid="$(id -u dubapp)" --regid="$(id -g dubapp)" --init-groups --inh-caps=-all -- "$0" "$@"
 fi
 
 # 예전 root 소유 볼륨(하위 디렉터리·SQLite/로그 파일 포함)을 그대로 이어 쓴 경우 명확한 복구 명령을 안내한다
-# (현재 사용자 소유의 0444 읽기 전용 캐시 파일은 오탐하지 않도록 디렉터리 또는 타 사용자 소유 파일만 검사)
+# (현재 사용자 소유의 0444/0555 읽기 전용 캐시 항목은 오탐하지 않도록 타 사용자 소유의 쓰기 불가 항목만 검사)
 my_uid="$(id -u)"
 for dir in /data/jobs /data/cache; do
   if [ -d "$dir" ]; then
-    bad=$(find "$dir" \( \( -type d ! -writable \) -o \( -type f ! -user "$my_uid" ! -writable \) \) -print -quit 2>/dev/null || true)
+    bad=$(find "$dir" \( -type d -o -type f \) ! -user "$my_uid" ! -writable -print -quit 2>/dev/null || true)
     if [ ! -w "$dir" ] || [ -n "$bad" ]; then
       target="${bad:-$dir}"
       echo "[오류] $target 쓰기 권한이 없습니다(예전 root 볼륨 업그레이드). 한 번만 아래 명령으로 소유권을 맞춘 뒤 다시 켜세요:" >&2
@@ -44,7 +44,8 @@ if [ "$what" != "none" ]; then
   python -X utf8 /app/docker/fetch_models.py --what "$what" &
   fetch_pid=$!
   trap 'kill -TERM "$fetch_pid" 2>/dev/null || true; wait "$fetch_pid" 2>/dev/null || true; exit 143' TERM
-  trap 'kill -INT "$fetch_pid" 2>/dev/null || true; wait "$fetch_pid" 2>/dev/null || true; exit 130' INT
+  # 비대화형 셸 백그라운드 프로세스는 SIGINT 를 무시(SIG_IGN)하므로 INT 수신 시 SIGTERM 으로 종료시킨다
+  trap 'kill -TERM "$fetch_pid" 2>/dev/null || true; wait "$fetch_pid" 2>/dev/null || true; exit 130' INT
   wait "$fetch_pid"
   fetch_rc=$?
   trap - TERM INT

@@ -24,9 +24,10 @@ const P = {
   scriptKey: '',
   startingKeys: new Set(),  // 시작 요청을 보내는 중인 대상 키 집합(다른 탭 조작을 막지 않음)
   cancelingKeys: new Set(), // 취소 요청을 보내는 중인 작업 키 집합
-  openingTab: false,   // 새 탭 열기 중복 클릭 방지
+  openingTabKeys: new Set(), // 새 탭 열기 중복 클릭 방지(작업 키별)
   sent: null,          // 시작을 보낸 영상 { vid, at }: 작업으로 넘어갈 때까지 마이크를 돌린다
   err: '',             // 시작·이어서 만들기·액션 실패
+  errAt: 0,            // P.err 설정 시각(완료/멈춤 상태에서 정상 폴링 시 자동 해제용)
   netErr: '',          // 작업 상태를 못 읽음(서버 꺼짐 등)
   followed: '',        // 진행 중인 작업을 유튜브 버튼에도 붙였는지
   server: KSD_LOCAL_SERVER,
@@ -39,6 +40,16 @@ const currentKey = () => (P.mode === 'job' && P.job
   : P.mode === 'idle' && P.video ? `idle:${P.video.vid}` : '');
 const isStartingHere = () => P.startingKeys.has(currentKey());
 const isCancelingHere = () => P.cancelingKeys.has(currentKey());
+const isOpeningTabHere = () => P.openingTabKeys.has(currentKey());
+function setErr(msg) {
+  P.err = msg || '';
+  P.errAt = P.err ? Date.now() : 0;
+}
+function cancelPendingLoad() {
+  clearTimeout(P.timer);
+  if (P.loadCtrl) P.loadCtrl.abort();
+  P.seq += 1;
+}
 
 const h = (tag, props = {}, ...kids) => {
   const el = document.createElement(tag);
@@ -85,7 +96,7 @@ const errText = (r) => {
 
 // 진행 중이던 작업이 완료로 바뀌면 서비스 워커에 알린다(결과 재생 화면을 새 탭으로 연다. 영상 탭도 같은 걸 알리므로 한 번만 열림).
 // 진행 중인 작업은 서비스 워커에도 알려 둔다: 이 창이 다른 영상으로 넘어가도 서비스 워커가 끝날 때까지 지켜본다.
-function noteState(st, { resetWatch = false } = {}) {
+function noteState(st, { resetWatch = false, allowUnwatch = false } = {}) {
   if (!st?.job_id) return;
   const key = `${st.job_id}:${st.lipsync ? 1 : 0}`;
   const last = P.lastState[key];
@@ -96,7 +107,7 @@ function noteState(st, { resetWatch = false } = {}) {
     chrome.runtime.sendMessage({
       type: 'ksd-watch', job_id: st.job_id, lipsync: !!st.lipsync, reset: !!resetWatch,
     }).catch(() => {});
-  } else if (st.state !== 'done') {
+  } else if (st.state !== 'done' && (allowUnwatch || prev === 'running' || prev === 'queued')) {
     chrome.runtime.sendMessage({ type: 'ksd-unwatch', job_id: st.job_id, lipsync: !!st.lipsync }).catch(() => {});
   }
   if ((prev === 'running' || prev === 'queued') && st.state === 'done' && st.play_url) {
@@ -138,7 +149,8 @@ async function load() {
   if (switched) {
     P.lastKey = key;
     P.scriptKey = '';
-    P.err = P.netErr = '';
+    setErr('');
+    P.netErr = '';
     P.view = null;
     $('startIn').value = $('endIn').value = '';  // 다른 영상의 시각을 끌고 가지 않게
     if (what?.mode === 'idle') {
@@ -184,7 +196,9 @@ async function load() {
   P.netErr = '';
   const prevState = P.view?.job?.state;
   P.view = r.data;
-  if (P.err && (prevState !== P.view?.job?.state || isActive(P.view))) P.err = '';
+  if (P.err && ((prevState !== undefined && prevState !== P.view?.job?.state) || isActive(P.view) || (P.errAt && Date.now() - P.errAt >= 8000))) {
+    setErr('');
+  }
   noteState(P.view.job);
   // 서버가 이 작업을 돌리는 중이면 유튜브 버튼에도 진행률이 나오게 붙인다(응답 확인 후 followed 기록)
   const runKey = `${P.job.id}:${P.job.lipsync}`;
@@ -243,7 +257,9 @@ function renderJob() {
   const st = v?.job || {};
   const startingHere = isStartingHere();
   const cancelingHere = isCancelingHere();
-  const active = isActive(v) || startingHere;
+  const serverActive = isActive(v);
+  const active = serverActive || startingHere;
+  const liveActive = active && !P.netErr;
   const done = !!v && !active && st.state === 'done';
   const stopped = !!v && !active && !done;  // 멈춤·취소
   $('head').hidden = false;
@@ -252,7 +268,7 @@ function renderJob() {
   $('meta').textContent = v ? `${rangeText(v.start, v.end)} · 입모양 ${P.job.lipsync ? 'O' : 'X'}` : '';
 
   let text = '', cls = '', pct = null;
-  if (v && active) ({ pct } = progressOf(v));
+  if (v && serverActive && !startingHere) ({ pct } = progressOf(v));
   if (P.netErr) [text, cls] = [P.netErr, 'err'];
   else if (P.err) [text, cls] = [P.err, 'err'];
   else if (cancelingHere) text = '취소하는 중…';
@@ -267,7 +283,7 @@ function renderJob() {
   const hasScript = Array.isArray(v?.script) && v.script.length > 0;
   $('stage').hidden = hasScript;
   $('scriptWrap').hidden = !hasScript;
-  const canCancel = !!v && active && !startingHere;
+  const canCancel = !!v && liveActive && !startingHere;
   if (hasScript) {
     $('statusText').textContent = text;
     $('statusText').className = `status-text${cls ? ` ${cls}` : ''}`;
@@ -282,9 +298,9 @@ function renderJob() {
     // 대본 전에는 마이크가 진행 표시를 겸한다. 멈췄으면 마이크를 다시 눌러 이어서 한다(끝난 단계는 건너뜀)
     const mic = $('mic');
     mic.disabled = !stopped;
-    mic.classList.toggle('busy', active);
+    mic.classList.toggle('busy', liveActive);
     mic.title = stopped ? '누르면 끝난 단계는 건너뛰고 이어서 만듭니다' : '';
-    mic.setAttribute('aria-label', stopped ? '더빙 이어서 만들기' : active ? '더빙 만드는 중' : '더빙 대기');
+    mic.setAttribute('aria-label', stopped ? '더빙 이어서 만들기' : liveActive ? '더빙 만드는 중' : '더빙 대기');
     setCaption(stopped && !P.err ? `${text}\n마이크를 누르면 이어서 해요.` : text, cls);
     $('stageBar').hidden = pct == null;
     $('stageBar').setAttribute('aria-valuenow', String(pct || 0));
@@ -297,7 +313,7 @@ function renderJob() {
   const noTab = P.job.tabId == null;
   $('overlayBtn').disabled = !done || noTab;
   $('overlayBtn').title = noTab ? '원래 영상 탭이 닫혀 있어요' : '원래 영상 탭의 플레이어 위에서 재생합니다';
-  $('tabBtn').disabled = !done || P.openingTab;
+  $('tabBtn').disabled = !done || isOpeningTabHere();
   $('subBtn').disabled = !done;
   $('subBtn').textContent = `자막 ${P.subs ? 'ON' : 'OFF'}`;
   $('subBtn').classList.toggle('on', P.subs);
@@ -352,7 +368,7 @@ const isPart = () => $('opts').elements.range.value === 'part';
 // '일부분'으로 바꾸면 두 칸이 비어 있을 때 지금 보는 위치부터 30초를 채워 둔다(고쳐 쓸 수 있음)
 async function onRangeChange() {
   $('partRow').hidden = !isPart();
-  P.err = '';
+  setErr('');
   if (!isPart() || $('startIn').value || $('endIn').value || !P.video) { render(); return; }
   const { vid, tabId } = P.video;
   const info = await sendTo(tabId, { type: 'ksd-video-info', vid });
@@ -374,10 +390,10 @@ async function useCurrentAsStart() {
   const { vid, tabId } = P.video;
   const info = await sendTo(tabId, { type: 'ksd-video-info', vid });
   if (P.mode !== 'idle' || P.video?.vid !== vid) return;
-  P.err = '';
-  if (!info) P.err = '영상 위치를 읽지 못했어요. 영상 페이지를 새로고침한 뒤 다시 눌러 주세요.';
-  else if (info.moved) P.err = '다른 영상으로 넘어갔어요.';
-  else if (info.ad) P.err = '광고가 끝난 뒤 다시 눌러 주세요.';
+  setErr('');
+  if (!info) setErr('영상 위치를 읽지 못했어요. 영상 페이지를 새로고침한 뒤 다시 눌러 주세요.');
+  else if (info.moved) setErr('다른 영상으로 넘어갔어요.');
+  else if (info.ad) setErr('광고가 끝난 뒤 다시 눌러 주세요.');
   else {
     const start = Math.max(0, Math.floor(info.current_time || 0));
     $('startIn').value = fmt(start);
@@ -421,8 +437,10 @@ async function startDub() {
   };
   const jobSnapshot = idle ? null : { ...P.job };
   const vidSnapshot = idle ? P.video.vid : null;
+  // 비행 중이던 옛 load() 응답이 새 시작·재시도의 watch 등록을 덮어쓰지 못하게 선제 취소한다
+  cancelPendingLoad();
   P.startingKeys.add(targetKey);
-  P.err = '';
+  setErr('');
   render();
   let req = null, err = '';
   try {
@@ -458,7 +476,7 @@ async function startDub() {
   } finally {
     P.startingKeys.delete(targetKey);
   }
-  if (currentKey() === targetKey) P.err = err;
+  if (currentKey() === targetKey) setErr(err);
   load();
 }
 
@@ -467,8 +485,9 @@ async function cancelDub() {
   const targetKey = currentKey();
   if (!targetKey || P.cancelingKeys.has(targetKey)) return;
   const job = { ...P.job };
+  cancelPendingLoad();
   P.cancelingKeys.add(targetKey);
-  P.err = '';
+  setErr('');
   render();
   let r;
   try {
@@ -477,12 +496,17 @@ async function cancelDub() {
     P.cancelingKeys.delete(targetKey);
   }
   if (!r.ok) {
-    if (currentKey() === targetKey) P.err = errText(r);
+    if (currentKey() === targetKey) setErr(errText(r));
     render();
+    P.timer = setTimeout(load, 2500);
     return;
   }
-  // 원래 유튜브 탭이 닫혀 있어도 서비스 워커 감시 목록에서 즉시 해제한다
-  chrome.runtime.sendMessage({ type: 'ksd-unwatch', job_id: job.id, lipsync: !!job.lipsync }).catch(() => {});
+  // 취소 직전에 이미 완료(state==='done')된 응답이면 noteState 로 새 탭 열기까지 처리하고, 그 외만 감시 해제
+  if (r.data?.job_id) {
+    noteState(r.data, { allowUnwatch: true });
+  } else {
+    chrome.runtime.sendMessage({ type: 'ksd-unwatch', job_id: job.id, lipsync: !!job.lipsync }).catch(() => {});
+  }
   sendTo(job.tabId, { type: 'ksd-attach', job_id: job.id, lipsync: !!job.lipsync });
   load();
 }
@@ -491,25 +515,26 @@ const render = () => (P.mode === 'job' ? renderJob() : renderIdle());
 
 // ------------------------------------------------------------ 결과 버튼
 async function openResultTab() {
-  if (!P.job || P.openingTab || !JOB_ID_RE.test(P.job.id)) return;
+  if (!P.job || !JOB_ID_RE.test(P.job.id)) return;
   const targetKey = currentKey();
+  if (!targetKey || P.openingTabKeys.has(targetKey)) return;
   const job = { ...P.job };
-  P.openingTab = true;
-  P.err = '';
+  P.openingTabKeys.add(targetKey);
+  setErr('');
   render();
   try {
     // 주소의 ?t= 값은 서버를 켤 때마다 바뀌므로 열기 직전에 최신 완료 상태를 확인하고 받는다
     const r = await api('GET', `/api/jobs/${job.id}?lipsync=${job.lipsync ? 1 : 0}`);
     const url = r.ok && r.data.state === 'done' ? r.data.play_url : null;
     if (!url) {
-      if (currentKey() === targetKey) { P.err = r.ok ? '결과 영상이 아직 없어요.' : errText(r); }
+      if (currentKey() === targetKey) { setErr(r.ok ? '결과 영상이 아직 없어요.' : errText(r)); }
       return;
     }
     // 자막을 켜 두었으면 서비스 워커가 자막을 켠 화면으로 연다(영상 탭 바로 옆)
     const resp = await chrome.runtime.sendMessage({ type: 'ksd-open-tab', url, nearTabId: job.tabId }).catch(() => null);
-    if (!resp?.ok && currentKey() === targetKey) { P.err = '새 탭을 열지 못했어요.'; }
+    if (!resp?.ok && currentKey() === targetKey) { setErr('새 탭을 열지 못했어요.'); }
   } finally {
-    P.openingTab = false;
+    P.openingTabKeys.delete(targetKey);
     render();
   }
 }

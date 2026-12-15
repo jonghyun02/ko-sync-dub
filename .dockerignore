@@ -22,6 +22,7 @@ docs
 windows-local
 server/local.cmd
 **/*.mp4
+**/*.wav
 **/*.sqlite*
 **/*.tmp
 pipeline/dubsel/dubsel_service/runs

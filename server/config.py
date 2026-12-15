@@ -57,6 +57,12 @@ def _repo_path(value: str | Path) -> Path:
     return p.resolve() if p.is_absolute() else (REPO_DIR / p).resolve()
 
 
+def _repo_path_preserve_symlink(value: str | Path) -> Path:
+    """가상환경 python 심볼릭 링크를 보존한 채 절대 경로로 정규화한다(PEP 405 pyvenv.cfg 유지)."""
+    p = Path(value)
+    return Path(os.path.abspath(str(p if p.is_absolute() else (REPO_DIR / p))))
+
+
 # 모델 가중치를 받아 두는 자리(MOSS-TTS 등). 도커는 볼륨을 DUBAPP_MODELS_DIR 로 준다.
 MODELS_DIR = _repo_path(_env_str("DUBAPP_MODELS_DIR", str(REPO_DIR / "models")))
 
@@ -116,7 +122,7 @@ FFMPEG_DIR = THIRD_PARTY_DIR / "ffmpeg" / "bin"
 # pipeline/lipsync/viddub/ko-sync-dub.patch 로 더한 것이다. 도커 이미지는 /opt/VidDub, conda 환경 viddub, 볼륨의 가중치 폴더를
 # DUBAPP_VIDDUB_* 로 준다. 아래 기본값은 도커 없이 직접 돌릴 때 저장소 옆 폴더(../VidDub)에 둔 것을 찾는다.
 VIDDUB_DIR = _repo_path(_env_str("DUBAPP_VIDDUB_DIR", str(REPO_DIR.parent / "VidDub")))
-VIDDUB_PY = _repo_path(_env_str("DUBAPP_VIDDUB_PY", str(
+VIDDUB_PY = _repo_path_preserve_symlink(_env_str("DUBAPP_VIDDUB_PY", str(
     VIDDUB_DIR / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))))
 VIDDUB_WEIGHTS = _repo_path(_env_str("DUBAPP_VIDDUB_WEIGHTS", str(VIDDUB_DIR / "weights")))
 VIDDUB_SCRIPT = VIDDUB_DIR / "scripts" / "infer_shots.py"
@@ -124,7 +130,7 @@ VIDDUB_SCRIPT = VIDDUB_DIR / "scripts" / "infer_shots.py"
 
 # 앞단(분리·받아쓰기): Mel-Band RoFormer(audio-separator) + WhisperX large-v3-turbo·낱말 정렬. whisperx 가 torch 2.8 을
 # 요구해서 앞단 가상환경의 파이썬으로 pipeline/separate.py·transcribe.py 를 띄운다. 도커 이미지는 conda 환경 front 를 준다.
-FRONT_PY = _repo_path(_env_str("DUBAPP_FRONT_PY", str(THIRD_PARTY_DIR / "front" / ".venv" / "Scripts" / "python.exe")))
+FRONT_PY = _repo_path_preserve_symlink(_env_str("DUBAPP_FRONT_PY", str(THIRD_PARTY_DIR / "front" / ".venv" / "Scripts" / "python.exe")))
 SEPARATE_SCRIPT = PIPELINE_DIR / "separate.py"
 ASR_SCRIPT = PIPELINE_DIR / "transcribe.py"
 # RoFormer 모델 파일을 받아 두는 곳(처음 분리할 때 약 0.9GB 받음)
@@ -140,7 +146,7 @@ def front_missing() -> list[str]:
 # 목소리 합성: MOSS-TTS 4B(MOSS-TTS-Local-Transformer-v1.5, 12GB 카드에 들어가는 판). torch·transformers 판이
 # 저장소 가상환경과 달라서 따로 만든 MOSS 가상환경의 파이썬으로 pipeline/tts.py 를 띄운다.
 # 도커 이미지는 conda 환경 moss 를 DUBAPP_MOSS_PY 로 준다. 모델·코덱은 폴더 경로나 HuggingFace 이름(처음 쓸 때 받음).
-MOSS_PY = _repo_path(_env_str("DUBAPP_MOSS_PY", str(THIRD_PARTY_DIR / "MOSS-TTS" / ".venv" / "Scripts" / "python.exe")))
+MOSS_PY = _repo_path_preserve_symlink(_env_str("DUBAPP_MOSS_PY", str(THIRD_PARTY_DIR / "MOSS-TTS" / ".venv" / "Scripts" / "python.exe")))
 def _model_ref(value: str | None, default: str) -> str:
     """모델 자리: 비어 있으면 기본값, HF 이름(조직/이름)은 그대로, 폴더 경로는 저장소 기준 절대 경로로."""
     val = (value or "").strip() or default

@@ -94,6 +94,23 @@ def build_specs(D: Path, a):
                 outs.append(safe)
         return outs
 
+    def ref_files():
+        rp = D / "refs.json"
+        if not rp.is_file():
+            return []
+        try:
+            items = U.ck.load_json(rp).get("items") or []
+        except Exception:  # noqa: BLE001
+            return []
+        out_refs: list[Path] = []
+        for it in items:
+            if not isinstance(it, dict):
+                continue
+            safe = U.safe_child(D, it.get("ref_wav"))
+            if safe is not None:
+                out_refs.append(safe)
+        return out_refs
+
     base_in = lambda: [D / "01_asr.json", D / "media_info.json", D / "refs.json", *vocals()]  # noqa: E731
     sp = {
         "K01": dict(ins=base_in, outs=lambda: [D / "contract_report_K01.json"],
@@ -121,7 +138,7 @@ def build_specs(D: Path, a):
                     run=lambda: pa("run_dubsel.py", "--only", "K05", *(["--mock"] if a.mock else []), *ft)),
         "PACK_B": dict(ins=lambda: [dub / "05_script_final.json", dub / "03_analysis.json", D / "refs.json",
                                     D / "media_info.json", D / "audio" / "bgm_48k.wav", D / "audio" / "enhanced_48k.wav",
-                                    *([_source_video(D)] if _source_video(D) else [])],
+                                    *ref_files(), *([_source_video(D)] if _source_video(D) else [])],
                        outs=pack_b_outs,
                        run=lambda: pa("pack_b.py", *(["--allow-mock"] if a.mock else []), *ft)),
         "WAIT_B": dict(ready=lambda: (br / "dub" / "render_log.json").is_file(), waiting_for="b_return/dub/render_log.json"),
@@ -255,6 +272,8 @@ def main(argv=None) -> int:
             if rec["status"] == "WAIT":
                 break
             if rec["status"] == "FAILED":
+                for later_name in STAGES[i + 1:]:
+                    records.pop(later_name, None)
                 code = 1
                 break
         ordered = [records[n] for n in STAGES if n in records]

@@ -27,7 +27,7 @@
 | `server/` | 더빙 서버(`server.py`)와 작업 실행기(`worker.py`, `job_graph.py`), LLM 연결 |
 | `server/agents/` | 시작 전 대화 에이전트 API, 도우미(자막 검색) |
 | `pipeline/` | 더빙 단계: 받기, 분리(RoFormer), 전사(WhisperX), 번역, `dubsel` 브리지, 목소리(MOSS-TTS), 섞기 |
-| `pipeline/translate/` | 1차 번역단 + 검사단(`translator.py`), 프롬프트(영어·중국어), 2차 리듬 맞추기(`rhythm/`, `01_asr_slot.json` 지원) |
+| `pipeline/translate/` | 1차 번역단 + 검사단(`translator.py`), 프롬프트(영어·중국어), 2차 리듬 맞추기(`rhythm/`, `01_asr_slot.json` 지원, 단독 실행 시 `unbabel-comet` 별도 설치 필요) |
 | `pipeline/dubsel/` | 번역 → TTS 사이 발화 덩어리 분할 모듈과 계약 검사기 |
 | `pipeline/lipsync/` | VidDub 에 더하는 장면별 합성 패치(`viddub/`)와 측면 합성 비교 도구(`viddub_job.py`, `viddub_protect.py`) |
 | `docker/`, `Dockerfile`, `compose.yaml` | 실행 환경(conda 환경 넷: dub, front, moss, viddub) |

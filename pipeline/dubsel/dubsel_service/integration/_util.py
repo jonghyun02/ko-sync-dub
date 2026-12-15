@@ -6,6 +6,7 @@ import json
 import os
 import subprocess
 import sys
+import time
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -45,22 +46,41 @@ def sha256_file(p) -> str:
 def write_json(p, d) -> None:
     p = Path(p)
     p.parent.mkdir(parents=True, exist_ok=True)
-    p.write_text(json.dumps(d, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+    tmp = p.with_name(f".{p.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(d, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+        for _ in range(40):
+            try:
+                os.replace(tmp, p)
+                return
+            except PermissionError:
+                time.sleep(0.05)
+        os.replace(tmp, p)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
-def run_py(args: list, log_path=None, cwd=H) -> int:
+def run_py(args: list, log_path=None, cwd=H, timeout: float = 1800.0) -> int:
     """파이썬 하위 프로세스(PYTHONUTF8=1). 출력은 log_path 에 저장하고 마지막 줄 몇 개만 화면에 보인다."""
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
-    r = subprocess.run([sys.executable, *map(str, args)], cwd=str(cwd), env=env, capture_output=True,
-                       text=True, encoding="utf-8", errors="replace")
-    text = (r.stdout or "") + (r.stderr or "")
+    try:
+        r = subprocess.run([sys.executable, *map(str, args)], cwd=str(cwd), env=env, capture_output=True,
+                           text=True, encoding="utf-8", errors="replace", timeout=timeout)
+        text = (r.stdout or "") + (r.stderr or "")
+        rc = r.returncode
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout if isinstance(e.stdout, str) else ((e.stdout or b"").decode("utf-8", errors="replace"))
+        err = e.stderr if isinstance(e.stderr, str) else ((e.stderr or b"").decode("utf-8", errors="replace"))
+        text = out + err + f"\n[시간 초과] {int(timeout)}초를 넘겨 종료했습니다.\n"
+        rc = 124
     if log_path:
         Path(log_path).parent.mkdir(parents=True, exist_ok=True)
         Path(log_path).write_text(text, encoding="utf-8")
     tail = "\n".join(text.strip().splitlines()[-6:])
     if tail:
         print(tail)
-    return r.returncode
+    return rc
 
 
 def report_checks(cmd: str, clip_id, checks, stats, inputs, clip_dir: Path, fixed_time=None, excluded: dict | None = None,

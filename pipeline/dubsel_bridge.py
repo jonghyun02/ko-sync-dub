@@ -21,6 +21,7 @@ import json
 import math
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -101,6 +102,8 @@ def int_to_ko(n: int) -> str:
         return "마이너스 " + int_to_ko(-n)
     if n == 0:
         return "영"
+    if n >= 10 ** 16:
+        return _read_digits(str(n))
     out = ""
     for unit, name in _BIG:
         d, n = divmod(n, unit)
@@ -110,17 +113,24 @@ def int_to_ko(n: int) -> str:
 
 
 _NUM_RE = re.compile(r"(?:(?<![\d가-힣A-Za-z])-)?(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)*(?:\s*%)?")
-_ACRONYM_KO = {
-    "AI": "에이아이", "LLM": "엘엘엠", "GPU": "지피유", "CPU": "씨피유", "VRAM": "브이램",
-    "RAM": "램", "API": "에이피아이", "SDK": "에스디케이", "UI": "유아이", "UX": "유엑스",
-    "URL": "유알엘", "USB": "유에스비", "HDMI": "에이치디엠아이", "LED": "엘이디", "OLED": "올레드",
-    "PC": "피씨", "OS": "오에스", "VR": "브이알", "AR": "에이알", "XR": "엑스알",
-    "CEO": "씨이오", "CTO": "씨티오", "CFO": "씨에프오", "NASA": "나사", "UN": "유엔",
-    "EU": "이유", "USA": "미국", "UK": "영국", "IT": "아이티", "SNS": "에스엔에스",
-    "TTS": "티티에스", "ASR": "에이에스알", "FPS": "에프피에스", "HD": "에이치디", "UHD": "유에이치디",
+_ACRONYM_UPPER_ONLY = {
+    "RAM": "램", "LED": "엘이디", "PC": "피씨", "OS": "오에스",
+    "VR": "브이알", "AR": "에이알", "XR": "엑스알", "UI": "유아이", "UX": "유엑스",
+    "UN": "유엔", "EU": "이유", "UK": "영국", "IT": "아이티", "HD": "에이치디",
 }
-_ACRONYM_RE = re.compile(
-    r"(?<![A-Za-z])(" + "|".join(sorted(_ACRONYM_KO, key=len, reverse=True)) + r")(?![A-Za-z])",
+_ACRONYM_CI = {
+    "AI": "에이아이", "LLM": "엘엘엠", "GPU": "지피유", "CPU": "씨피유", "VRAM": "브이램",
+    "API": "에이피아이", "SDK": "에스디케이", "URL": "유알엘", "USB": "유에스비",
+    "HDMI": "에이치디엠아이", "OLED": "올레드", "CEO": "씨이오", "CTO": "씨티오", "CFO": "씨에프오",
+    "NASA": "나사", "USA": "미국", "SNS": "에스엔에스", "TTS": "티티에스",
+    "ASR": "에이에스알", "FPS": "에프피에스", "UHD": "유에이치디",
+}
+_ACRONYM_KO = {**_ACRONYM_UPPER_ONLY, **_ACRONYM_CI}
+_ACRONYM_UPPER_RE = re.compile(
+    r"(?<![A-Za-z])(" + "|".join(sorted(_ACRONYM_UPPER_ONLY, key=len, reverse=True)) + r")(?![A-Za-z])",
+)
+_ACRONYM_CI_RE = re.compile(
+    r"(?<![A-Za-z])(" + "|".join(sorted(_ACRONYM_CI, key=len, reverse=True)) + r")(?![A-Za-z])",
     re.IGNORECASE,
 )
 
@@ -163,7 +173,8 @@ _PUNCT = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'", "—": "
 
 def clean_ko(text: str) -> tuple[str, str | None]:
     """번역문을 04 규칙에 맞춘다. (고친 글, 못 맞춘 까닭 또는 None)."""
-    raw = _ACRONYM_RE.sub(lambda m: _ACRONYM_KO[m.group(1).upper()], str(text or ""))
+    raw = _ACRONYM_UPPER_RE.sub(lambda m: _ACRONYM_UPPER_ONLY[m.group(1)], str(text or ""))
+    raw = _ACRONYM_CI_RE.sub(lambda m: _ACRONYM_CI[m.group(1).upper()], raw)
     t = numbers_to_ko(raw).translate(_PUNCT)
     t = " ".join(t.split())  # 줄바꿈·탭 제거
     if not HANGUL_RE.search(t):
@@ -278,16 +289,110 @@ def _rows_sha256(rows: list[dict]) -> str:
     return hashlib.sha256(raw).hexdigest()
 
 
-def _audio_info(path: Path) -> tuple[int, int | None]:
+def _wav_meta(path: Path) -> tuple[int, int, int | None]:
     try:
         import soundfile as sf
 
         info = sf.info(str(path))
         sr = int(info.samplerate)
+        ch = int(info.channels)
         dur_ms = int(round(info.frames * 1000 / sr)) if sr > 0 else None
-        return sr, dur_ms
+        return sr, ch, dur_ms
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        import wave
+
+        with wave.open(str(path), "rb") as wf:
+            sr = int(wf.getframerate())
+            ch = int(wf.getnchannels())
+            dur_ms = int(round(wf.getnframes() * 1000 / sr)) if sr > 0 else None
+            return sr, ch, dur_ms
     except Exception:  # noqa: BLE001  (01 의 sample_rate 는 기록용, dubsel 은 16 kHz 로 바꿔 읽는다)
-        return 16000, None
+        return 16000, 1, None
+
+
+def _audio_info(path: Path) -> tuple[int, int | None]:
+    sr, _, dur_ms = _wav_meta(path)
+    return sr, dur_ms
+
+
+def _stage_vocals(src: Path, dst: Path) -> int:
+    """vocals 파일을 clip 폴더 안으로 스테이징한다. 16 kHz 모노가 아니면 ffmpeg 로 변환해 K01-c 계약과 용량을 맞춘다."""
+    sr, ch, _ = _wav_meta(src)
+    if sr == 16000 and ch == 1:
+        _stage_file(src, dst)
+        return 16000
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    src_r = src.resolve()
+    marker = dst.with_name(f".{dst.name}.meta.json")
+    try:
+        s_st = src_r.stat()
+        if dst.is_file() and marker.is_file():
+            m = read_json(marker)
+            if (
+                isinstance(m, dict)
+                and m.get("src") == str(src_r)
+                and m.get("size") == s_st.st_size
+                and m.get("mtime_ns") == s_st.st_mtime_ns
+                and _wav_meta(dst)[:2] == (16000, 1)
+            ):
+                return 16000
+    except (OSError, json.JSONDecodeError, AttributeError):
+        pass
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp.wav")
+    try:
+        subprocess.run(
+            ["ffmpeg", "-v", "error", "-nostdin", "-y", "-i", str(src_r),
+             "-ac", "1", "-ar", "16000", "-c:a", "pcm_s16le", str(tmp)],
+            check=True,
+        )
+        for _ in range(40):
+            try:
+                os.replace(tmp, dst)
+                break
+            except PermissionError:
+                time.sleep(0.05)
+        else:
+            os.replace(tmp, dst)
+        try:
+            s_st = src_r.stat()
+            write_json(marker, {"src": str(src_r), "size": s_st.st_size, "mtime_ns": s_st.st_mtime_ns})
+        except OSError:
+            pass
+        return 16000
+    except (FileNotFoundError, subprocess.CalledProcessError, OSError):
+        tmp.unlink(missing_ok=True)
+        _stage_file(src_r, dst)
+        return sr
+
+
+def _stage_file(src: Path, dst: Path) -> None:
+    """src 파일을 clip 폴더 안 dst 로 안전하게 복사해 상대 경로 계약을 맞춘다."""
+    dst.parent.mkdir(parents=True, exist_ok=True)
+    src_r = src.resolve()
+    if dst.is_file():
+        try:
+            if dst.resolve() == src_r:
+                return
+            s_st, d_st = src_r.stat(), dst.stat()
+            if s_st.st_size == d_st.st_size and s_st.st_mtime_ns == d_st.st_mtime_ns:
+                return
+        except OSError:
+            pass
+    tmp = dst.with_name(f".{dst.name}.{os.getpid()}.tmp")
+    try:
+        shutil.copy2(src_r, tmp)
+        for _ in range(40):
+            try:
+                os.replace(tmp, dst)
+                return
+            except PermissionError:
+                time.sleep(0.05)
+        os.replace(tmp, dst)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def prepare(work: Path, vocals: Path | None = None, model: str | None = None) -> Path:
@@ -333,10 +438,17 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
         i["ctx_prev"] = [ko[x] for x in order[max(0, k - 2):k] if x in ko]
         i["ctx_next"] = [ko[x] for x in order[k + 1:k + 3] if x in ko]
 
-    write_json(clip / "01_asr.json", {"schema": "pstts.asr.v1", "clip_id": clip_id, "sample_rate": sr,
-                                      "vocals_path": str(vocals), "segments": segs})
+    vocals_rel = f"audio/{vocals.name}"
+    staged_sr = _stage_vocals(vocals, clip / vocals_rel)
+    write_json(clip / "01_asr.json", {"schema": "pstts.asr.v1", "clip_id": clip_id, "sample_rate": staged_sr,
+                                      "vocals_path": vocals_rel, "segments": segs})
     raw_ref = str(asr.get("ref_wav") or "").strip()
-    ref_str = str(Path(raw_ref)) if raw_ref else None
+    ref_str = None
+    if raw_ref:
+        ref_src = Path(raw_ref)
+        if ref_src.is_file():
+            ref_str = f"refs/{ref_src.name}"
+            _stage_file(ref_src, clip / ref_str)
     ref_row = next((r for r in rows if r["segment_id"] == asr.get("ref_segment")), None)
     speakers = list(dict.fromkeys(s["speaker_id"] for s in segs)) or [SPEAKER]
     ref_items = []
@@ -415,7 +527,8 @@ def run(work: Path, python: str | None = None, mock: bool = False, timeout: floa
         "--fixed-time", now_utc,
     ] + (["--mock"] if mock else [])
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", RUNS_DIR=str((clip_dir / "runs").resolve()))
-    env.pop("VIRTUAL_ENV", None)
+    for drop_key in ("VIRTUAL_ENV", "ANTHROPIC_API_KEY", "LANGSMITH_API_KEY"):
+        env.pop(drop_key, None)
     # dubsel 의 CometKiwi/LLM 이 맨 위 .env 키를 안정적으로 쓰도록 환경변수로 주입한다.
     for key in ("HF_TOKEN", "GEMINI_API_KEY", "OPENAI_API_KEY"):
         if not env.get(key) and (val := dotenv_value(key)):
@@ -435,17 +548,28 @@ def apply(work: Path, allow_mock: bool = False) -> list[dict]:
     if sc.get("mock") is not False and not allow_mock:
         raise RuntimeError("05 가 --mock(배관 시험) 결과라 넣지 않음. 그래도 넣으려면 --allow-mock")
     cur = read_json(work / "manifest_translate.json")["segments"]
-    if not any("dubsel" in r for r in cur):
-        write_json(work / SEG_BACKUP, {"segments": cur})
-    rows = _source_manifest(work)
+    already_applied = any("dubsel" in r for r in cur)
+    if already_applied:
+        rows = _source_manifest(work)
+    else:
+        rows = cur
     meta_p = work / CLIP_DIR / META_FILE
-    if meta_p.is_file():
-        want_sha = read_json(meta_p).get("manifest_sha256")
-        got_sha = _rows_sha256(rows)
-        if want_sha and got_sha != want_sha:
-            raise RuntimeError(
-                "manifest_translate.json 이 prepare 시점과 다릅니다. prepare/run 을 다시 실행한 뒤 apply 하세요."
-            )
+    if not meta_p.is_file():
+        raise RuntimeError(
+            f"prepare 메타데이터({META_FILE})가 없습니다. prepare/run 을 다시 실행한 뒤 apply 하세요."
+        )
+    try:
+        meta_doc = read_json(meta_p)
+    except (OSError, json.JSONDecodeError) as e:
+        raise RuntimeError(f"prepare 메타데이터({META_FILE})를 읽지 못했습니다: {e}") from e
+    want_sha = meta_doc.get("manifest_sha256") if isinstance(meta_doc, dict) else None
+    got_sha = _rows_sha256(rows)
+    if not want_sha or got_sha != want_sha:
+        raise RuntimeError(
+            "manifest_translate.json 이 prepare 시점과 다릅니다. prepare/run 을 다시 실행한 뒤 apply 하세요."
+        )
+    if not already_applied:
+        write_json(work / SEG_BACKUP, {"segments": cur})
     by_sid = {seg_id(r["segment_id"]): r for r in rows}
     done = {s["seg_id"]: s for s in sc.get("segments") or []}
 

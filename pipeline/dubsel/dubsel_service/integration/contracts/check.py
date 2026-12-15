@@ -127,15 +127,33 @@ def check_k01(asr_path: Path, media_path: Optional[Path] = None, refs_path: Opti
     _, problems = validate_data(doc)
     checks.append(chk("K01-a", problems))
 
+    # vocals_path 상대 경로 경계 선검증 (clip_bound 계산과 K01-c 에서 공유)
+    vp_err: list[str] = []
+    raw_vp = str(doc.get("vocals_path", "")) if isinstance(doc, dict) else ""
+    vp: Path | None = None
+    if raw_vp:
+        rel_p = Path(raw_vp)
+        base_r = asr_path.parent.resolve()
+        if rel_p.is_absolute():
+            vp_err.append(f"vocals_path 는 상대 경로여야 합니다: {raw_vp}")
+        else:
+            try:
+                cand = (base_r / rel_p).resolve()
+            except OSError:
+                cand = None
+            if cand is None or cand == base_r or not cand.is_relative_to(base_r):
+                vp_err.append(f"vocals_path 가 클립 폴더 밖을 가리킵니다: {raw_vp}")
+            else:
+                vp = cand
+
     # I3 clamp: 단어 end 가 클립 길이를 넘으면 클립 길이로 자르고 검사하며 stats 에 flag 로 남김(01 원본은 수정하지 않음)
     clip_bound = None
     try:
         if media_path and Path(media_path).is_file():
             _d = load_json(media_path).get("duration_ms")
             clip_bound = _d if _is_int(_d) else None
-        _vn = str(doc.get("vocals_path", "")) if isinstance(doc, dict) else ""
-        if clip_bound is None and _vn and (asr_path.parent / _vn).is_file():
-            _sr, _ch, _fr = wav_info(asr_path.parent / _vn)
+        if clip_bound is None and vp is not None and vp.is_file():
+            _sr, _ch, _fr = wav_info(vp)
             clip_bound = int(round(_fr * 1000 / _sr))
     except Exception:  # noqa: BLE001
         clip_bound = None
@@ -178,11 +196,13 @@ def check_k01(asr_path: Path, media_path: Optional[Path] = None, refs_path: Opti
             pw = w
     checks.append(chk("K01-b", v))
 
-    # c vocals 파일: 존재·16 kHz(I7)·모노
-    v, vocals_ms = [], None
-    vp = asr_path.parent / str(doc.get("vocals_path", "")) if isinstance(doc, dict) else None
-    if vp is None or not str(doc.get("vocals_path", "")) or not vp.is_file():
-        v.append(f"vocals 파일 없음: {doc.get('vocals_path') if isinstance(doc, dict) else None}")
+    # c vocals 파일: 존재·상대 경로 경계·16 kHz(I7)·모노
+    v, vocals_ms = list(vp_err), None
+    if vp is None:
+        if not v:
+            v.append(f"vocals 파일 없음: {doc.get('vocals_path') if isinstance(doc, dict) else None}")
+    elif not vp.is_file():
+        v.append(f"vocals 파일 없음: {raw_vp}")
     else:
         inputs[str(vp)] = sha256_file(vp)
         try:
@@ -270,7 +290,7 @@ def check_k02(asr_path: Path, meta_path: Path):
             if not _is_int(t):
                 v.append(f"{s.get('seg_id')}: t_ms={t!r}")
                 continue
-            if lo is not None and not (lo <= t < hi):
+            if _is_int(lo) and _is_int(hi) and not (lo <= t < hi):
                 v.append(f"{s.get('seg_id')}: t_ms={t} 가 [{lo},{hi}) 밖")
             if prev is not None and t <= prev:
                 v.append(f"{s.get('seg_id')}: t_ms 증가 아님 ({prev}→{t})")
@@ -413,9 +433,18 @@ def _count(it) -> dict:
 
 
 # ------------------------------------------------------------------ KB (B 반환)
+def _ffmpeg_env() -> dict:
+    import os
+    env = dict(os.environ)
+    for k in ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "LANGSMITH_API_KEY",
+              "HF_TOKEN", "HUGGING_FACE_HUB_TOKEN"):
+        env.pop(k, None)
+    return env
+
+
 def _ffmpeg_video_md5(p: Path) -> str:
-    r = subprocess.run(["ffmpeg", "-v", "error", "-i", str(p), "-map", "0:v", "-c", "copy", "-f", "md5", "-"],
-                       capture_output=True, text=True, encoding="utf-8")
+    r = subprocess.run(["ffmpeg", "-nostdin", "-v", "error", "-i", str(p), "-map", "0:v", "-c", "copy", "-f", "md5", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env=_ffmpeg_env())
     m = re.search(r"MD5=([0-9a-fA-F]{32})", r.stdout)
     if r.returncode != 0 or not m:
         raise RuntimeError(r.stderr.strip()[:200] or "md5 없음")
@@ -423,8 +452,8 @@ def _ffmpeg_video_md5(p: Path) -> str:
 
 
 def _true_peak_db(p: Path) -> float:
-    r = subprocess.run(["ffmpeg", "-nostats", "-i", str(p), "-af", "ebur128=peak=true", "-f", "null", "-"],
-                       capture_output=True, text=True, encoding="utf-8")
+    r = subprocess.run(["ffmpeg", "-nostdin", "-nostats", "-i", str(p), "-af", "ebur128=peak=true", "-f", "null", "-"],
+                       capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120, env=_ffmpeg_env())
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip()[:200] or f"ffmpeg 종료코드 {r.returncode}")
     m = re.findall(r"Peak:\s+(-?[\d.]+|-inf)\s+dBFS", r.stderr)
@@ -435,7 +464,8 @@ def _true_peak_db(p: Path) -> float:
 
 def _audio_stream_ms(p: Path) -> float:
     r = subprocess.run(["ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=duration",
-                        "-of", "default=nw=1:nk=1", str(p)], capture_output=True, text=True, encoding="utf-8")
+                        "-of", "default=nw=1:nk=1", str(p)], capture_output=True, text=True, encoding="utf-8",
+                       errors="replace", timeout=60, env=_ffmpeg_env())
     if r.returncode != 0:
         raise RuntimeError(r.stderr.strip()[:200] or f"ffprobe 종료코드 {r.returncode}")
     val = float(r.stdout.strip())
@@ -508,19 +538,23 @@ def check_kb(render_log_path: Path, remix_path: Optional[Path], script_path: Opt
     ratio = n_sil / len(items) if items else 0.0
     checks.append(chk("KB6", [] if ratio <= 0.10 else [f"silent 비율 {ratio:.3f} > 0.10 (참고)"], advisory=True))
     # KB7 표본 수
-    exp = media["duration_ms"] * 48
+    dur_ms = media.get("duration_ms") if isinstance(media, dict) else None
     v = []
-    targets = [Path(dub_dir) / "dub_vocals_48k.wav"] + sorted((Path(dub_dir) / "tracks").glob("*.wav"))
-    for t in targets:
-        if not t.is_file():
-            v.append(f"파일 없음: {t.name}")
-            continue
-        inputs[str(t)] = sha256_file(t)
-        sr, _, fr = wav_info(t)
-        if sr != 48000 or abs(fr - exp) > 1:
-            v.append(f"{t.name}: sr={sr}, 표본 {fr} (기대 {exp}±1)")
-    if not (Path(dub_dir) / "tracks").is_dir():
-        v.append("tracks/ 폴더 없음")
+    if not (_is_int(dur_ms) and dur_ms > 0):
+        v.append(f"media_info.duration_ms 누락/비정상: {dur_ms!r}")
+    else:
+        exp = dur_ms * 48
+        targets = [Path(dub_dir) / "dub_vocals_48k.wav"] + sorted((Path(dub_dir) / "tracks").glob("*.wav"))
+        for t in targets:
+            if not t.is_file():
+                v.append(f"파일 없음: {t.name}")
+                continue
+            inputs[str(t)] = sha256_file(t)
+            sr, _, fr = wav_info(t)
+            if sr != 48000 or abs(fr - exp) > 1:
+                v.append(f"{t.name}: sr={sr}, 표본 {fr} (기대 {exp}±1)")
+        if not (Path(dub_dir) / "tracks").is_dir():
+            v.append("tracks/ 폴더 없음")
     checks.append(chk("KB7", v))
     # KB8 영상 스트림 md5 (보고값 + 다시 계산)
     v = []
@@ -544,8 +578,10 @@ def check_kb(render_log_path: Path, remix_path: Optional[Path], script_path: Opt
     v, a_ms = [], None
     try:
         a_ms = _audio_stream_ms(Path(out_mp4))
-        if abs(a_ms - media["duration_ms"]) > 21:
-            v.append(f"output.mp4 오디오 {a_ms:.1f} ms, duration_ms {media['duration_ms']} (차 {abs(a_ms - media['duration_ms']):.1f} > 21)")
+        if not (_is_int(dur_ms) and dur_ms > 0):
+            v.append(f"media_info.duration_ms 누락/비정상: {dur_ms!r}")
+        elif abs(a_ms - dur_ms) > 21:
+            v.append(f"output.mp4 오디오 {a_ms:.1f} ms, duration_ms {dur_ms} (차 {abs(a_ms - dur_ms):.1f} > 21)")
     except Exception as e:  # noqa: BLE001
         v.append(f"길이 측정 실패: {e}")
     checks.append(chk("KB9", v, advisory=True))
@@ -608,7 +644,7 @@ def check_kb(render_log_path: Path, remix_path: Optional[Path], script_path: Opt
         "needs_reparaphrase_n": len(rl.get("needs_reparaphrase") or []),
         "lufs_dub_after_minus_orig": (remix["lufs_dub_after"] - remix["lufs_orig_vocals"]) if remix and
         _is_num(remix.get("lufs_dub_after")) and _is_num(remix.get("lufs_orig_vocals")) else None,
-        "recomputed_true_peak_dbtp": tp, "output_audio_ms": a_ms,
+        "recomputed_true_peak_dbtp": tp if (tp is not None and math.isfinite(tp)) else None, "output_audio_ms": a_ms,
         "note": "CER 0.15·silent 0.10 은 참고 기준: 합격·불합격 표현 금지",
     }
     return rl.get("clip_id", "unknown"), checks, stats, inputs
@@ -688,8 +724,16 @@ def main(argv=None) -> int:
             return 2
         clip_id, checks, stats, inputs = r
         rep = build_report(clip_id, args.cmd.upper(), checks, stats, inputs, D, args.fixed_time)
+        import os
         out = _p(args.out, D / f"contract_report_{args.cmd.upper()}.json")
-        out.write_text(json.dumps(rep, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
+        out.parent.mkdir(parents=True, exist_ok=True)
+        tmp = out.with_name(f".{out.name}.{os.getpid()}.tmp")
+        try:
+            tmp.write_text(json.dumps(rep, ensure_ascii=False, indent=2, allow_nan=False) + "\n", encoding="utf-8")
+            os.replace(tmp, out)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         for c in checks:
             tag = "SKIP" if c.get("skipped") else ("ok" if c["passed"] else ("WARN" if c.get("advisory") else "FAIL"))
             print(f"{c['id']:8s} {tag:5s} 위반 {c['n_violations']}" + (f"  {c['examples'][0]}" if c["examples"] and tag != "ok" else ""))

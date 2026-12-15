@@ -128,6 +128,7 @@ def fetch_front_asr() -> None:
     log("받아쓰기(WhisperX large-v3-turbo · VAD · wav2vec2 · nltk) 확인/받는 중")
     nltk_dir = _env_or("NLTK_DATA", "/data/cache/nltk_data")
     torch_home = _env_or("TORCH_HOME", "/data/cache/torch")
+    hf_home = _env_or("HF_HOME", "/data/cache/huggingface")
     code = (
         f"import os, sys; from pathlib import Path; sys.path.insert(0, {str(REPO_ROOT)!r})\n"
         "from pipeline.config import ASR_LANGUAGE, ASR_MODEL\n"
@@ -136,14 +137,6 @@ def fetch_front_asr() -> None:
         "    download_model(ASR_MODEL, local_files_only=True)\n"
         "except Exception:\n"
         "    download_model(ASR_MODEL)\n"
-        "ckpts = Path(" + repr(torch_home) + ") / 'hub' / 'checkpoints'\n"
-        "has_align = ASR_LANGUAGE == 'en' and ckpts.is_dir() and any(p.stat().st_size > 10_000_000 for p in ckpts.glob('wav2vec2*.pth'))\n"
-        "if not has_align:\n"
-        "    import whisperx\n"
-        "    whisperx.load_align_model(language_code=ASR_LANGUAGE, device='cpu')\n"
-        "import torch\n"
-        "from whisperx.vads.pyannote import load_vad_model\n"
-        "load_vad_model(torch.device('cpu'))\n"
         "import nltk\n"
         f"nltk_dir = {nltk_dir!r}\n"
         "if nltk_dir not in nltk.data.path: nltk.data.path.insert(0, nltk_dir)\n"
@@ -151,8 +144,38 @@ def fetch_front_asr() -> None:
         "    nltk.data.find('tokenizers/punkt_tab')\n"
         "except LookupError:\n"
         "    nltk.download('punkt_tab', download_dir=nltk_dir, quiet=True, raise_on_error=True)\n"
+        f"torch_root = Path({torch_home!r})\n"
+        "ckpts = torch_root / 'hub' / 'checkpoints'\n"
+        "has_align = False\n"
+        "if ASR_LANGUAGE == 'en':\n"
+        "    has_align = ckpts.is_dir() and any(p.stat().st_size > 10_000_000 for p in ckpts.glob('wav2vec2*.pth'))\n"
+        "else:\n"
+        "    from whisperx.alignment import DEFAULT_ALIGN_MODELS_HF, DEFAULT_ALIGN_MODELS_TORCH\n"
+        "    hf_repo = DEFAULT_ALIGN_MODELS_HF.get(ASR_LANGUAGE)\n"
+        "    if hf_repo:\n"
+        "        from huggingface_hub import snapshot_download\n"
+        "        try:\n"
+        "            snapshot_download(repo_id=hf_repo, local_files_only=True)\n"
+        "            has_align = True\n"
+        "        except Exception:\n"
+        "            has_align = False\n"
+        "    elif ASR_LANGUAGE in DEFAULT_ALIGN_MODELS_TORCH and ckpts.is_dir():\n"
+        "        tag = DEFAULT_ALIGN_MODELS_TORCH[ASR_LANGUAGE].lower()\n"
+        "        has_align = any(tag in p.name.lower() and p.stat().st_size > 10_000_000 for p in ckpts.glob('*.pt*'))\n"
+        "if not has_align:\n"
+        "    import whisperx\n"
+        "    whisperx.load_align_model(language_code=ASR_LANGUAGE, device='cpu')\n"
+        "has_vad = any(p.stat().st_size > 1_000_000 for p in torch_root.rglob('whisperx-vad-segmentation.bin')) if torch_root.is_dir() else False\n"
+        "if not has_vad:\n"
+        "    import torch\n"
+        "    from whisperx.vads.pyannote import load_vad_model\n"
+        "    load_vad_model(torch.device('cpu'))\n"
     )
-    subprocess.run([FRONT_PY, "-c", code], check=True, env=_sub_env(CUDA_VISIBLE_DEVICES=""))
+    subprocess.run(
+        [FRONT_PY, "-c", code],
+        check=True,
+        env=_sub_env(CUDA_VISIBLE_DEVICES="", HF_HOME=hf_home, TORCH_HOME=torch_home, NLTK_DATA=nltk_dir),
+    )
 
 
 def fetch_front_separator() -> None:
@@ -178,8 +201,13 @@ def main() -> int:
     def _on_term(_signum, _frame) -> None:
         raise SystemExit(143)
 
+    def _on_int(_signum, _frame) -> None:
+        raise SystemExit(130)
+
     if hasattr(signal, "SIGTERM"):
         signal.signal(signal.SIGTERM, _on_term)
+    if hasattr(signal, "SIGINT"):
+        signal.signal(signal.SIGINT, _on_int)
 
     ap = argparse.ArgumentParser()
     ap.add_argument("--what", choices=["lipsync", "all"], default="lipsync")

@@ -1,4 +1,4 @@
-# 한국어 더빙 서버를 도커로 띄우기. 순서와 설명은 README.md 의 "도커로 실행" 절.
+# 한국어 더빙 서버를 도커로 띄우기. 순서와 설명은 README.md 의 "실행" 절.
 #   docker compose pull && docker compose up -d     만들어 둔 이미지를 받아서 켜기
 #   docker compose up -d --build                    이 PC 에서 이미지를 만들어 켜기
 #   docker compose logs -f dub                      서버 로그(첫 실행은 가중치 받는 데 몇 분)

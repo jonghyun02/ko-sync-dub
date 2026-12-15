@@ -65,21 +65,21 @@ RUN apt-get update \
 # 1) viddub 환경(입모양 합성)
 COPY docker/conda/viddub.yml docker/conda/viddub-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    --mount=type=cache,target=/opt/conda/pkgs \
+    --mount=type=cache,target=/opt/conda/pkgs,sharing=locked \
     conda env create -f /build/docker/conda/viddub.yml \
  && conda clean -y --index-cache --tempfiles
 
 # 2) moss 환경(목소리 합성)
 COPY docker/conda/moss.yml docker/conda/moss-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    --mount=type=cache,target=/opt/conda/pkgs \
+    --mount=type=cache,target=/opt/conda/pkgs,sharing=locked \
     conda env create -f /build/docker/conda/moss.yml \
  && conda clean -y --index-cache --tempfiles
 
 # 3) front 환경(분리·받아쓰기 — audio-separator 의 Linux diffq Cython 빌드를 위해 같은 층에서 build-essential 설치·제거)
 COPY docker/conda/front.yml docker/conda/front-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    --mount=type=cache,target=/opt/conda/pkgs \
+    --mount=type=cache,target=/opt/conda/pkgs,sharing=locked \
     apt-get update \
  && apt-get install -y --no-install-recommends build-essential \
  && conda env create -f /build/docker/conda/front.yml \
@@ -90,7 +90,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # 4) dub 환경
 COPY docker/conda/dub.yml docker/conda/dub-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    --mount=type=cache,target=/opt/conda/pkgs \
+    --mount=type=cache,target=/opt/conda/pkgs,sharing=locked \
     conda env create -f /build/docker/conda/dub.yml \
  && conda clean -y --index-cache --tempfiles \
  && rm -rf /build
@@ -138,7 +138,6 @@ COPY --from=viddub-src /opt/VidDub /opt/VidDub
 # 6) 코드(가장 자주 바뀜). 필요한 폴더만 넣는다(.dockerignore 가 그 안의 비밀·작업 폴더를 한 번 더 뺀다)
 COPY server /app/server
 COPY pipeline /app/pipeline
-COPY extension /app/extension
 COPY docker /app/docker
 # 윈도에서 받은 저장소(줄 끝 CRLF)로 빌드해도 셸 스크립트가 돌게 줄 끝을 고친다
 RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/viddub-python /app/docker/moss-python /app/docker/front-python \

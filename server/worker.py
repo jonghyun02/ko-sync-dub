@@ -222,7 +222,8 @@ def ffprobe_json(path: Path) -> dict:
     try:
         out = subprocess.run(
             ["ffprobe", "-v", "error", "-show_streams", "-show_format", "-of", "json", str(path)],
-            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30)
+            capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=30,
+            env=_non_llm_env(strip_hf=True))
     except subprocess.TimeoutExpired as e:
         raise StageError(f"미디어 분석(ffprobe) 시간 초과: {path.name}") from e
     if out.returncode != 0:
@@ -333,6 +334,7 @@ def stage_download(job: dict, work: Path, st: dict, prog: Progress, *, force: bo
         src = out_dir / "source.mp4"
         trim = ["-ss", str(start)] + (["-t", str(end - start)] if end else [])
         run_ffmpeg([*trim, "-i", str(full), "-map", "0:v:0", "-map", "0:a:0",
+                    "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
                     "-c:v", "libx264", "-crf", "17", "-preset", "veryfast", "-pix_fmt", "yuv420p",
                     "-c:a", "aac", "-b:a", "192k", "-movflags", "+faststart", str(src)],
                    error_context="구간 자르기")
@@ -469,6 +471,8 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
     for stale_dubsel in (
         work / "s3b_dubsel" / "dubsel" / "05_script_final.json",
         work / "s3b_dubsel" / "dubsel" / "03_analysis.json",
+        work / "s3b_dubsel" / "a_return" / "04_translation.json",
+        work / "s3b_dubsel" / "a_return" / "04_translation_failed.json",
         work / "s3b_dubsel" / "bridge_meta.json",
     ):
         stale_dubsel.unlink(missing_ok=True)
