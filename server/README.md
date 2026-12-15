@@ -146,7 +146,6 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 | `DUBAPP_CLAUDE_AGENT_EFFORT` | `medium`(Claude API 의 `output_config.effort`: low·medium·high·xhigh·max) |
 | `DUBAPP_JOBS_DIR` | `/data/jobs`(이미지가 정함, 볼륨 `jobs`) |
 | `DUBAPP_MODELS_DIR` | `/data/cache/models`(이미지가 정함, 볼륨 `cache`) |
-| `DUB_FETCH_MODELS`(`.env`) | `lipsync`(기본 약 25.5GB) / `all`(약 19GB 추가 프리페치) / `none` |
 | `DUBAPP_GPU_BUSY_MIB` | 5000 (다른 작업이 GPU 를 이보다 많이 쓰면 시작하지 않음) |
 | `DUBAPP_VIDDUB_DIR` | `/opt/VidDub`(이미지가 정함) |
 | `DUBAPP_VIDDUB_WEIGHTS` | `/data/cache/viddub`(이미지가 정함, 볼륨 `cache`, 약 25.5GB) |

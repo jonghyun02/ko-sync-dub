@@ -210,7 +210,7 @@ def main() -> int:
         signal.signal(signal.SIGINT, _on_int)
 
     ap = argparse.ArgumentParser()
-    ap.add_argument("--what", choices=["lipsync", "all"], default="lipsync")
+    ap.add_argument("--what", choices=["lipsync", "all"], default="all")
     args = ap.parse_args()
     steps = [fetch_viddub]
     if args.what == "all":

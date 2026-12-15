@@ -9,7 +9,7 @@ name: ko-sync-dub
 
 services:
   dub:
-    image: ${DUB_IMAGE:-ghcr.io/jonghyun02/ko-sync-dub:latest}
+    image: ghcr.io/ku-soft-team5/ko-sync-dub:1.0
     build:
       context: .
       target: full
@@ -46,7 +46,7 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 60m   # 첫 실행은 가중치(lipsync 약 25.5GB / all 약 44.5GB)를 받은 뒤에 서버가 뜬다
+      start_period: 60m   # 첫 실행은 모든 가중치(약 44.5GB)를 받은 뒤에 서버가 뜬다
     restart: unless-stopped
 
 volumes:

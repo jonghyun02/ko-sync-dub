@@ -24,7 +24,7 @@
 - **윈도**: Docker Desktop(WSL 2 기반)과 NVIDIA 드라이버. 확인 명령 `docker run --rm --gpus all ubuntu nvidia-smi` 에 그래픽카드가 나오면 된다.
 - **리눅스**: Docker Engine 과 NVIDIA Container Toolkit.
 - 그래픽카드 메모리: 입모양까지 하려면 16~20GB 이상(VidDub 안내 기준). 입모양을 끄면 12GB 이상 권장(MOSS-TTS 4B 가중치 약 7.8GiB). 단계별로 따로 쓴다.
-- 디스크: 이미지와 모델 캐시를 합쳐 약 55~75GB(`lipsync` 기본 약 55GB, `DUB_FETCH_MODELS=all` 포함 약 75GB).
+- 디스크: 이미지와 모델 캐시를 합쳐 약 75GB.
 - Claude API 키(번역·대화 에이전트가 씀, [Claude Console](https://console.anthropic.com)).
 
 ## 처음 한 번
@@ -32,10 +32,9 @@
 1. 저장소를 받는다(`compose.yaml` 이 필요하다).
 2. 저장소 루트에 `.env` 파일을 만들고 `ANTHROPIC_API_KEY=키` 를 적는다. `.env` 는 git 과 이미지에 들어가지 않는다.
 3. 이미지를 받는다: `docker compose pull`. 레지스트리에 아직 없거나 직접 만들려면 `docker compose build`(약 30~60분).
-4. 켠다: `docker compose up -d`. 첫 실행은 입모양 가중치(약 25.5GB)를 받은 뒤 서버가 뜬다. `docker compose logs -f dub` 에 `더빙 서버 준비` 가 나오고 `docker compose ps` 의 상태가 `healthy` 면 준비된 것이다.
+4. 켠다: `docker compose up -d`. 첫 실행은 모든 모델(입모양 약 25.5GB, 목소리·받아쓰기·분리·자막 검색 약 19GB)을 받은 뒤 서버가 뜬다. `docker compose logs -f dub` 에 `더빙 서버 준비` 가 나오고 `docker compose ps` 의 상태가 `healthy` 면 준비된 것이다.
 5. 크롬 확장은 예전과 같다. `chrome://extensions` 에서 개발자 모드를 켜고 `extension` 폴더를 올린다. 서버 주소는 기본값(127.0.0.1:8765) 그대로 둔다.
 
-첫 작업 때 목소리(MOSS-TTS 4B)·받아쓰기·분리 모델(약 19GB)을 받느라 오래 걸린다. 시연 전에 미리 받아 두려면 `.env` 에 `DUB_FETCH_MODELS=all` 을 넣고 다시 켠다.
 
 ## 컨테이너 안에서 conda 쓰기
 

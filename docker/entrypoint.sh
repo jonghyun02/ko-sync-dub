@@ -1,8 +1,6 @@
 #!/usr/bin/env bash
-# 컨테이너 시작: 모델 가중치가 볼륨에 없으면 먼저 받고(다음부터는 건너뜀) 명령을 실행한다.
-#   DUB_FETCH_MODELS=lipsync  립싱크(VidDub) 가중치만(기본, 약 25.5GB)
-#   DUB_FETCH_MODELS=all      분리·받아쓰기·목소리·자막 검색 모델까지 미리(첫 작업이 빨라짐, 약 19GB 더)
-#   DUB_FETCH_MODELS=none     받지 않음(첫 작업 때 그 자리에서 받음)
+# 컨테이너 시작: 모든 모델 가중치(립싱크·분리·받아쓰기·목소리·자막 검색)가 볼륨에 없으면 먼저 받고
+# (다음부터는 건너뜀) 명령을 실행한다. 작업 도중에 모델을 받느라 멈춰 보이지 않게 늘 전부 미리 받는다.
 set -uo pipefail
 
 # root 로 기동된 경우 볼륨 소유권을 정리한 뒤 비-root(dubapp)로 권한을 낮춰 이어서 실행한다
@@ -32,16 +30,8 @@ for dir in /data/jobs /data/cache; do
   fi
 done
 
-what="${DUB_FETCH_MODELS:-lipsync}"
-case "$what" in
-  lipsync|all|none) ;;
-  *)
-    echo "[오류] DUB_FETCH_MODELS 값('$what')이 올바르지 않습니다(lipsync, all, none 중 하나)." >&2
-    exit 1
-    ;;
-esac
-if [ "$what" != "none" ]; then
-  python -X utf8 /app/docker/fetch_models.py --what "$what" &
+{
+  python -X utf8 /app/docker/fetch_models.py --what all &
   fetch_pid=$!
   trap 'kill -TERM "$fetch_pid" 2>/dev/null || true; wait "$fetch_pid" 2>/dev/null || true; exit 143' TERM
   # 비대화형 셸 백그라운드 프로세스는 SIGINT 를 무시(SIG_IGN)하므로 INT 수신 시 SIGTERM 으로 종료시킨다
@@ -55,5 +45,5 @@ if [ "$what" != "none" ]; then
   if [ "$fetch_rc" -ne 0 ]; then
     echo "[경고] 모델을 다 받지 못했습니다(exit $fetch_rc). 서버는 켜고, 빠진 모델은 작업할 때 다시 받습니다." >&2
   fi
-fi
+}
 exec "$@"

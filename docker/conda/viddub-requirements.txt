@@ -1,6 +1,7 @@
 # pip packages of the 'viddub' conda env (VidDub two-step lip sync), read by viddub.yml.
 # Inference subset of VidDub requirements.txt, resolved for Linux / Python 3.11 (2026-12-15).
-# Removed: pytest, tensorboard, lpips, python-speech-features (training and tests only).
+# Removed: pytest, tensorboard, lpips (training and tests only).
+# python-speech-features stays: inference imports it (data/s01_analyze.py MFCC).
 # opencv: mediapipe needs opencv-contrib-python, so the headless build is left out (both write the same cv2 folder).
 # Keep this file ASCII.
 --extra-index-url https://download.pytorch.org/whl/cu126
@@ -54,6 +55,7 @@ psutil==7.2.2
 pycparser==3.12
 pyparsing==3.3.3
 python-dateutil==4.0.0
+python-speech-features==0.6
 pyyaml==6.0.5
 regex==2026.12.10
 requests==2.34.2

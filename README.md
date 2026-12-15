@@ -35,7 +35,7 @@
 
 ## 실행
 
-준비물: NVIDIA 그래픽카드(입모양까지 하려면 VidDub 안내 기준 16~20GB 이상, 입모양을 끄면 12GB 이상 권장), Docker Desktop(윈도는 WSL 2 기반), Claude API 키, 디스크 약 55~75GB(`DUB_FETCH_MODELS=all` 시 약 75GB).
+준비물: NVIDIA 그래픽카드(입모양까지 하려면 VidDub 안내 기준 16~20GB 이상, 입모양을 끄면 12GB 이상 권장), Docker Desktop(윈도는 WSL 2 기반), Claude API 키, 디스크 약 75GB.
 
 ### 처음 한 번 (이 순서대로 입력)
 
@@ -54,7 +54,7 @@ notepad .env
 # 4. 이미지 받기(또는 직접 빌드: docker compose build, 약 30~60분)
 docker compose pull
 
-# 5. 서버 켜기(첫 실행은 입모양 가중치 약 25.5GB 를 받은 뒤 뜸)
+# 5. 서버 켜기(첫 실행은 모든 모델 약 44.5GB 를 받은 뒤 뜸)
 docker compose up -d
 
 # 6. 준비 확인: 로그에 '더빙 서버 준비'가 나오면 Ctrl+C 로 빠져나옴
@@ -64,7 +64,6 @@ docker compose logs -f dub
 7. 크롬에서 `chrome://extensions` 를 열고 오른쪽 위 **개발자 모드**를 켠 뒤, **압축해제된 확장 프로그램을 로드합니다** 로 저장소의 `extension` 폴더를 고른다.
 8. 유튜브 영상 오른쪽 아래 **한국어 더빙** 버튼을 눌러 사이드 패널을 열고, 구간·입모양을 고른 뒤 가운데 마이크를 누른다.
 
-첫 더빙 작업은 목소리(MOSS-TTS 4B)·받아쓰기·분리 모델(약 19GB)을 받느라 오래 걸린다. 미리 받아 두려면 `.env` 의 `DUB_FETCH_MODELS=all` 로 바꾸고 `docker compose up -d` 를 다시 입력한다.
 
 ### 다음부터
 
