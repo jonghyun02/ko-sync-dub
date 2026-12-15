@@ -484,6 +484,8 @@ def face_prep_launch(work: Path, st: dict) -> dict:
     """얼굴 전처리를 따로 띄운다(face_prep.py, 이미 됐거나 돌고 있으면 그대로). 그래프의 face_prep_start·face_prep 가 부른다."""
     import face_prep
 
+    if BASE_ENV.get("DUBAPP_LR_ASD_DIR"):
+        return {"status": "off", "why": "LR-ASD selects faces during lipsync"}
     env = dict(BASE_ENV, HF_HUB_DISABLE_SYMLINKS_WARNING="1")
     return face_prep.launch(work, st, env)
 
@@ -560,7 +562,8 @@ def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
                          "도커는 docker compose logs dub 에서 모델 받기 오류를 봅니다). "
                          "없음: " + "; ".join(lack))
     # 대본 확인 동안(또는 목소리 합성과 나란히) 따로 돌던 얼굴 전처리가 아직이면 끝나기를 기다린다
-    st["face_prep"] = face_prep_wait(work, st, prog)
+    asd_root = BASE_ENV.get("DUBAPP_LR_ASD_DIR")
+    st["face_prep"] = {"status": "off", "why": "LR-ASD"} if asd_root else face_prep_wait(work, st, prog)
     print(f"[얼굴 전처리] {st['face_prep']}", flush=True)
     prog.update(0.0, "더빙 목소리 트랙 만드는 중")
     vocals = build_dub_vocals(work, st)
@@ -578,7 +581,12 @@ def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
            "--video", str(Path(st["input_video"]).resolve()), "--audio", str(vocals.resolve()),
            "--out", str(ls_out.resolve()), "--work", str(ls_work.resolve()),
            "--config", LATENTSYNC_CONFIG, "--ckpt", LATENTSYNC_CKPT]
-    if use_cache:
+    if asd_root:
+        cmd += ["--asd-root", str(Path(asd_root).resolve()),
+                "--asd-audio", str(Path(st["vocals_wav"]).resolve()),
+                "--asd-cache", str(ls_work.parent.resolve()),
+                "--asd-manifest", str((work / "manifest_mix.json").resolve())]
+    elif use_cache:
         cmd += ["--face-cache", str(cache.resolve())]
     # 작은 화면은 얼굴도 작아서 기준을 낮춘다(360p 강연에서 38%→78%). 세로 영상(쇼츠)은 가로 폭이 짧은 변
     cmd += face_prep.min_face_args(st)

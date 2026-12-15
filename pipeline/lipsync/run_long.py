@@ -156,7 +156,19 @@ def main():
     ap.add_argument("--synced-name", default="video_synced.mp4")
     ap.add_argument("--frame-log", default="", help="분석용: 입을 합성한 프레임 번호를 json 으로 남김(비우면 안 남김)")
     ap.add_argument("--face-cache", default="", help="prep_faces.py 캐시 폴더(맞으면 얼굴 검출을 건너뜀)")
+    ap.add_argument("--asd-root", help="LR-ASD repository with weight/pretrain_AVA.model")
+    ap.add_argument("--asd-audio", help="Original aligned vocal track")
+    ap.add_argument("--asd-cache", help="Persistent directory for video face tracks")
+    ap.add_argument("--asd-mode", choices=("auto", "legacy", "context"),
+                    default=os.environ.get("DUBAPP_ASD_MODE", "auto"),
+                    help="Auto enables context with the buffalo_l face embedding model")
+    ap.add_argument("--asd-manifest", help="Stage 5 segment manifest")
     args = ap.parse_args()
+    asd_args = (args.asd_root, args.asd_audio, args.asd_manifest)
+    if any(asd_args) and not all(asd_args):
+        ap.error("--asd-root, --asd-audio and --asd-manifest must be supplied together")
+    if args.asd_root:
+        args.face_cache = ""  # The single-face cache discarded all other candidates.
     if (args.min_face_w, args.min_face_h) != (50, 80):
         patch_face_size(args.min_face_w, args.min_face_h)
 
@@ -237,6 +249,13 @@ def main():
     feat = audio_encoder.audio2feat(audio16)
     chunks = audio_encoder.feature2chunks(feature_array=feat, fps=25)
     n_total = min(n_video, len(chunks))
+    targets = None
+    if args.asd_root:
+        from active_speaker import select
+        targets = select(video25, n_total, ip.face_detector, args, audio16)
+        ip.face_detector = lambda frame: selected_face
+        previous = None
+        print(f"LR-ASD selected {len(targets)}/{n_total} frames", flush=True)
     print(f"영상 프레임 {n_video}, 소리 조각 {len(chunks)}, 처리 {n_total}", flush=True)
 
     scheduler.set_timesteps(args.steps, device=device)
@@ -322,6 +341,13 @@ def main():
             stats["frames_done"] += 1
             continue
         frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+        if targets is not None:
+            current, selected_face = targets.get(gi, (None, (None, None)))
+            if previous != current:
+                flush()
+                restorer.p_bias = None
+                in_run = False
+            previous = current
         try:
             face, box, aff = affine_transform(gi) if affine_transform else ip.affine_transform(frame)
         except RuntimeError:

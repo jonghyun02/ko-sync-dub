@@ -11,6 +11,22 @@ ROOT = Path(__file__).resolve().parents[1]
 
 @unittest.skipUnless(shutil.which("ffmpeg") and shutil.which("ffprobe"), "requires FFmpeg")
 class VidDubJobTest(unittest.TestCase):
+    def test_chin_requires_a_single_protection_mode(self):
+        command = [sys.executable, str(ROOT / "pipeline/lipsync/viddub_job.py")]
+        help_text = subprocess.check_output([*command, "--help"], text=True)
+        self.assertIn("--protect-chin", help_text)
+        with tempfile.TemporaryDirectory() as tmp:
+            out = Path(tmp) / "run"
+            for flag in ("--protect-profile", "--protect-jaw", "--keep-jaw"):
+                with self.subTest(flag=flag):
+                    result = subprocess.run(
+                        [*command, "--job", tmp, "--out-dir", str(out), "--protect-chin", flag],
+                        capture_output=True, text=True,
+                    )
+                    self.assertEqual(result.returncode, 2)
+                    self.assertIn(flag, result.stderr)
+                    self.assertFalse(out.exists())
+
     def test_reuse_render_and_mux_without_changing_job(self):
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)
