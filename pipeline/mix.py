@@ -599,8 +599,10 @@ def mix_timeline_audio(
             mix_graph = (
                 f"[0:a]volume={options.bgm_volume:.3f}[bed];"
                 f"[1:a]volume={options.vocal_volume:.3f},asplit=2[vox_mix][vox_sc];"
-                f"[bed][vox_sc]sidechaincompress=threshold=0.02:ratio=4:attack=25:release=250:makeup=1[ducked];"
-                f"[ducked][vox_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                # Keep the sidechain alive through the last partial BGM block.
+                f"[vox_sc]apad=pad_dur=0.5[control];"
+                f"[bed][control]sidechaincompress=threshold=0.02:ratio=4:attack=25:release=250:makeup=1[ducked];"
+                f"[ducked][vox_mix]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,"
                 f"alimiter=limit=0.95[aout]"
             )
         else:

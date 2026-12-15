@@ -143,12 +143,13 @@ def _source_manifest(work: Path) -> list[dict]:
 
 
 def _vocals(work: Path) -> Path:
-    res = work / "s1_preprocess" / "roformer" / "result.json"
-    if res.is_file():
+    """분리 결과 s1_preprocess/<방식>/result.json(roformer·htdemucs) 중 가장 최근 것의 목소리."""
+    found = sorted((work / "s1_preprocess").glob("*/result.json"), key=lambda p: p.stat().st_mtime, reverse=True)
+    for res in found:
         v = Path(read_json(res).get("vocals") or "")
         if v.is_file():
             return v.resolve()
-    raise FileNotFoundError(f"분리한 목소리를 못 찾음: {res} (--vocals 로 알려 주세요)")
+    raise FileNotFoundError(f"분리한 목소리를 못 찾음: {work / 's1_preprocess'}/*/result.json (--vocals 로 알려 주세요)")
 
 
 def _sample_rate(path: Path) -> int:
@@ -293,7 +294,7 @@ def main() -> int:
         p = sub.add_parser(name)
         p.add_argument("--work", type=Path, required=True, help="작업의 work 폴더(manifest_translate.json 이 있는 곳)")
         if name in ("prepare", "all"):
-            p.add_argument("--vocals", type=Path, default=None, help="분리한 목소리(기본: s1_preprocess/roformer/result.json)")
+            p.add_argument("--vocals", type=Path, default=None, help="분리한 목소리(기본: s1_preprocess/<방식>/result.json 중 최근 것)")
         if name in ("run", "all"):
             p.add_argument("--python", default=None, help="dubsel 환경 파이썬(기본: DUBSEL_PY, 없으면 지금 파이썬)")
             p.add_argument("--mock", action="store_true", help="LLM·CometKiwi 없이 배관만 시험")

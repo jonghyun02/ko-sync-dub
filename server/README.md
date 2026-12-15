@@ -160,6 +160,7 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 | `DUBAPP_LATENTSYNC_RUNNER`, `DUBAPP_LATENTSYNC_PREP` | `pipeline/lipsync/` 의 실행 도구 |
 | `DUBAPP_FRONT_PY` | `/usr/local/bin/front-python`(conda 환경 front 로 실행, 이미지가 정함): 분리·받아쓰기 |
 | `DUBAPP_SEPARATOR_MODELS` | `/root/.cache/audio-separator`(이미지가 정함, RoFormer 모델 파일 약 0.9GB) |
+| `DUBAPP_SEPARATOR` | `roformer`(Mel-Band RoFormer). `htdemucs` 면 Demucs v4(dubsel 과 같은 모델)로 나누고 목소리 아닌 세 갈래를 더해 배경음으로 쓴다. 결과는 `s1_preprocess/<방식>/` |
 | `DUBAPP_MOSS_PY` | `/usr/local/bin/moss-python`(conda 환경 moss 로 실행, 이미지가 정함) |
 | `DUBAPP_MOSS_MODEL`, `DUBAPP_MOSS_CODEC` | `OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5`, `OpenMOSS-Team/MOSS-Audio-Tokenizer-v2`(HF 이름이면 처음 쓸 때 받음, 폴더 경로도 됨) |
 

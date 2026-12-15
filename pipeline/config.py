@@ -21,8 +21,14 @@ WORKSPACE_SUBDIRS = [
 
 KOREAN_SPS = 4.9
 
-# 앞단(앞단 환경에서 실행): 분리 Mel-Band RoFormer, 받아쓰기 WhisperX large-v3-turbo + 낱말 정렬
-SEPARATOR_MODEL = "vocals_mel_band_roformer.ckpt"   # Kimberley Jensen 의 보컬 모델(audio-separator 가 받음)
+# 앞단(앞단 환경에서 실행): 분리 Mel-Band RoFormer(기본) 또는 htdemucs, 받아쓰기 WhisperX large-v3-turbo + 낱말 정렬
+# 분리 방식 → (audio-separator 모델 파일, 화면 이름). 서버는 DUBAPP_SEPARATOR 로 고른다(server/config.py).
+SEPARATORS = {
+    "roformer": ("vocals_mel_band_roformer.ckpt", "Mel-Band RoFormer"),  # Kimberley Jensen 의 보컬 모델
+    "htdemucs": ("htdemucs.yaml", "htdemucs"),  # Demucs v4(4갈래: 목소리·드럼·베이스·나머지), dubsel 이 쓰는 모델
+}
+DEFAULT_SEPARATOR = "roformer"
+SEPARATOR_MODEL = SEPARATORS[DEFAULT_SEPARATOR][0]
 ASR_MODEL = "large-v3-turbo"   # faster-whisper 가 mobiuslabsgmbh/faster-whisper-large-v3-turbo 로 받음
 ASR_LANGUAGE = "en"
 ASR_BATCH = 16
