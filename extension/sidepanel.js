@@ -32,6 +32,7 @@ const P = {
   followed: '',        // 진행 중인 작업을 유튜브 버튼에도 붙였는지
   server: KSD_LOCAL_SERVER,
   subs: false,
+  restore: null,       // 방금 취소한 작업 { vid, start, end, lipsync }: 시작 전 화면 선택칸에 다시 채운다
   lastState: {},       // 작업·입모양별 마지막으로 본 상태: 진행 중 → 완료로 바뀌는 순간 새 탭을 연다
 };
 
@@ -154,9 +155,17 @@ async function load() {
     P.view = null;
     $('startIn').value = $('endIn').value = '';  // 다른 영상의 시각을 끌고 가지 않게
     if (what?.mode === 'idle') {
-      $('opts').elements.range.value = 'all';
-      $('partRow').hidden = true;
+      const back = P.restore?.vid === what.video.vid ? P.restore : null;  // 방금 취소한 작업의 구간
+      const part = !!back && (back.start > 0 || back.end != null);
+      $('opts').elements.range.value = part ? 'part' : 'all';
+      $('partRow').hidden = !part;
+      if (part) {
+        $('startIn').value = fmt(back.start);
+        $('endIn').value = back.end != null ? fmt(back.end) : '';
+      }
+      if (back) $('lipsyncIn').checked = back.lipsync;
     }
+    if (what?.mode !== 'job' || P.restore?.vid !== vidOf(what.job.id)) P.restore = null;
   }
   if (!what || what.mode === 'idle') {
     P.mode = what ? 'idle' : null;
@@ -507,7 +516,15 @@ async function cancelDub() {
   } else {
     chrome.runtime.sendMessage({ type: 'ksd-unwatch', job_id: job.id, lipsync: !!job.lipsync }).catch(() => {});
   }
-  sendTo(job.tabId, { type: 'ksd-attach', job_id: job.id, lipsync: !!job.lipsync });
+  if (r.data?.state === 'done') {
+    sendTo(job.tabId, { type: 'ksd-attach', job_id: job.id, lipsync: !!job.lipsync });
+    load();
+    return;
+  }
+  // 취소됐으면 시작 전 화면(영상 전체·일부분 선택)으로 돌아간다. 취소한 구간·입모양은 선택칸에 그대로 채워 둔다
+  const m = /_(\d+)-(\d+|end)$/.exec(job.id);
+  if (m) P.restore = { vid: vidOf(job.id), start: +m[1], end: m[2] === 'end' ? null : +m[2], lipsync: !!job.lipsync };
+  if (job.tabId != null) await sendTo(job.tabId, { type: 'ksd-detach', job_id: job.id, lipsync: !!job.lipsync });
   load();
 }
 

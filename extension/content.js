@@ -294,6 +294,19 @@
         .then((st) => sendResponse({ ok: !!st }))
         .catch(() => sendResponse({ ok: false }));
       return true;
+    } else if (msg.type === 'ksd-detach') {
+      // 사이드 패널에서 취소함: 이 탭을 작업 없는 상태로 되돌려 패널이 시작 전 화면(구간 선택)으로 가게 한다
+      if (S.job?.id === msg.job_id && !!S.job.lipsync === !!msg.lipsync) {
+        S.attachSeq += 1;  // 비행 중인 attachById 가 다시 붙이지 않게
+        S.job = null;
+        S.result = null;
+        stopPoll();
+        closeOverlay();
+        setBtn(null);
+        reportCurrent(null);
+      }
+      sendResponse({ ok: true });
+      return false;
     }
     return false;
   });
