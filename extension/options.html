@@ -31,7 +31,7 @@
 
     <label class="f" for="server">서버 주소</label>
     <input id="server" type="text" spellcheck="false" placeholder="예: desktop, 100.101.102.103, http://desktop.tail1234.ts.net:8765">
-    <div class="hint">포트를 빼면 8765 로 씁니다. 비우면 <span id="fallback"></span> 를 씁니다.</div>
+    <div class="hint">이름이나 주소만 적으면 http, 포트 8765 로 씁니다. 비우면 <span id="fallback"></span> 를 씁니다.</div>
 
     <label class="check"><input id="autoOpen" type="checkbox"> 더빙이 끝나면 결과 화면을 새 탭으로 열기</label>
 
@@ -40,8 +40,8 @@
       <button id="test">연결 시험만</button>
       <button id="local">이 PC(127.0.0.1)로 되돌리기</button>
     </div>
-    <div id="status" hidden></div>
-    <p class="hint">서버 주소를 바꾼 뒤에는 열려 있는 유튜브 탭을 새로고침하세요.
+    <div id="status" role="status" aria-live="polite" hidden></div>
+    <p class="hint">서버 주소를 바꾸면 열려 있는 유튜브 탭에 자동으로 다시 연결됩니다.
       노트북에서 쓸 주소는 데스크톱 더빙 서버 창에 나옵니다.</p>
   </div>
   <script src="settings.js"></script>

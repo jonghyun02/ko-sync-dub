@@ -78,7 +78,10 @@ else:
 def parse_proc_stat(stat: bytes) -> int | None:
     """/proc/<pid>/stat 내용에서 시작 틱(22번째 칸). 끝났는데 부모가 아직 거두지 않은(좀비) 프로세스면 None."""
     # 2번째 칸(실행 파일 이름)에 공백·괄호가 들어갈 수 있어 마지막 ')' 뒤부터 센다. fields[0] 이 3번째 칸(상태)
-    fields = stat[stat.rfind(b")") + 2:].split()
+    rp = stat.rfind(b")")
+    if rp < 0:
+        return None
+    fields = stat[rp + 2:].split()
     if len(fields) < 20 or fields[0] in (b"Z", b"X", b"x"):
         return None
     return int(fields[19])
@@ -95,7 +98,10 @@ def kill_tree(pid: int) -> None:
     if pid <= 1:
         return  # 0 은 자기 그룹, 1 은 PID 1(tini) 그룹을 가리키게 된다
     if WINDOWS:
-        subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True)
+        try:
+            subprocess.run(["taskkill", "/T", "/F", "/PID", str(pid)], capture_output=True, timeout=10)
+        except (subprocess.TimeoutExpired, OSError):
+            pass
         return
     try:
         os.killpg(pid, signal.SIGKILL)
@@ -146,7 +152,15 @@ def write_owner(job_dir: Path, lipsync: bool) -> None:
 def clear_owner(job_dir: Path) -> None:
     d = read_json(job_dir / OWNER_FILE)
     if d and d.get("pid") == os.getpid():
-        (job_dir / OWNER_FILE).unlink(missing_ok=True)
+        p = job_dir / OWNER_FILE
+        for _ in range(5):
+            try:
+                p.unlink(missing_ok=True)
+                return
+            except PermissionError:
+                time.sleep(0.05)
+            except OSError:
+                return
 
 
 def live_owner(job_dir: Path) -> dict | None:

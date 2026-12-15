@@ -2,9 +2,46 @@
 
 from __future__ import annotations
 
+import math
 import os
 import sys
 from pathlib import Path
+
+
+def _env_str(names: str | tuple[str, ...], default: str) -> str:
+    keys = (names,) if isinstance(names, str) else names
+    for k in keys:
+        v = (os.environ.get(k) or "").strip()
+        if v:
+            return v
+    return default
+
+
+def _env_int(names: str | tuple[str, ...], default: int, *, min_val: int | None = None, max_val: int | None = None) -> int:
+    keys = (names,) if isinstance(names, str) else names
+    for k in keys:
+        raw = (os.environ.get(k) or "").strip()
+        if raw:
+            try:
+                val = int(raw)
+                if (min_val is None or val >= min_val) and (max_val is None or val <= max_val):
+                    return val
+            except ValueError:
+                continue
+    return default
+
+
+def _env_float_str(names: tuple[str, ...], default: str, *, gt: float | None = None, le: float | None = None) -> str:
+    for k in names:
+        raw = (os.environ.get(k) or "").strip()
+        if raw:
+            try:
+                val = float(raw)
+                if math.isfinite(val) and (gt is None or val > gt) and (le is None or val <= le):
+                    return raw
+            except ValueError:
+                continue
+    return default
 
 APP_DIR = Path(__file__).resolve().parent          # server/
 REPO_DIR = APP_DIR.parent
@@ -13,34 +50,42 @@ PIPELINE_DIR = REPO_DIR / "pipeline"                 # 구조도 단계(import p
 EXTENSION_DIR = REPO_DIR / "extension"               # 크롬 확장(/extension.zip 으로 내려 줌)
 # 도커 없이 직접 돌릴 때 쓰는 저장소 가상환경. 도커는 conda 환경이라 없음.
 VENV_DIR = REPO_DIR / ".venv"
+
+
+def _repo_path(value: str | Path) -> Path:
+    """환경변수로 받은 경로. 상대 경로는 저장소 루트 기준 절대 경로로 정규화한다."""
+    p = Path(value)
+    return p.resolve() if p.is_absolute() else (REPO_DIR / p).resolve()
+
+
 # 모델 가중치를 받아 두는 자리(MOSS-TTS 등). 도커는 볼륨을 DUBAPP_MODELS_DIR 로 준다.
-MODELS_DIR = Path(os.environ.get("DUBAPP_MODELS_DIR", REPO_DIR / "models"))
+MODELS_DIR = _repo_path(_env_str("DUBAPP_MODELS_DIR", str(REPO_DIR / "models")))
 
 # 서버 모듈은 서로를 이름으로 부른다(import intake_agent). 에이전트를 agents/ 에 나눠 두어도 같은 이름으로
 # 찾도록 server/agents 를, pipeline 패키지를 찾도록 저장소 루트를 sys.path 에 넣는다.
 for _p in (APP_DIR, AGENTS_DIR, REPO_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(1, str(_p))
-JOBS_DIR = Path(os.environ.get("DUBAPP_JOBS_DIR", APP_DIR / "jobs"))
+JOBS_DIR = _repo_path(_env_str("DUBAPP_JOBS_DIR", str(APP_DIR / "jobs")))
 WORKER_SCRIPT = APP_DIR / "worker.py"
 
 HOST = "127.0.0.1"
-PORT = int(os.environ.get("DUBAPP_PORT", "8765"))
+PORT = _env_int("DUBAPP_PORT", 8765, min_val=1, max_val=65535)
 
 # 도커 컨테이너 안에서 돌 때(compose.yaml 이 1 로 줌). 컨테이너의 0.0.0.0 에서 듣고, 바깥에는 compose 가
 # 호스트의 127.0.0.1 로만 포트를 연다. PUBLIC_PORT 는 호스트 쪽 포트(결과 주소·Host 검사에 씀).
-CONTAINER = os.environ.get("DUBAPP_CONTAINER", "0") == "1"
-BIND = os.environ.get("DUBAPP_BIND", "0.0.0.0" if CONTAINER else HOST)
-PUBLIC_PORT = int(os.environ.get("DUBAPP_PUBLIC_PORT", str(PORT)))
+CONTAINER = _env_str("DUBAPP_CONTAINER", "0") == "1"
+BIND = _env_str("DUBAPP_BIND", "0.0.0.0" if CONTAINER else HOST)
+PUBLIC_PORT = _env_int("DUBAPP_PUBLIC_PORT", PORT, min_val=1, max_val=65535)
 # compose.yaml 이 "포트를 호스트의 127.0.0.1 에만 열었다"는 표시로 1 을 준다. 없으면 컨테이너 밖 요청은 받지 않는다(remote.docker_client_ok).
-LOOPBACK_PUBLISHED = os.environ.get("DUBAPP_LOOPBACK_PUBLISHED", "0") == "1"
+LOOPBACK_PUBLISHED = _env_str("DUBAPP_LOOPBACK_PUBLISHED", "0") == "1"
 
 # LLM 은 Claude API. 키는 환경변수(도커는 .env)의 ANTHROPIC_API_KEY(없으면 '키가 없다', llm.provider).
 # 번역(pipeline/translate: 번역단 + 검사단)은 Claude Haiku 5.5 를 추론(thinking) 없이 부른다(수업 조건상 추론형 모델 금지).
-CLAUDE_MODEL = os.environ.get("DUBAPP_CLAUDE_MODEL", "claude-haiku-5-5")
+CLAUDE_MODEL = _env_str("DUBAPP_CLAUDE_MODEL", "claude-haiku-5-5")
 # 대화 에이전트(시작 전 대화)는 도구 고르기·판단이 필요해서 따로. 추론 수준은 low·medium·high·xhigh·max.
-CLAUDE_AGENT_MODEL = os.environ.get("DUBAPP_CLAUDE_AGENT_MODEL", "claude-sonnet-5-5")
-CLAUDE_AGENT_EFFORT = os.environ.get("DUBAPP_CLAUDE_AGENT_EFFORT", "medium")
+CLAUDE_AGENT_MODEL = _env_str("DUBAPP_CLAUDE_AGENT_MODEL", "claude-sonnet-5-5")
+CLAUDE_AGENT_EFFORT = _env_str("DUBAPP_CLAUDE_AGENT_EFFORT", "medium")
 
 # 영상 받기(yt-dlp). 립싱크 화질 때문에 1080p 까지, h264 우선.
 # 세로 영상(쇼츠 1080x1920)도 있어서 높이가 아니라 짧은 변(res)으로 1080 까지 고른다.
@@ -49,8 +94,9 @@ CLAUDE_AGENT_EFFORT = os.environ.get("DUBAPP_CLAUDE_AGENT_EFFORT", "medium")
 # 가상환경의 yt-dlp.exe 는 파이썬 절대 경로가 박힌 실행기라 저장소를 옮기면 깨지므로 python -m yt_dlp 로 부른다.
 # 명령 목록이라 부를 때는 [*YTDLP_CMD, 인자...].
 def _ytdlp_cmd() -> list[str]:
-    if os.environ.get("DUBAPP_YTDLP"):
-        return [os.environ["DUBAPP_YTDLP"]]
+    custom = _env_str("DUBAPP_YTDLP", "")
+    if custom:
+        return [custom]
     venv = VENV_DIR
     if (venv / "Scripts" / "python.exe").is_file() and (venv / "Lib" / "site-packages" / "yt_dlp").is_dir():
         return [str(venv / "Scripts" / "python.exe"), "-m", "yt_dlp"]
@@ -65,21 +111,15 @@ YTDLP_SORT = "res:1080"
 THIRD_PARTY_DIR = REPO_DIR / "third_party"
 FFMPEG_DIR = THIRD_PARTY_DIR / "ffmpeg" / "bin"
 
-def _repo_path(value: str) -> Path:
-    """환경변수로 받은 경로. 상대 경로는 저장소 루트 기준."""
-    p = Path(value)
-    return p if p.is_absolute() else (REPO_DIR / p).resolve()
-
-
 # 립싱크: LatentSync 1.5 (팀 비교 보고서에서 채택, VRAM 약 3.6GB)
 # 도커 이미지는 /opt/LatentSync 와 conda 환경 latentsync 를 DUBAPP_LATENTSYNC_DIR·DUBAPP_LATENTSYNC_PY 로 준다.
 # 아래 기본값은 도커 없이 직접 돌릴 때 third_party\LatentSync 에 두는 자리.
-LATENTSYNC_DIR = _repo_path(os.environ.get("DUBAPP_LATENTSYNC_DIR") or str(THIRD_PARTY_DIR / "LatentSync"))
-LATENTSYNC_PY = _repo_path(os.environ.get("DUBAPP_LATENTSYNC_PY") or str(LATENTSYNC_DIR / ".venv" / "Scripts" / "python.exe"))
+LATENTSYNC_DIR = _repo_path(_env_str("DUBAPP_LATENTSYNC_DIR", str(THIRD_PARTY_DIR / "LatentSync")))
+LATENTSYNC_PY = _repo_path(_env_str("DUBAPP_LATENTSYNC_PY", str(LATENTSYNC_DIR / ".venv" / "Scripts" / "python.exe")))
 LIPSYNC_TOOLS = PIPELINE_DIR / "lipsync"
-LATENTSYNC_RUNNER = Path(os.environ.get("DUBAPP_LATENTSYNC_RUNNER", LIPSYNC_TOOLS / "run_long.py"))
+LATENTSYNC_RUNNER = _repo_path(_env_str("DUBAPP_LATENTSYNC_RUNNER", str(LIPSYNC_TOOLS / "run_long.py")))
 # 얼굴 전처리만 따로(대본 확인 동안 미리) 하는 도구. 그 캐시는 run_long.py --face-cache 가 받아 쓴다
-LATENTSYNC_PREP = Path(os.environ.get("DUBAPP_LATENTSYNC_PREP", LIPSYNC_TOOLS / "prep_faces.py"))
+LATENTSYNC_PREP = _repo_path(_env_str("DUBAPP_LATENTSYNC_PREP", str(LIPSYNC_TOOLS / "prep_faces.py")))
 LATENTSYNC_CONFIG = "configs/unet/stage2.yaml"
 LATENTSYNC_CKPT = "checkpoints_v15/latentsync_unet.pt"
 # 립싱크 실행 도구(pipeline/lipsync)는 LatentSync 폴더로 옮겨 가서 도는데, 그 위치를 이 환경변수로 받는다.
@@ -90,11 +130,11 @@ os.environ["LATENTSYNC_DIR"] = str(LATENTSYNC_DIR)
 
 # 앞단(분리·받아쓰기): Mel-Band RoFormer(audio-separator) + WhisperX large-v3-turbo·낱말 정렬. whisperx 가 torch 2.8 을
 # 요구해서 앞단 가상환경의 파이썬으로 pipeline/separate.py·transcribe.py 를 띄운다. 도커 이미지는 conda 환경 front 를 준다.
-FRONT_PY = _repo_path(os.environ.get("DUBAPP_FRONT_PY") or str(THIRD_PARTY_DIR / "front" / ".venv" / "Scripts" / "python.exe"))
+FRONT_PY = _repo_path(_env_str("DUBAPP_FRONT_PY", str(THIRD_PARTY_DIR / "front" / ".venv" / "Scripts" / "python.exe")))
 SEPARATE_SCRIPT = PIPELINE_DIR / "separate.py"
 ASR_SCRIPT = PIPELINE_DIR / "transcribe.py"
 # RoFormer 모델 파일을 받아 두는 곳(처음 분리할 때 약 0.9GB 받음)
-SEPARATOR_MODEL_DIR = _repo_path(os.environ.get("DUBAPP_SEPARATOR_MODELS") or str(REPO_DIR / "models" / "audio-separator"))
+SEPARATOR_MODEL_DIR = _repo_path(_env_str("DUBAPP_SEPARATOR_MODELS", str(REPO_DIR / "models" / "audio-separator")))
 
 
 def front_missing() -> list[str]:
@@ -106,31 +146,25 @@ def front_missing() -> list[str]:
 # 목소리 합성: MOSS-TTS 4B(MOSS-TTS-Local-Transformer-v1.5, 12GB 카드에 들어가는 판). torch·transformers 판이
 # 저장소 가상환경과 달라서 따로 만든 MOSS 가상환경의 파이썬으로 pipeline/tts.py 를 띄운다.
 # 도커 이미지는 conda 환경 moss 를 DUBAPP_MOSS_PY 로 준다. 모델·코덱은 폴더 경로나 HuggingFace 이름(처음 쓸 때 받음).
-MOSS_PY = _repo_path(os.environ.get("DUBAPP_MOSS_PY") or str(THIRD_PARTY_DIR / "MOSS-TTS" / ".venv" / "Scripts" / "python.exe"))
-def _model_ref(value: str) -> str:
-    """모델 자리: HF 이름(조직/이름)은 그대로, 폴더 경로(절대·상대·. 으로 시작·있는 폴더)는 저장소 기준 절대 경로로."""
-    p = Path(value)
-    if p.is_absolute() or value.startswith(".") or "\\" in value or (REPO_DIR / p).exists():
-        return str(_repo_path(value))
-    return value
+MOSS_PY = _repo_path(_env_str("DUBAPP_MOSS_PY", str(THIRD_PARTY_DIR / "MOSS-TTS" / ".venv" / "Scripts" / "python.exe")))
+def _model_ref(value: str | None, default: str) -> str:
+    """모델 자리: 비어 있으면 기본값, HF 이름(조직/이름)은 그대로, 폴더 경로는 저장소 기준 절대 경로로."""
+    val = (value or "").strip() or default
+    p = Path(val)
+    if p.is_absolute() or val.startswith(".") or "\\" in val or (REPO_DIR / p).exists():
+        return str(_repo_path(val))
+    return val
 
 
-MOSS_MODEL = _model_ref(os.environ.get("DUBAPP_MOSS_MODEL", "OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5"))
-MOSS_CODEC = _model_ref(os.environ.get("DUBAPP_MOSS_CODEC", "OpenMOSS-Team/MOSS-Audio-Tokenizer-v2"))
+MOSS_MODEL = _model_ref(os.environ.get("DUBAPP_MOSS_MODEL"), "OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5")
+MOSS_CODEC = _model_ref(os.environ.get("DUBAPP_MOSS_CODEC"), "OpenMOSS-Team/MOSS-Audio-Tokenizer-v2")
 TTS_SCRIPT = PIPELINE_DIR / "tts.py"
-TTS_REF_STRATEGY = (
-    os.environ.get("DUBAPP_TTS_REF_STRATEGY")
-    or os.environ.get("MOSS_TTS_REF_STRATEGY")
-    or "speaker_first"
-)
-TTS_TEMPERATURE = os.environ.get("DUBAPP_TTS_TEMPERATURE") or os.environ.get("MOSS_TTS_TEMPERATURE") or "1.4"
-TTS_TOP_P = os.environ.get("DUBAPP_TTS_TOP_P") or os.environ.get("MOSS_TTS_TOP_P") or "0.8"
-TTS_TOP_K = os.environ.get("DUBAPP_TTS_TOP_K") or os.environ.get("MOSS_TTS_TOP_K") or "25"
-TTS_REPETITION_PENALTY = (
-    os.environ.get("DUBAPP_TTS_REPETITION_PENALTY")
-    or os.environ.get("MOSS_TTS_REPETITION_PENALTY")
-    or "1.0"
-)
+_raw_tts_strategy = _env_str(("DUBAPP_TTS_REF_STRATEGY", "MOSS_TTS_REF_STRATEGY"), "speaker_first")
+TTS_REF_STRATEGY = _raw_tts_strategy if _raw_tts_strategy in ("speaker_first", "segment_first") else "speaker_first"
+TTS_TEMPERATURE = _env_float_str(("DUBAPP_TTS_TEMPERATURE", "MOSS_TTS_TEMPERATURE"), "1.4", gt=0.0)
+TTS_TOP_P = _env_float_str(("DUBAPP_TTS_TOP_P", "MOSS_TTS_TOP_P"), "0.8", gt=0.0, le=1.0)
+TTS_TOP_K = str(_env_int(("DUBAPP_TTS_TOP_K", "MOSS_TTS_TOP_K"), 25, min_val=1))
+TTS_REPETITION_PENALTY = _env_float_str(("DUBAPP_TTS_REPETITION_PENALTY", "MOSS_TTS_REPETITION_PENALTY"), "1.0", gt=0.0)
 
 
 def moss_missing() -> list[str]:
@@ -167,7 +201,7 @@ def _extend_path() -> None:
 _extend_path()
 
 # 다른 작업이 GPU 를 이만큼 넘게 쓰고 있으면 시작하지 않는다(MiB).
-GPU_BUSY_MIB = int(os.environ.get("DUBAPP_GPU_BUSY_MIB", "5000"))
+GPU_BUSY_MIB = _env_int("DUBAPP_GPU_BUSY_MIB", 5000, min_val=0)
 
 # 단계: (키, 화면 이름, 진행률 무게)
 STAGES = [

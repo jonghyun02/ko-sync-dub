@@ -4,9 +4,9 @@
 얼굴을 다시 찾지 않고 이 결과를 그대로 쓴다. UNet·VAE·Whisper 는 올리지 않는다.
 
 쓰는 법(LatentSync 가상환경 파이썬으로. 저장소 위치는 환경변수 LATENTSYNC_DIR(서버가 넘겨 줌), 없으면 이 저장소의 third_party\\LatentSync. 도구가 그 폴더로 옮겨 가서 돌므로 파일 경로는 절대 경로로 준다)
-    <LatentSync>\\.venv\Scripts\python.exe pipeline\\lipsync\\prep_faces.py --video 원본.mp4 --work 캐시폴더 \\
+    <LatentSync>\\.venv\\Scripts\\python.exe pipeline\\lipsync\\prep_faces.py --video 원본.mp4 --work 캐시폴더 \\
         [--min-face-w 24 --min-face-h 36] [--start 초 --duration 초]
-    <LatentSync>\\.venv\Scripts\python.exe pipeline\\lipsync\\run_long.py --video 원본.mp4 --audio 더빙.wav \\
+    <LatentSync>\\.venv\\Scripts\\python.exe pipeline\\lipsync\\run_long.py --video 원본.mp4 --audio 더빙.wav \\
         --out 결과.mp4 --work 작업폴더 --face-cache 캐시폴더
 
 캐시가 쓰이려면 립싱크 쪽과 다음이 같아야 한다: --video(절대 경로·파일 크기·수정 시각), --start,
@@ -43,10 +43,15 @@ import subprocess
 import sys
 import time
 
+_ORIG_CWD = os.getcwd()
 REPO = os.environ.get("LATENTSYNC_DIR") or os.path.join(
     os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "third_party", "LatentSync")
 os.chdir(REPO)
 sys.path.insert(0, REPO)
+
+
+def _resolve_user_path(p):
+    return p if not p or os.path.isabs(p) else os.path.abspath(os.path.join(_ORIG_CWD, p))
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
@@ -66,7 +71,7 @@ def patch_face_size(min_w, min_h):
         for face in self.app.get(frame):
             x1, y1, x2, y2 = face.bbox.astype(np.int_).tolist()
             w, h = x2 - x1, y2 - y1
-            if w < min_w or h < min_h:
+            if h <= 0 or w < min_w or h < min_h:
                 continue
             if w / h > 1.5 or w / h < 0.2:
                 continue
@@ -81,6 +86,26 @@ def patch_face_size(min_w, min_h):
     fdm.FaceDetector.__call__ = __call__
 
 
+def _write_json_atomic(path, data):
+    tmp = f"{path}.{os.getpid()}.tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=1)
+        for _ in range(40):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                time.sleep(0.05)
+        os.replace(tmp, path)
+    except BaseException:
+        try:
+            os.unlink(tmp)
+        except OSError:
+            pass
+        raise
+
+
 def run(cmd):
     print(" ".join(str(c) for c in cmd), flush=True)
     subprocess.run(cmd, check=True)
@@ -90,7 +115,7 @@ def probe_frames(path):
     out = subprocess.run(
         ["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0",
          "-show_entries", "stream=nb_read_packets,width,height", "-of", "json", path],
-        capture_output=True, text=True, check=True,
+        capture_output=True, text=True, encoding="utf-8", errors="replace", check=True,
     ).stdout
     s = json.loads(out)["streams"][0]
     return int(s["nb_read_packets"]), int(s["width"]), int(s["height"])
@@ -106,6 +131,8 @@ def main():
     ap.add_argument("--min-face-w", type=int, default=50)
     ap.add_argument("--min-face-h", type=int, default=80)
     args = ap.parse_args()
+    args.video = _resolve_user_path(args.video)
+    args.work = _resolve_user_path(args.work)
     if (args.min_face_w, args.min_face_h) != (50, 80):
         patch_face_size(args.min_face_w, args.min_face_h)
 
@@ -122,8 +149,10 @@ def main():
         d, n = prog["frames_done"], prog["frames_total"]
         if t_loop is not None and d and n:
             prog["eta_s"] = round((time.time() - t_loop) / d * (n - d), 1)
-        with open(progress_path, "w", encoding="utf-8") as f:
-            json.dump(prog, f, ensure_ascii=False, indent=1)
+        try:
+            _write_json_atomic(progress_path, prog)
+        except OSError:
+            pass
 
     write_progress()
     try:
@@ -155,49 +184,55 @@ def main():
         pos = 0
         cap = cv2.VideoCapture(video25)
         t_loop = time.time()
-        with open(os.path.join(args.work, "faces.bin"), "wb") as fb:
-            for gi in range(n_video):
-                ok, bgr = cap.read()
-                if not ok:
-                    print(f"프레임 {gi} 에서 읽기 끝", flush=True)
-                    break
-                frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
-                try:
-                    face, bx, aff = ip.affine_transform(frame)
-                except RuntimeError as e:
-                    if str(e) != "Face not detected":
-                        raise  # 메모리 부족 등은 '얼굴 없음'으로 굳히지 않고 실패 처리
-                    face = None
-                if face is None:
-                    restorer.p_bias = None  # run_long.py 와 같이 평활 초기화
-                    has_face.append(0)
-                    offset.append(pos)
-                    length.append(0)
-                    affine.append(np.zeros((2, 3), np.float16))
-                    box.append([0, 0, 0, 0])
-                else:
-                    hwc = np.ascontiguousarray(face.permute(1, 2, 0).numpy())
-                    ok_enc, png = cv2.imencode(".png", hwc, [cv2.IMWRITE_PNG_COMPRESSION, 1])
-                    if not ok_enc:
-                        raise RuntimeError(f"PNG 인코딩 실패: 프레임 {gi}")
-                    fb.write(png.tobytes())
-                    has_face.append(1)
-                    offset.append(pos)
-                    length.append(len(png))
-                    pos += len(png)
-                    affine.append(aff.squeeze(0).cpu().numpy().astype(np.float16))
-                    box.append([int(v) for v in bx])
-                    prog["faces"] += 1
-                prog["frames_done"] = gi + 1
-                if (gi + 1) % 25 == 0:
-                    write_progress(t_loop)
-        cap.release()
+        try:
+            with open(os.path.join(args.work, "faces.bin"), "wb") as fb:
+                for gi in range(n_video):
+                    ok, bgr = cap.read()
+                    if not ok:
+                        print(f"프레임 {gi} 에서 읽기 끝", flush=True)
+                        break
+                    frame = cv2.cvtColor(bgr, cv2.COLOR_BGR2RGB)
+                    try:
+                        face, bx, aff = ip.affine_transform(frame)
+                    except RuntimeError as e:
+                        if str(e) != "Face not detected":
+                            raise  # 메모리 부족 등은 '얼굴 없음'으로 굳히지 않고 실패 처리
+                        face = None
+                    if face is None:
+                        restorer.p_bias = None  # run_long.py 와 같이 평활 초기화
+                        has_face.append(0)
+                        offset.append(pos)
+                        length.append(0)
+                        affine.append(np.zeros((2, 3), np.float16))
+                        box.append([0, 0, 0, 0])
+                    else:
+                        hwc = np.ascontiguousarray(face.permute(1, 2, 0).numpy())
+                        ok_enc, png = cv2.imencode(".png", hwc, [cv2.IMWRITE_PNG_COMPRESSION, 1])
+                        if not ok_enc:
+                            raise RuntimeError(f"PNG 인코딩 실패: 프레임 {gi}")
+                        fb.write(png.tobytes())
+                        has_face.append(1)
+                        offset.append(pos)
+                        length.append(len(png))
+                        pos += len(png)
+                        affine.append(aff.squeeze(0).cpu().numpy().astype(np.float16))
+                        box.append([int(v) for v in bx])
+                        prog["faces"] += 1
+                    prog["frames_done"] = gi + 1
+                    if (gi + 1) % 25 == 0:
+                        write_progress(t_loop)
+        finally:
+            cap.release()
+
+        if not has_face:
+            raise RuntimeError("영상에서 프레임을 읽지 못했습니다.")
 
         buf = io.BytesIO()
         np.savez(buf, has_face=np.array(has_face, np.uint8), offset=np.array(offset, np.int64),
                  length=np.array(length, np.int32), affine=np.stack(affine).astype(np.float16),
                  box=np.array(box, np.int32))
-        with open(os.path.join(args.work, "index.npz"), "wb") as f:
+        index_path = os.path.join(args.work, "index.npz")
+        with open(index_path, "wb") as f:
             f.write(buf.getvalue())
 
         # 4. 완료 표시(마지막에 원자적으로)
@@ -208,12 +243,10 @@ def main():
             "start": args.start, "duration": args.duration,
             "min_face_w": args.min_face_w, "min_face_h": args.min_face_h,
             "faces_bin_bytes": pos, "video25_bytes": os.path.getsize(video25),
+            "index_npz_bytes": os.path.getsize(index_path),
             "prep_s": round(time.time() - t_start, 1),
         }
-        tmp = done_path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(meta, f, ensure_ascii=False, indent=1)
-        os.replace(tmp, done_path)
+        _write_json_atomic(done_path, meta)
         prog["done"], prog["eta_s"] = True, 0
         write_progress()
         print("끝", json.dumps(meta, ensure_ascii=False), flush=True)

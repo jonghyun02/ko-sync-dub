@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import threading
 import time
 import uuid
 from contextlib import contextmanager
@@ -18,14 +19,16 @@ from config import JOBS_DIR
 STORE_PATH = JOBS_DIR / "_agent" / "memory.sqlite"
 PREFS = ("prefs",)
 MAX_PREFS = 200
+_MEM_LOCK = threading.Lock()
 
 
 @contextmanager
 def _store():
-    STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
-    with SqliteStore.from_conn_string(str(STORE_PATH)) as store:
-        store.setup()
-        yield store
+    with _MEM_LOCK:
+        STORE_PATH.parent.mkdir(parents=True, exist_ok=True)
+        with SqliteStore.from_conn_string(str(STORE_PATH)) as store:
+            store.setup()
+            yield store
 
 
 def remember_pref(video_id: str, title: str, lipsync: bool, start: int, end: int | None) -> None:

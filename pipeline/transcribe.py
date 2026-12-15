@@ -28,6 +28,7 @@ elif _REPO not in sys.path:
 import argparse  # noqa: E402
 import json  # noqa: E402
 import math  # noqa: E402
+import os  # noqa: E402
 import time  # noqa: E402
 from typing import Any  # noqa: E402
 
@@ -61,10 +62,11 @@ def build_manifest(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         start, end = _sec(r.get("start")), _sec(r.get("end"))
         start = start if start is not None else last_end
         end = end if end is not None else start
-        start = max(start, 0.0)
+        start = round(max(start, last_end, 0.0), 2)
+        end = round(end, 2)
         if end <= start:
-            end = start + 0.2
-        clean.append({"start": round(start, 2), "end": round(end, 2), "text": text})
+            end = round(start + 0.2, 2)
+        clean.append({"start": start, "end": end, "text": text})
         last_end = end
     out: list[dict[str, Any]] = []
     for idx, item in enumerate(clean):
@@ -85,7 +87,7 @@ def build_manifest(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def pick_ref(manifest: list[dict[str, Any]], vocals_wav: Path, out_wav: Path) -> tuple[int, float]:
-    """분리한 목소리에서 SNR 이 가장 높은 문장을 참고 목소리로 잘라 쓴다. (문장 번호, SNR) 을 돌려준다."""
+    """분리한 목소리에서 SNR 이 가장 높은 문장(>=1초 우선, 최소 0.2초 보장)을 참고 목소리로 잘라 쓴다."""
     import numpy as np
     import soundfile as sf
 
@@ -94,30 +96,57 @@ def pick_ref(manifest: list[dict[str, Any]], vocals_wav: Path, out_wav: Path) ->
     vocal, sr = sf.read(str(vocals_wav), dtype="float32")
     if vocal.ndim > 1:
         vocal = np.mean(vocal, axis=1)
-    best_snr, best = -999.0, manifest[0]
-    for seg in manifest:
-        clip = vocal[int(seg["start_sec"] * sr): int(seg["end_sec"] * sr)]
-        if len(clip) == 0:
-            continue
-        snr = estimate_snr_db(clip, sr)
-        if snr > best_snr:
-            best_snr, best = snr, seg
+    n_total = len(vocal)
+
+    def _slice(seg: dict[str, Any]) -> np.ndarray:
+        s_idx = max(0, min(n_total, int(round(float(seg["start_sec"]) * sr))))
+        e_idx = max(s_idx, min(n_total, int(round(float(seg["end_sec"]) * sr))))
+        return vocal[s_idx:e_idx]
+
+    min_pref = int(round(1.0 * sr))
+    min_hard = int(round(0.2 * sr))
+    best_snr, best_seg, best_clip = -999.0, None, None
+    for min_samples in (min_pref, min_hard, 1):
+        for seg in manifest:
+            clip = _slice(seg)
+            if len(clip) < min_samples:
+                continue
+            snr = estimate_snr_db(clip, sr)
+            if math.isfinite(snr) and snr > best_snr:
+                best_snr, best_seg, best_clip = snr, seg, clip
+        if best_clip is not None and best_snr > -50.0:
+            break
+
+    if best_clip is None or len(best_clip) < min_hard:
+        fallback = vocal[: min(n_total, int(round(10.0 * sr)))]
+        if len(fallback) >= min_hard:
+            best_clip = fallback
+            best_snr = estimate_snr_db(fallback, sr)
+            if best_seg is None:
+                best_seg = manifest[0]
+        elif best_clip is None:
+            best_clip = fallback
+            best_snr = -50.0
+            best_seg = manifest[0]
+
+    if not math.isfinite(best_snr):
+        best_snr = -50.0
     out_wav.parent.mkdir(parents=True, exist_ok=True)
-    sf.write(str(out_wav), vocal[int(best["start_sec"] * sr): int(best["end_sec"] * sr)], sr)
-    return int(best["segment_id"]), float(best_snr)
+    sf.write(str(out_wav), best_clip, sr)
+    return int(best_seg["segment_id"]), float(best_snr)
 
 
 def transcribe(audio_path: Path, device: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
     """WhisperX 받아쓰기 → 낱말 정렬. (문장 [{start,end,text}], 낱말 시각까지 든 정렬 결과) 를 돌려준다."""
     import gc
 
-    import torch  # whisperx(ctranslate2)보다 먼저: 윈도에서 torch 가 받아 온 cuDNN·cuBLAS 를 DLL 경로에 올린다
-    import whisperx
-
     from pipeline.utils import register_windows_cuda_dll_dirs
 
     if device == "cuda":
         register_windows_cuda_dll_dirs()
+
+    import torch  # whisperx(ctranslate2)보다 먼저: 윈도에서 torch 가 받아 온 cuDNN·cuBLAS 를 DLL 경로에 올린다
+    import whisperx
     compute = "float16" if device == "cuda" else "int8"
     log(f"WhisperX {ASR_MODEL} ({device}, {compute}, language={ASR_LANGUAGE}, batch={ASR_BATCH}) 받아쓰기")
     audio = whisperx.load_audio(str(audio_path))
@@ -127,6 +156,9 @@ def transcribe(audio_path: Path, device: str) -> tuple[list[dict[str, Any]], lis
     gc.collect()
     if device == "cuda":
         torch.cuda.empty_cache()
+    if not res.get("segments"):
+        log("VAD 조각 0개 — 정렬 건너뜀")
+        return [], []
     log(f"VAD 조각 {len(res['segments'])}개 → 낱말 정렬(wav2vec2)")
     model_a, meta = whisperx.load_align_model(language_code=ASR_LANGUAGE, device=device)
     al = whisperx.align(res["segments"], model_a, meta, audio, device, return_char_alignments=False)
@@ -145,6 +177,23 @@ def transcribe(audio_path: Path, device: str) -> tuple[list[dict[str, Any]], lis
     return sents, detail
 
 
+def _write_json_atomic(path: Path, data: Any, *, indent: int | None = None) -> None:
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=indent), encoding="utf-8")
+        for i in range(10):
+            try:
+                tmp.replace(path)
+                return
+            except PermissionError:
+                if i == 9:
+                    raise
+                time.sleep(0.05)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument("--audio", type=Path, required=True, help="받아쓸 소리(분리 전 원본)")
@@ -156,19 +205,19 @@ def main() -> int:
     out = args.work / "s2_asr"
     out.mkdir(parents=True, exist_ok=True)
     sents, detail = transcribe(args.audio, args.device)
-    (out / "whisperx.json").write_text(json.dumps({"engine": ENGINE, "segments": detail}, ensure_ascii=False),
-                                       encoding="utf-8")
+    _write_json_atomic(out / "whisperx.json", {"engine": ENGINE, "segments": detail})
     manifest = build_manifest(sents)
     if not manifest:
         log("받아쓴 영어 문장이 없습니다. 영상에 말소리가 있는지 확인해 주세요.")
         return 3
     ref = args.work / "s2_refs" / "ref_SPEAKER_00.wav"
     sid, snr = pick_ref(manifest, args.vocals, ref)
-    tmp = out / "asr.json.tmp"
-    tmp.write_text(json.dumps({"engine": ENGINE, "segments": manifest, "ref_wav": str(ref.resolve()),
-                               "ref_segment": sid, "ref_snr_db": round(snr, 1)}, ensure_ascii=False, indent=1),
-                   encoding="utf-8")
-    tmp.replace(out / "asr.json")
+    _write_json_atomic(
+        out / "asr.json",
+        {"engine": ENGINE, "segments": manifest, "ref_wav": str(ref.resolve()),
+         "ref_segment": sid, "ref_snr_db": round(snr, 1)},
+        indent=1,
+    )
     for s in manifest:
         log(f"  #{s['segment_id']} [{s['start_sec']:6.2f}~{s['end_sec']:6.2f}] 허용 {s['allowed_duration_sec']:.2f}s "
             f"목표 {s['target_ko_syllables']}음절 | {s['source_en']}")

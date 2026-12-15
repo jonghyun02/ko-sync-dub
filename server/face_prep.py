@@ -47,15 +47,21 @@ def _live(info: dict | None) -> bool:
 
 def _matches_video(done: dict, video: str) -> bool:
     try:
-        s = os.stat(video)
+        resolved = str(Path(video).resolve())
+        s = os.stat(resolved)
     except OSError:
         return False
-    return (os.path.normcase(str(done.get("video"))) == os.path.normcase(os.path.abspath(video))
+    done_video = str(done.get("video") or "")
+    try:
+        done_resolved = str(Path(done_video).resolve()) if done_video else ""
+    except OSError:
+        done_resolved = os.path.abspath(done_video)
+    return (os.path.normcase(done_resolved) == os.path.normcase(resolved)
             and done.get("video_size") == s.st_size and done.get("video_mtime_ns") == s.st_mtime_ns)
 
 
 def state(work: Path, video: str | None = None) -> dict:
-    """{"status": done|running|failed|none, ...}. video 를 주면 다 된 캐시가 그 영상 것인지도 본다."""
+    """{"status": done|running|failed|stale|none, ...}. video 를 주면 캐시·실행 중 전처리가 그 영상 것인지도 본다."""
     cdir = cache_dir(work)
     info = read_json(work / INFO_FILE)
     done = read_json(cdir / "done.json")
@@ -66,6 +72,8 @@ def state(work: Path, video: str | None = None) -> dict:
         return {"status": "done", "frames": done.get("n_frames") or prog.get("frames_total"),
                 "faces": done.get("n_faces"), "prep_s": done.get("prep_s")}
     if _live(info):
+        if video and info.get("video_size") is not None and not _matches_video(info, video):
+            return {"status": "stale", "why": "원본 영상이 바뀌어 이전 전처리가 오래됨", "pid": info["pid"]}
         return {"status": "running", "pid": info["pid"], "frames_done": prog.get("frames_done"),
                 "frames_total": prog.get("frames_total")}
     if info:
@@ -81,15 +89,33 @@ def launch(work: Path, st: dict, env: dict | None = None) -> dict:
     now = state(work, video)
     if now["status"] in ("done", "running"):
         return now
+    if now["status"] == "stale":
+        old_info = read_json(work / INFO_FILE)
+        kill(work)
+        # Linux SIGKILL 비동기 종료 대기(최대 1.5초)로 cdir 삭제·재생성과 레이스를 막는다
+        deadline = time.monotonic() + 1.5
+        while _live(old_info) and time.monotonic() < deadline:
+            time.sleep(0.05)
     cdir = cache_dir(work)
+    try:
+        (cdir / "done.json").unlink(missing_ok=True)
+    except OSError:
+        pass
     shutil.rmtree(cdir, ignore_errors=True)
     cdir.mkdir(parents=True, exist_ok=True)
-    cmd = [str(LATENTSYNC_PY), "-u", str(LATENTSYNC_PREP), "--video", str(Path(video).resolve()),
+    resolved_video = str(Path(video).resolve())
+    try:
+        vstat = os.stat(resolved_video)
+    except OSError:
+        vstat = None
+    cmd = [str(LATENTSYNC_PY), "-u", str(LATENTSYNC_PREP), "--video", resolved_video,
            "--work", str(cdir.resolve()), "--config", LATENTSYNC_CONFIG, *min_face_args(st)]
     env = dict(env or os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     env.pop("VIRTUAL_ENV", None)
+    env.pop("ANTHROPIC_API_KEY", None)
     proc = spawn_detached(cmd, cdir / "prep.log", env)
-    info = {"pid": proc.pid, "start": process_start_time(proc.pid), "since": time.time(), "video": video,
+    info = {"pid": proc.pid, "start": process_start_time(proc.pid), "since": time.time(), "video": resolved_video,
+            "video_size": vstat.st_size if vstat else None, "video_mtime_ns": vstat.st_mtime_ns if vstat else None,
             "cmd": cmd[2:]}
     write_json_atomic(work / INFO_FILE, info)
     print(f"[얼굴 전처리] 따로 시작 pid={proc.pid} → {cdir}", flush=True)
@@ -102,6 +128,10 @@ def wait(work: Path, video: str, timeout_s: float, on_tick: Callable[[dict], Non
     t0 = time.time()
     while True:
         s = state(work, video)
+        if s["status"] == "stale" and s.get("pid"):
+            kill(work)
+            s["waited_s"] = round(time.time() - t0, 1)
+            return s
         if s["status"] != "running":
             s["waited_s"] = round(time.time() - t0, 1)
             return s

@@ -1,22 +1,23 @@
 # 더빙 서버와 에이전트 (server/): 유튜브·쇼츠 화면의 한국어 더빙
 
-유튜브 영상, 유튜브 쇼츠 오른쪽 아래 **한국어 더빙** 버튼을 누르면 크롬 오른쪽에 더빙 에이전트 대화창(사이드 패널)이 열린다. 요구사항(구간·입모양)을 채팅으로 말하면 대본까지 만들고 멈추며, 대본을 확인하고 **이대로 만들기**를 누르면 목소리·입모양을 만들고, 다 되면 서버의 결과 화면을 새 탭으로 연다.
+유튜브 영상, 유튜브 쇼츠 오른쪽 아래 **한국어 더빙** 버튼을 누르면 크롬 오른쪽에 사이드 패널(더빙 창)이 열린다. 패널에서 구간(영상 전체/일부분)·입모양을 고르고 마이크를 누르면 끝까지 더빙하며(진행 중 취소 가능), 번역이 나오면 대본을 바로 볼 수 있고 다 되면 결과 화면(`/play/…`)이 새 탭으로 열린다. 백엔드 API 로 시작 전 대화(`intake_agent`)와 대본 확인 멈춤(`until=translate`) 흐름도 함께 지원한다.
 
 서버는 도커 컨테이너로 띄운다([docker/README.md](../docker/README.md)). 크롬 확장은 같은 PC 의 `http://127.0.0.1:8765` 를 부른다.
 
 ```
-크롬 확장(버튼·대화창·결과 새 탭)
-   └─ http://127.0.0.1:8765  (docker compose 의 dub 서비스)
-        서버(server.py, 작업은 한 번에 하나씩, 결과 화면 /play/…)
+크롬 확장(버튼·사이드 패널·결과 새 탭)
+   └─ http://127.0.0.1:8765  (docker compose 의 dub 서비스, 비-root dubapp)
+        서버(server.py, 작업은 한 번에 하나씩, 결과 화면 /play/…, WebVTT 자막 /media/.../subs.vtt)
         └─ worker.py  작업 하나(LangGraph 상태 그래프, job_graph.py)
-             받기(yt-dlp) → 분리(RoFormer) → 받아쓰기(WhisperX) ─┬─ 번역(LLM API) ─┬─ [대본 확인: 멈춤]
-                                                              └─ 얼굴 전처리 띄우기 ┘
-             [대본 확인: 사용자는 보기만]
-             [만들기] ─┬─ 목소리(MOSS-TTS 4B) → 길이·소리 섞기 ─┬─ 입모양(LatentSync 1.5) → 마무리
-                       └─ 얼굴 전처리(없거나 실패했으면 다시 띄움) ┘   (전처리 끝나기를 기다린 뒤)
+             받기(yt-dlp) → 분리(RoFormer) → 받아쓰기(WhisperX) ─┬─ 번역(LLM API) ─┬─ [script_gate]
+                                                              └─ 얼굴 전처리* ──┘
+             → 목소리(MOSS-TTS 4B) ─┬─ 길이·소리 섞기(CPU) ─┬─ 입모양(LatentSync 1.5) → 마무리
+                                    └─ 얼굴 전처리(GPU) ────┘   (전처리 끝나기를 기다린 뒤)
+             * 원클릭 실행은 GPU 경합을 피하려 얼굴 전처리를 목소리 뒤(섞기와 병렬)로 미루고,
+               until=translate 대본 확인 모드일 때만 대기 시간 동안 미리 띄운다.
 ```
 
-분리·받아쓰기·섞기는 `pipeline` 의 단계 함수를 그대로 부른다. 번역은 `pipeline/translate/` 의 번역단 + 검사단을 부른다(Claude API, 대본 전체를 한 번에 번역한 뒤 독립 검사자 둘이 모두 오류로 본 줄만 고침). 목소리 합성(`pipeline/tts.py`)은 torch·transformers 판이 달라 MOSS 전용 환경의 파이썬으로 따로 띄운다.
+섞기(`pipeline/mix.py`)와 번역(`pipeline/translate/`)은 `dub` 환경에서 직접 부른다. 분리(`pipeline/separate.py`)·받아쓰기(`pipeline/transcribe.py`)는 `front` 환경(`DUBAPP_FRONT_PY`), 목소리 합성(`pipeline/tts.py`)은 `moss` 환경(`DUBAPP_MOSS_PY`), 립싱크(`pipeline/lipsync/`)는 `latentsync` 환경(`DUBAPP_LATENTSYNC_PY`) 파이썬으로 각각 서브프로세스 실행한다.
 
 ## 에이전트 구조
 
@@ -39,7 +40,7 @@ LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키�
 
 | 단계 | 하는 일 | 파일 |
 |---|---|---|
-| 번역 | ① 번역단: 대본 전체를 한 번에(맥락 분석 → 줄마다 앞뒤 단서 → 관용구·속어 탐지 → 자기 점검 → 번역, 줄마다 목표 음절 수에 가깝게) ② CED: 치명적 오류가 있는 줄 찾기(없으면 여기서 끝) ③ CETC: 그 줄의 오류 유형 확인(NOT 이면 안 고침) ④ 수정: ②와 ③이 모두 오류라고 본 줄만. 원문이 영어인지 중국어인지는 글자로 판단해 프롬프트를 고름(서버의 전사는 영어 고정) | `pipeline/translate/translator.py` |
+| 번역 | ① 번역단: 대본 전체를 한 번에(맥락 분석 → 줄마다 앞뒤 단서 → 관용구·속어 탐지 → 자기 점검 → 번역, 줄마다 목표 음절 수에 가깝게) ② CED: 치명적 오류가 있는 줄 찾기(없으면 여기서 끝) ③ CETC: 그 줄의 오류 유형 확인(NOT 이면 안 고침) ④ 수정: ②와 ③이 모두 오류라고 본 줄만. 앞단(전사)이 넘긴 언어(`ASR_LANGUAGE`, 서버 기본 영어)를 따르고, 값이 없을 때만 원문 글자로 영어·중국어를 판단 | `pipeline/translate/translator.py` |
 
 **그 밖**
 
@@ -50,32 +51,29 @@ LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키�
 | 공통 | 미들웨어(모델 호출·도구 호출 상한, 오래된 도구 결과 지우기, 매번 다시 만드는 시스템 프롬프트, 대화 한 차례 마감), JSONL 추적, Claude API 호출 | `agents/agent_kit.py`, `tracing.py`, `llm.py` |
 
 - **LLM**: Claude API(Anthropic SDK). 모델은 위 "에이전트 구조"의 표이고 `DUBAPP_CLAUDE_*` 로 바꾼다(아래 "환경변수"). 도구 고리는 API 의 도구 호출을 그대로 쓰고(`llm.ClaudeChat`), 번역은 답 글에서 마지막 JSON 배열을 읽는다. 에이전트는 부를 때마다 시스템 프롬프트를 다시 만들고 오래된 도구 결과를 지우므로, 지난 thinking 블록은 다시 보내지 않는다.
-- **대본 확인 관문**: 대본까지만 하는 실행은 그래프를 `script_gate` 에서 멈추고 실행기가 끝난다. "이대로 만들어"로 실행기가 다시 뜨면 `graph.sqlite` 의 체크포인트에서 관문 뒤부터 이어 간다. 번역부터 다시 하는 실행은 처음부터 돌되 끝난 단계는 `state.json` 의 `done` 으로 건너뛴다.
-- **얼굴 전처리**: 받아쓰기가 끝나면 LatentSync 가상환경으로 `pipeline\lipsync\prep_faces.py` 를 실행기와 따로 띄워, 번역·대본 확인 동안 얼굴 검출·정렬 캐시(`work\s6_lipsync\face_cache\`)를 만든다(VRAM 약 0.45GB). 만들기 때 전처리가 없거나 실패했으면 목소리 합성과 나란히 다시 띄우고, 립싱크 단계가 시작할 때 끝나기를 기다린 뒤 `run_long.py --face-cache` 로 그 부분을 건너뛴다. 캐시가 원본과 맞지 않으면 그 자리에서 계산하고, 결과는 캐시가 없을 때와 바이트 단위로 같다. 취소하면 전처리도 끈다.
+- **대본 확인 관문**: 대본까지만 하는 실행(`--until translate`)은 그래프를 `script_gate` 에서 멈추고 실행기가 끝난다. 사이드 패널의 **이어서** 버튼(또는 `POST /api/jobs/<id>/render`)으로 실행기가 다시 뜨면 `graph.sqlite` 의 체크포인트에서 관문 뒤부터 이어 간다. 번역부터 다시 하는 실행은 처음부터 돌되 끝난 단계는 `state.json` 의 `done` 으로 건너뛴다.
+- **얼굴 전처리**: 대본 확인 대기(`--until translate`)에서는 받아쓰기 직후 LatentSync 가상환경으로 `pipeline/lipsync/prep_faces.py` 를 미리 띄워 캐시(`work/s6_lipsync/face_cache/`)를 만들고, 원클릭 실행에서는 MOSS-TTS 4B 와 GPU VRAM 이 겹치지 않도록 `tts` 뒤 CPU 섞기(`mix`) 단계와 병렬로 띄운다. 대본 대기 중 띄운 전처리가 아직 끝나지 않았다면 `stage_tts` 시작 전 기다린 뒤 합성한다. 취소하면 전처리도 끈다.
 - **분리·받아쓰기(앞단 환경)**: `pipeline/separate.py`(Mel-Band RoFormer, audio-separator)와 `pipeline/transcribe.py`(WhisperX large-v3-turbo float16, 이어서 wav2vec2 낱말 정렬)를 앞단 환경 파이썬(`DUBAPP_FRONT_PY`, torch 2.8)으로 띄운다. 받아쓰기는 분리 전 원본 소리로 한다(공식 자막 기준 측정을 원본 소리로 했음). 정렬된 문장 시각으로 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과 목표 음절 수(x 4.9)를 정하고, 분리한 목소리에서 SNR 이 가장 높은 문장을 참고 목소리로 자른다.
-- **목소리(MOSS-TTS 4B)**: `pipeline/tts.py` 를 MOSS 환경 파이썬으로 띄운다. 12GB 카드에 언어 모델(bf16 약 7.8GiB)과 소리 코덱을 같이 올리지 않도록 세 번에 나눈다(코덱으로 문장마다 참고 음성 코드 만들기 → 언어 모델로 대사 생성 → 코덱으로 소리 복원). 참고 음성은 그 문장 원래 목소리가 1.5초 이상이고 SNR 12dB 이상이면 그 구간, 아니면 전체 참고 음성. 줄 길이는 번역이 음절 수를 맞춘 자리(`allowed_duration_sec`)를 MOSS 의 길이 지정(토큰 = 초 x 12.5)으로 준다(초당 8음절보다 빠르게는 만들지 않음). 생성 결과는 대사·길이·씨앗·참고 음성 지문으로 `work/s4_moss/` 에 남겨 대사가 바뀐 줄만 다시 만들고, 원본 목소리·참고 음성·모델이 바뀌면(분리를 다시 돌림 등) 캐시를 통째로 비운다. 작업이 언제든 강제로 꺼질 수 있어서 캐시·소리·기록은 임시 파일에 쓴 뒤 바꿔 넣고, 줄마다 결과 기록(`result.json`, 그 소리를 만든 생성 파일과 그때의 대사)을 바로 고친다. 세 번 다 빈 소리가 나온 줄은 짧은 무음으로 채우고 완료 알림에 줄 번호를 알린다.
-- **시험**: `docker compose exec dub python -X utf8 tests/test_offline.py`(LLM·GPU 없이 17개, 가짜 모델로 도구 고리·상한·관문 멈춤과 이어 가기를, 가짜 API 로 Claude 호출과 키 검사를, 가짜 번역 모델로 번역단·검사단(고칠 줄 고르기, 프롬프트 채우기, 언어 판단)을, 가짜 합성기 `tests/fake_moss.py` 로 목소리 단계를 봄).
+- **목소리(MOSS-TTS 4B)**: `pipeline/tts.py` 를 MOSS 환경 파이썬으로 띄운다. 12GB 카드에 언어 모델(bf16 약 7.8GiB)과 소리 코덱을 같이 올리지 않도록 세 번에 나눈다(코덱으로 화자 대표 참고 음성 코드 만들기 → 언어 모델로 대사 생성 → 코덱으로 소리 복원). 기본 참고 전략은 `speaker_first`(화자별 최적 발화 구간 ≤10초로 음색 통일, SHA-256 중복 인코딩 방지)이며 `segment_first` 도 지원한다. 줄 길이는 허용 시간(`allowed_duration_sec`)을 자연 발화 가드와 함께 토큰(초 x 12.5)으로 준다. 생성 캐시(`work/s4_moss/`)는 원본·모델 지문이 바뀌면 통째로 비우고, 세 번 다 빈 소리가 나온 줄은 짧은 무음으로 채운다.
 
 ## 처음 한 번
 
 1. **서버**: 도커로 띄운다. Claude API 키를 `.env` 에 넣고 `docker compose up -d`(자세한 순서는 [docker/README.md](../docker/README.md) 의 "처음 한 번"). 번역과 대화 에이전트가 이 키로 LLM 을 부른다.
-2. **크롬 확장 올리기**(0.6.0): 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** → `extension` 폴더 선택.
+2. **크롬 확장 올리기**(0.7.0): 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** → `extension` 폴더 선택.
    확장 파일이 바뀌면 같은 화면에서 이 확장의 **새로고침(↻)** 을 누르고 유튜브 탭도 새로고침한다(누르지 않으면 옛 서비스 워커가 그대로 돌아 사이드 패널이 비어 보일 수 있다).
 
 ## 쓰는 법
 
 1. 저장소 폴더에서 `docker compose up -d` 로 서버를 켠다(`docker compose ps` 가 healthy 면 준비됨, 끌 때는 `docker compose down`).
-2. 유튜브 영상·쇼츠를 열고 오른쪽 아래 **한국어 더빙** 버튼을 누르면 대화창이 열린다(크롬 툴바의 확장 아이콘으로도 열림).
+2. 유튜브 영상·쇼츠를 열고 오른쪽 아래 **한국어 더빙** 버튼을 누르면 사이드 패널이 열린다(크롬 툴바의 확장 아이콘으로도 열림).
    - 유튜브 일반 영상은 플레이어 안, 쇼츠는 쇼츠 플레이어 안(넘기면 다음 쇼츠로 따라감)에 버튼이 붙는다.
-3. **요구사항 말하기**: "지금부터 30초, 친근한 반말로, action 은 작용으로", "처음부터 1분, 입모양은 빼고"처럼 말한다. 구간을 말하지 않으면 지금 위치부터 30초로 정하고 알려 준다(쇼츠나 90초 이하 영상은 처음부터 끝까지). 10분이 넘는 구간은 먼저 확인을 받는다.
-4. **대본 확인**: 에이전트가 영상 받기, 목소리 분리, 받아쓰기, 번역까지 하고 멈춘다(영상 위 버튼은 '대본 확인'). 대본 줄을 누르면 그 위치로 가서 원문을 들어 볼 수 있고, 대본은 확인만 하고 고치는 대화는 없다.
-5. **만들기**: **이대로 만들기** 버튼을 누르면 목소리 합성, 소리 섞기, 입모양(체크 상자 '입모양까지')을 만든다.
-6. 끝나면 서버의 결과 화면(`/play/…`)이 새 탭으로 저절로 열린다(설정 화면에서 끌 수 있음, 한 결과에 한 번만). 대화창의 **▶ 결과 보기**도 새 탭으로 열고, **영상 위에서**는 원래 플레이어 위에 덮어 재생한다(**원본으로 돌아가기** 또는 Esc 로 닫음).
+3. **구간·입모양 고르기 & 시작**: **영상 전체** 또는 **영상 일부분**(시작·끝, '현재 위치를 시작으로')과 **입모양 맞추기**를 고르고 가운데 마이크를 누른다. 진행 중에는 **취소** 버튼으로 멈출 수 있다.
+4. **대본 보기**: 번역이 끝나면 패널에 대본이 나온다(줄을 누르면 그 위치로 이동). 멈춘 작업은 다시 눌러 끝난 단계를 건너뛰고 이어서 만든다.
+5. 끝나면 서버의 결과 화면(`/play/…`)이 새 탭으로 저절로 열린다(설정 화면에서 끌 수 있음, 한 결과에 한 번만). 아래 **영상 위**·**새 탭**·**자막 ON/OFF** 버튼으로 플레이어 위 덮어 재생이나 한국어 WebVTT 자막(믹싱된 실제 배치 시각 기준)을 켤 수 있다.
    - 결과 화면에는 영상 파일 받기, 원본 영상, 더빙 목록(`/`, 다 만든 더빙 전체) 링크가 있다.
 
-- 대화창 위 **＋ 새 구간**은 같은 영상의 다른 구간을 새로 시작한다. 이 영상에서 만든 더빙 목록이 나오고, 누르면 그 작업으로 간다.
-- 실패하면 대화창에 이유가 나오고, **다시 시도**(대본 전) 또는 **이어서 만들기**(대본 뒤)가 끝난 단계는 건너뛰고 이어서 한다. 만드는 중에는 **취소**할 수 있다.
-- 분리와 받아쓰기도 그래픽카드를 짧게 쓴다(16초 구간에 수십 초). 오래 쓰는 목소리·입모양은 대본을 확인하고 만들 때만 쓴다.
+- 실패하거나 취소하면 사이드 패널에 상태가 나오고, 대본 전에는 마이크, 대본 뒤에는 **이어서** 버튼으로 끝난 단계를 건너뛰고 이어서 만든다. 진행 중에는 **취소**할 수 있다.
+- 분리·받아쓰기도 그래픽카드를 짧게 쓰며, 목소리(MOSS-TTS)·입모양(LatentSync) 단계가 GPU 를 주로 사용한다.
 - 끝나면 새 탭 열기는 영상 탭이나 대화창이 그 작업을 보고 있으면 바로, 그사이 다른 영상으로 넘어갔거나 대화창을 닫았으면 확장의 서비스 워커가 30초마다 확인해서 연다(최대 12시간 지켜봄). 크롬 정책상 처음 보는 사이트의 소리 있는 자동 재생은 막힐 수 있어서, 탭이 열린 뒤 재생 버튼을 한 번 눌러야 할 수 있다.
 - 결과 주소의 `?t=` 값은 서버를 켤 때마다 바뀐다. 서버를 다시 켰으면 열려 있던 결과 탭은 막히므로 더빙 목록(`/`)이나 대화창에서 다시 연다.
 
@@ -87,40 +85,39 @@ LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키�
 
 | 파일 | 내용 |
 |---|---|
-| `job.json` | 주소·구간·번역 스타일 |
+| `job.json` | 주소·영상 id·구간(`start`, `end`)·생성 시각 |
 | `state.json` | 단계별 결과 경로와 끝난 단계 목록 |
 | `progress.json`, `progress_ls.json` | 진행 상황(립싱크 끔/켬 따로) |
 | `log.txt` | 전체 로그 |
 | `chat.json` | 대화 기록(시작 전 요구사항 대화 포함) |
 | `.lock`, `owner.json` | 지금 이 폴더를 쓰는 실행기(프로세스 번호·생성 시각·립싱크 여부). 서버를 다시 켜도 돌던 작업을 알아보고, 취소할 때 엉뚱한 프로세스를 끄지 않게 한다 |
-| `work\manifest_<단계>.json` | 문장별 원문·대사(`translated_ko`)·검사단 기록(`cetc`, `translation_before_revision`, `asr_suspect`)·합성 길이 |
-| `work\s3_translate\log.json` | 번역단·검사단에 보낸 프롬프트와 받은 답 전문, 검사 판정(CED·CETC), 토큰·비용 |
+| `work/manifest_<단계>.json` | 문장별 원문·대사(`translated_ko`)·검사단 기록(`cetc`, `translation_before_revision`, `asr_suspect`)·합성 길이 |
+| `work/s3_translate/log.json` | 번역단·검사단에 보낸 프롬프트와 받은 답 전문, 검사 판정(CED·CETC), 토큰·비용 |
 | `graph.sqlite` | 작업 그래프 체크포인트(대본 확인에서 멈춘 자리, 실행 기록) |
-| `work\trace.jsonl` | 단계·에이전트·LLM·도구 호출 기록(한 줄에 하나, 시간·토큰·고른 도구) |
-| `work\face_prep.json`, `work\s6_lipsync\face_cache\` | 따로 띄운 얼굴 전처리(pid·생성 시각)와 그 캐시 |
-| `work\s1_preprocess\roformer\` | 분리한 목소리(`vocals.wav`)와 배경음(`no_vocals.wav`) |
-| `work\s2_asr\` | 받아쓰기 결과(`asr.json`: 줄 목록·참고 목소리, `whisperx.json`: 낱말 시각까지 든 정렬 결과) |
-| `work\s4_moss\` | MOSS-TTS 참고 음성 코드(`ref_<줄>_<구간 지문>.pt`), 생성 캐시(`gen_<줄>_<지문>.pt`), 원본 지문(`source.json`) |
-| `work\s4_tts\` | 합성한 줄 소리(`seg_*_raw.wav`), `result.json`(줄마다 생성 파일·대사·길이·참고 방식) |
+| `work/trace.jsonl` | 단계·에이전트·LLM·도구 호출 기록(한 줄에 하나, 시간·토큰·고른 도구) |
+| `work/face_prep.json`, `work/s6_lipsync/face_cache/` | 따로 띄운 얼굴 전처리(pid·생성 시각)와 그 캐시 |
+| `work/s1_preprocess/roformer/` | 분리한 목소리(`vocals.wav`)와 배경음(`no_vocals.wav`) |
+| `work/s2_asr/` | 받아쓰기 결과(`asr.json`: 줄 목록·참고 목소리, `whisperx.json`: 낱말 시각까지 든 정렬 결과) |
+| `work/s4_moss/` | MOSS-TTS 참고 음성(`vocals_48k.wav`, `ref_global_48k.wav`, `ref_sha_*.pt`, `ref_meta.json`, `ref_*.pt`), 생성 캐시(`gen_*.pt`), 원본 지문(`source.json`) |
+| `work/s4_tts/` | 합성한 줄 소리(`seg_*_raw.wav`), `result.json`(줄마다 생성 파일·대사·길이·참고 방식) |
 | `result.mp4`, `result_ls.mp4` | 결과(립싱크 끔/켬) |
 
-받은 원본 영상은 `jobs\_src\<영상id>\` 에 한 번만 받아 두고 구간은 이 PC에서 자른다. 화질은 짧은 변 1080 까지 h264 를 고른다(가로 영상 1920x1080, 쇼츠 1080x1920). yt-dlp 의 구간 받기(`--download-sections`)는 영상 쪽이 HTTP 400 으로 끊겨 소리만 남는 일이 있어서 쓰지 않는다.
+받은 원본 영상은 `/data/jobs/_src/<영상id>/` 에 한 번만 받아 두고 구간은 이 PC에서 자른다. 화질은 짧은 변 1080 까지 h264 를 고른다(가로 영상 1920x1080, 쇼츠 1080x1920). yt-dlp 의 구간 받기(`--download-sections`)는 영상 쪽이 HTTP 400 으로 끊겨 소리만 남는 일이 있어서 쓰지 않는다.
 
 ## 요구사항 받기 에이전트(`intake_agent.py`)
 
-더빙을 시작하기 전 대화. 영상 종류(youtube·shorts)·제목·길이·지금 위치·이 영상에서 이미 만든 구간을 같이 보내고, 에이전트가 답만 하거나(answer) 구간·입모양 여부를 정해 시작한다(start). 말투·용어 같은 번역 요구는 받지 않는다. 시작하면 작업을 `until=translate` 로 차례에 넣어(실행기 `--until translate`) 번역 뒤 진행 상태를 `script` 로 두고 멈춘다. 시작 전 대화는 `jobs\_intake\<영상id>\chat.json` 에 있다가 작업이 시작되면 그 작업의 `chat.json` 으로 옮겨진다. 실측 약 5초.
+더빙을 시작하기 전 대화. 영상 종류(youtube·shorts)·제목·길이·지금 위치·이 영상에서 이미 만든 구간을 같이 보내고, 에이전트가 답만 하거나(answer) 구간·입모양 여부를 정해 시작한다(start). 말투·용어 같은 번역 요구는 받지 않는다. 시작하면 작업을 `until=translate` 로 차례에 넣어(실행기 `--until translate`) 번역 뒤 진행 상태를 `script` 로 두고 멈춘다. 시작 전 대화는 `/data/jobs/_intake/<영상id>/chat.json` 에 있다가 작업이 시작되면 그 작업의 `chat.json` 으로 옮겨진다. 실측 약 5초.
 
 - 대본이 이미 있는 구간을 다시 요청하면 다시 돌리지 않고 그 작업으로 옮긴다.
 - 10분이 넘는 구간은 서버가 한 번 더 막는다. 바로 앞 답이 같은 구간의 경고였고 사용자가 괜찮다고 해야 시작한다.
 
-## 대본 확인(크롬 사이드 패널)
+## 대본 보기(크롬 사이드 패널)
 
-대본이 나온 뒤에는 사용자가 확인만 한다(`chat_log.py`, `extension/sidepanel.*`). 대본을 고치는 대화·되돌리기는 없고, 입력칸도 시작 전 대화에서만 보인다. 진행 상황과 "대본이 나왔어요", "다 만들었어요" 같은 알림은 대화 기록에 남는다.
+대본이 나온 뒤에는 사이드 패널(`chat_log.py`, `extension/sidepanel.*`)에서 대본을 확인한다. 대본을 고치는 대화·입력칸은 없고, API 를 통해 대본 확인 단계(`until=translate`)에서 멈춘 작업은 **이어서** 버튼으로 마저 만들 수 있다.
 
 - 위에는 대본(줄 번호, 시각, 원문, 한국어 대사, 음절 수/알맞은 음절 수)이 나온다. 줄을 누르면 원본 영상(또는 열려 있는 더빙 영상)이 그 위치로 간다.
-- **이대로 만들기**를 누르면 지금 설정(입모양까지 여부)으로 목소리부터 만든다. 대본이 소리와 같으면 남은 단계만 이어서 한다.
-- 번역 단계가 도중에 멈춘 작업은 **다시 시도**로 대본까지 먼저 끝낸다.
-- 다른 영상으로 옮기면 대화창이 그 영상의 시작 전 대화로 바뀐다. 대본을 확인 중이거나 만드는 중인 작업이 있는 영상이면 그 작업이 열린다.
+- 대본 확인 대기(`script`)나 취소·오류로 멈춘 작업은 **이어서** 버튼(대본 전에는 가운데 마이크)을 누르면 끝난 단계는 건너뛰고 남은 단계만 이어서 만든다.
+- 다른 영상으로 옮기면 사이드 패널이 그 영상의 시작 화면(또는 진행 중·대본 대기 중인 작업)으로 전환된다.
 
 ## 특정 단계부터 다시 돌리기
 
@@ -147,25 +144,30 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 
 | 이름 | 기본값 |
 |---|---|
-| `DUB_PORT`(`.env`) | 8765. 호스트 쪽 포트(컨테이너 안 `DUBAPP_PORT` 는 8765 고정). 바꾸면 확장 설정 화면의 서버 주소에 포트를 적고 `manifest.json` 의 127.0.0.1 권한도 바꿀 것 |
+| `DUB_PORT`(`.env`) | 8765. 호스트 쪽 포트(컨테이너 안 `DUBAPP_PORT` 는 8765 고정). 바꾸면 크롬 확장 설정 화면(`options.html`)에서 저장·허용하면 선택 호스트 권한(`optional_host_permissions`)을 동적으로 요청한다 |
 | `ANTHROPIC_API_KEY`(`.env`) | 없음. Claude API 키(번역·대화 에이전트가 씀, 꼭 넣을 것) |
 | `DUBAPP_CLAUDE_MODEL` | `claude-haiku-5-5`(번역, 추론 끔) |
 | `DUBAPP_CLAUDE_AGENT_MODEL` | `claude-sonnet-5-5`(시작 전 대화 에이전트) |
 | `DUBAPP_CLAUDE_AGENT_EFFORT` | `medium`(Claude API 의 `output_config.effort`: low·medium·high·xhigh·max) |
 | `DUBAPP_JOBS_DIR` | `/data/jobs`(이미지가 정함, 볼륨 `jobs`) |
+| `DUBAPP_MODELS_DIR` | `/data/cache/models`(이미지가 정함, 볼륨 `cache`) |
+| `DUB_FETCH_MODELS`(`.env`) | `lipsync`(기본 약 5.5GB) / `all`(약 19GB 추가 프리페치) / `none` |
 | `DUBAPP_GPU_BUSY_MIB` | 5000 (다른 작업이 GPU 를 이보다 많이 쓰면 시작하지 않음) |
 | `DUBAPP_LATENTSYNC_DIR` | `/opt/LatentSync`(이미지가 정함, 가중치는 볼륨 `latentsync`) |
 | `DUBAPP_YTDLP` | PATH 의 `yt-dlp`(conda 환경 dub) |
 | `DUBAPP_LATENTSYNC_PY` | `/usr/local/bin/latentsync-python`(conda 환경 latentsync 로 실행, 이미지가 정함) |
 | `DUBAPP_LATENTSYNC_RUNNER`, `DUBAPP_LATENTSYNC_PREP` | `pipeline/lipsync/` 의 실행 도구 |
 | `DUBAPP_FRONT_PY` | `/usr/local/bin/front-python`(conda 환경 front 로 실행, 이미지가 정함): 분리·받아쓰기 |
-| `DUBAPP_SEPARATOR_MODELS` | `/root/.cache/audio-separator`(이미지가 정함, RoFormer 모델 파일 약 0.9GB) |
+| `DUBAPP_SEPARATOR_MODELS` | `/data/cache/audio-separator`(이미지가 정함, RoFormer 모델 파일 약 0.9GB) |
 | `DUBAPP_MOSS_PY` | `/usr/local/bin/moss-python`(conda 환경 moss 로 실행, 이미지가 정함) |
 | `DUBAPP_MOSS_MODEL`, `DUBAPP_MOSS_CODEC` | `OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5`, `OpenMOSS-Team/MOSS-Audio-Tokenizer-v2`(HF 이름이면 처음 쓸 때 받음, 폴더 경로도 됨) |
+| `DUBAPP_TTS_REF_STRATEGY`, `DUBAPP_TTS_TEMPERATURE`, `TOP_P`, `TOP_K`, `REPETITION_PENALTY` | `speaker_first`, `1.4`, `0.8`, `25`, `1.0`(MOSS-TTS 참고 전략·샘플링) |
+| `DUBAPP_MIX_*` | `BGM_VOLUME=0.85`, `VOCAL_VOLUME=1.15`, `DUCK_BGM=true` 등 (`pipeline/mix.py` `RemixOptions.from_env`) |
+| `DUBAPP_MOSS_REVISION`, `DUBAPP_MOSS_CODEC_REVISION`, `DUBAPP_VAE_REVISION`, `DUBAPP_EMBED_REVISION`, `DUBAPP_LATENTSYNC_REVISION` | 없음(선택형 HF 커밋 SHA 고정, 프리페치·런타임 모두 반영) |
 
 ## 한계
 
 - GPU 가 하나라 작업은 차례로 돈다. 다른 GPU 작업(학습 등)이 돌고 있으면 시작하지 않고 알려 준다.
-- 화자 구분이 없다(전사 단계가 모든 문장을 SPEAKER_00 으로 둠). 문장마다 그 문장의 원래 목소리를 참고 음성으로 쓴다.
+- 화자 구분이 없다(전사 단계가 모든 문장을 SPEAKER_00 으로 둠). 목소리 합성은 기본 `speaker_first` 전략으로 화자별 최적 발화 구간(≤10초)을 대표 참고 음성으로 써 음색을 통일한다(`DUBAPP_TTS_REF_STRATEGY=segment_first` 로 문장별 참고 전환 가능).
 - 립싱크 결과는 25fps 로 다시 인코딩된다. 얼굴이 안 잡힌 프레임은 원본 그대로 둔다.
 - 영상에 박힌 영어 자막(번인 자막)은 그대로 남는다.

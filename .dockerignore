@@ -19,6 +19,9 @@ videos
 latentsync
 musetalk-colab
 docs
-test
 windows-local
-*.mp4
+server/local.cmd
+**/*.mp4
+tests/sample/dubsel/**/*.wav
+pipeline/dubsel/dubsel_service/runs
+pipeline/dubsel/dubsel_service/.cache

@@ -12,10 +12,10 @@
   <div class="bar">
     <span class="tag">한국어 더빙</span>
     <span id="t" class="title"></span>
-    <a id="nt" class="btn" target="_blank" rel="noopener">새 탭</a>
-    <button id="x" class="btn">원본으로 돌아가기 ✕</button>
+    <a id="nt" class="btn" target="_blank" rel="noopener noreferrer" hidden>새 탭</a>
+    <button id="x" class="btn" type="button">원본으로 돌아가기 ✕</button>
   </div>
-  <div id="err" class="err" hidden></div>
+  <div id="err" class="err" role="alert" aria-live="polite" hidden></div>
   <script src="settings.js"></script>
   <script src="player.js"></script>
 </body>

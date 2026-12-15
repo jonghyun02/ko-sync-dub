@@ -7,14 +7,19 @@ const KSD_LOCAL_SERVER = 'http://127.0.0.1:8765';
 function ksdNormServer(text) {
   let s = String(text || '').trim();
   if (!s) return null;
-  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(s)) s = `http://${s}`;
+  if (/^\d{1,5}$/.test(s)) s = `127.0.0.1:${s}`;
+  const hasScheme = /^[a-z][a-z0-9+.-]*:\/\//i.test(s);
+  if (!hasScheme) s = `http://${s}`;
   let u;
   try { u = new URL(s); } catch (e) { return null; }
   if (u.protocol !== 'http:' && u.protocol !== 'https:') return null;
   if (u.username || u.password || !u.hostname) return null;
-  // 포트를 적지 않았으면 서버 기본 포트(8765). URL 은 http 의 80 을 빈 값으로 바꾸므로 원래 글에서 본다
-  const hostPart = s.replace(/^[a-z]+:\/\//i, '').split(/[/?#]/)[0];
-  if (u.protocol === 'http:' && !u.port && !/:\d+$/.test(hostPart)) u.port = '8765';
+  // 스킴·포트가 모두 생략된 호스트('desktop', '127.0.0.1')는 기본 포트(8765)로 보정.
+  // 'http://127.0.0.1' 은 URL.origin 이 80 포트를 생략한 정규 형태이므로 재파싱 시 80 포트를 유지한다(멱등성 보장).
+  const hostPart = s.replace(/^[a-z]+:\/\//i, '').split(/[/?#\\]/)[0];
+  if (!hasScheme && !u.port && !/:\d+$/.test(hostPart)) u.port = '8765';
+  const port = u.port ? Number(u.port) : (u.protocol === 'https:' ? 443 : 80);
+  if (!Number.isInteger(port) || port < 1 || port > 65535) return null;
   return u.origin;
 }
 

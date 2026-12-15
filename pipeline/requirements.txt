@@ -1,16 +1,13 @@
-# 더빙 파이프라인(pipeline/) 패키지: 저장소 가상환경(.venv)에 서버·에이전트 패키지와 함께 넣는다.
+# 더빙 파이프라인(pipeline/) 패키지: 도커 환경은 docker/conda/dub-requirements.txt 를 쓰며,
+# 로컬 가상환경(.venv) 단독 실행 시 서버·에이전트 패키지(docker/conda/dub-requirements.txt)와 함께 설치한다.
 # 분리·받아쓰기(RoFormer·WhisperX)는 docker/conda/front-requirements.txt, 목소리 합성(MOSS-TTS 4B)은 docker/conda/moss-requirements.txt 로
 # 만든 가상환경에서 따로 돈다(torch 판이 달라서).
 # 설치(NVIDIA GPU 기준, CUDA 판 torch 먼저):
-#   pip install torch torchaudio --index-url https://download.pytorch.org/whl/cu128
+#   pip install torch --index-url https://download.pytorch.org/whl/cu128
 #   pip install -r pipeline/requirements.txt
 
 torch
-torchaudio
 numpy
 anthropic>=1.0.0,<2.0.0
-safetensors
-pyloudnorm
 soundfile
 librosa
-pyrubberband

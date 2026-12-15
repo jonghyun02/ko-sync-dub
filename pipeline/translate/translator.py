@@ -6,7 +6,7 @@
   ④ 수정    prompts/<언어>/step4_fix.txt                 ②와 ③이 모두 오류라고 한 줄만 고침
 
 모델: Claude Haiku 5.5, 추론(thinking) 끔. 영상 1개에 호출 2~4번.
-원문 언어: 원문 글자를 직접 봄 (한자 수 vs 영어 단어 수) → prompts/english/ 또는 prompts/chinese/
+원문 언어: 앞단(전사)이 넘긴 lang 을 우선 따르고, 없으면 원문 글자(한자 수 vs 영어 단어 수)로 판단 → prompts/english/ 또는 prompts/chinese/
 """
 
 from __future__ import annotations
@@ -14,8 +14,16 @@ from __future__ import annotations
 import json
 import os
 import re
+import time
 from pathlib import Path
 from typing import Callable
+
+try:
+    from ..config import ACRONYM_SYL
+except ImportError:
+    ACRONYM_SYL = {"AI": 2, "LLM": 3, "GPU": 3, "CPU": 3, "VRAM": 3, "API": 3}
+
+_ALLOWED_ACRONYMS = frozenset(ACRONYM_SYL)
 
 PROMPTS_ROOT = Path(__file__).resolve().parent / "prompts"
 LANGS = {"en": "english", "zh": "chinese"}                 # 언어 코드 → 프롬프트 폴더
@@ -102,19 +110,51 @@ def fill(template, **values):
     return re.sub(r"\{\{\s*(\w+)\s*\}\}", rep, template)
 
 
+def _inside_json_string_on_line(text: str, idx: int) -> bool:
+    """현재 줄에서 idx 앞의 이스케이프되지 않은 큰따옴표가 홀수 개면 JSON 문자열 내부로 판단한다."""
+    line_start = text.rfind("\n", 0, idx) + 1
+    in_str = False
+    esc = False
+    for ch in text[line_start:idx]:
+        if esc:
+            esc = False
+        elif ch == "\\" and in_str:
+            esc = True
+        elif ch == '"':
+            in_str = not in_str
+    return in_str
+
+
 def last_json_array(text):
-    """응답에서 마지막으로 읽을 수 있는 JSON 배열. 빈 배열 []만 있으면 [], 없으면 None."""
-    for a in reversed(re.findall(r"\[\s*\{.*?\}\s*\]", text, re.S)):
+    """응답에서 마지막으로 읽을 수 있는 JSON 객체 배열(또는 빈 배열 [] / [\\n]). 없으면 None."""
+    dec = json.JSONDecoder()
+    last_val = None
+    pos = 0
+    while (idx := text.find("[", pos)) != -1:
         try:
-            return json.loads(a)
+            val, end = dec.raw_decode(text, idx)
         except json.JSONDecodeError:
+            pos = idx + 1
             continue
-    return [] if re.search(r"\[\s*\]", text) else None
+        if isinstance(val, list):
+            if not val:
+                raw = text[idx:end]
+                # 마크다운 체크박스('[ ]' 등 한 줄 공백)와 JSON 문자열 내부의 '[]' 는 빈 JSON 배열로 보지 않는다
+                if (raw == "[]" or "\n" in raw) and not _inside_json_string_on_line(text, idx):
+                    last_val = []
+                    pos = end
+                    continue
+            elif all(isinstance(x, dict) for x in val) and not _inside_json_string_on_line(text, idx):
+                last_val = val
+                pos = end
+                continue
+        pos = idx + 1
+    return last_val
 
 
 def has_english_word(text):
-    """수정 응답에 영어 단어(3글자 이상)가 섞이면 설명문이 섞인 것으로 보고 버림."""
-    return re.search(r"[A-Za-z]{3,}", text) is not None
+    """수정 응답에 영어 단어(3글자 이상, 알려진 대문자 약어 제외)가 섞이면 설명문이 섞인 것으로 보고 버림."""
+    return any(m.group(0) not in _ALLOWED_ACRONYMS for m in re.finditer(r"[A-Za-z]{3,}", text))
 
 
 # ── 모델 호출 ─────────────────────────────────────────────────────────────
@@ -125,7 +165,7 @@ class Claude:
         import anthropic
         if not os.environ.get("ANTHROPIC_API_KEY", "").strip():
             raise TranslateError("API 키가 없어요. 환경변수(도커는 .env)에 ANTHROPIC_API_KEY 를 넣어 주세요.")
-        self.client = anthropic.Anthropic(max_retries=6)
+        self.client = anthropic.Anthropic(max_retries=6, timeout=300.0)
         self.model, self.say = model, say
         self.tokens_in = self.tokens_out = 0
 
@@ -139,6 +179,8 @@ class Claude:
             if r.stop_reason != "refusal":
                 break
             self.say(f"  [거절 {attempt + 1}/3] 다시 요청해요")
+            if attempt < 2:
+                time.sleep(1.5 * (attempt + 1))
         else:
             raise TranslateError("모델이 응답을 3번 연속 거절했어요")
         text = "".join(b.text for b in r.content if b.type == "text").strip()
@@ -162,12 +204,27 @@ def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step):
     if not data:
         raise TranslateError("번역 응답에서 최종 번역(JSON 배열)을 찾지 못했어요")
     try:
-        by_id = {str(d["segment_id"]): d["translation_ko"] for d in data}
-        suspect = {str(d["segment_id"]): d["asr_suspect"] for d in data if d.get("asr_suspect")}
+        by_id: dict[str, str] = {}
+        suspect: dict[str, str] = {}
+        for d in data:
+            sid = str(d["segment_id"])
+            val = d["translation_ko"]
+            if not isinstance(val, str) or not val.strip():
+                raise TranslateError(f"{sid}번 줄 번역이 비어 있거나 문자열이 아니에요")
+            by_id[sid] = val.strip()
+            if d.get("asr_suspect"):
+                suspect[sid] = d["asr_suspect"]
     except (KeyError, TypeError, AttributeError) as e:   # 답의 줄에 칸이 빠졌으면 읽을 수 있는 말로 멈춘다
         raise TranslateError(f"번역 응답의 JSON 줄에 segment_id·translation_ko 칸이 없어요 ({e!r})") from e
-    # 검사단에 넘길 맥락 분석 = 번역 응답의 1번 섹션
-    m = re.search(r"^[#*\s]*2[.)]\s", r["text"], re.M)
+    # 검사단 호출 전에 빠진 줄을 먼저 확인해 불필요한 API 호출을 막는다
+    for s in segs:
+        sid = str(s["segment_id"])
+        if sid not in by_id:
+            raise TranslateError(f"{sid}번 줄 번역이 응답에 없어요")
+    # 검사단에 넘길 맥락 분석 = 번역 응답의 1번 섹션(1번 안의 번호 목록 '2. ...' 에 잘리지 않게 2번 섹션 제목을 먼저 찾음)
+    m = re.search(r"^[#*\s]*2[.)]\s*\*{0,2}\s*(?:Local\s+context|Step\s*2|국지|문맥)", r["text"], re.M | re.I)
+    if not m:
+        m = re.search(r"^[#*\s]*2[.)]\s", r["text"], re.M)
     context = (r["text"][:m.start()] if m else r["text"][:4000]).strip()
     return by_id, suspect, context
 
@@ -182,10 +239,12 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
     on_step("ced")
     r = llm(p, max_tokens=4000)
     log["calls"].append({"step": "ced", "prompt": p, **r})
+    if r.get("stop_reason") == "max_tokens":
+        raise TranslateError("검사(CED) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
     err = last_json_array(r["text"])
     if err is None:
         raise TranslateError("검사(CED) 응답에서 JSON 배열을 찾지 못했어요")
-    err = [e for e in err if str(e.get("segment_id")) in by_id]
+    err = [e for e in err if str(e.get("segment_id")) in by_id and str(e.get("segment_id")) in src]
     log["ced"], log["cetc"], log["before_fix"] = err, [], {}
     if not err:
         return []
@@ -199,10 +258,20 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
     on_step("cetc")
     r = llm(p, max_tokens=4000)
     log["calls"].append({"step": "cetc", "prompt": p, **r})
-    typed = last_json_array(r["text"]) or []
+    if r.get("stop_reason") == "max_tokens":
+        raise TranslateError("검사(CETC) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
+    typed = last_json_array(r["text"])
+    if typed is None:
+        raise TranslateError("검사(CETC) 응답에서 JSON 배열을 찾지 못했어요")
     log["cetc_all"] = typed
     ced_ids = {str(e["segment_id"]) for e in err}
-    found = [c for c in typed if str(c.get("segment_id")) in ced_ids and c.get("label") in labels and c["label"] != "NOT"]
+    found = [
+        c for c in typed
+        if str(c.get("segment_id")) in ced_ids
+        and isinstance(c.get("label"), str)
+        and c["label"] in labels
+        and c["label"] != "NOT"
+    ]
     log["cetc"] = found
     if not found:
         return []
@@ -213,12 +282,18 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
     on_step("fix")
     r = llm(p, max_tokens=4000)
     log["calls"].append({"step": "fix", "prompt": p, **r})
+    if r.get("stop_reason") == "max_tokens":
+        raise TranslateError("수정 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
+    fixed = last_json_array(r["text"])
+    if fixed is None:
+        raise TranslateError("수정 응답에서 JSON 배열을 찾지 못했어요")
     found_ids = {str(c["segment_id"]) for c in found}
-    for d in last_json_array(r["text"]) or []:
+    for d in fixed:
         sid = str(d.get("segment_id"))
-        new = (d.get("translation_ko") or "").strip()
+        raw_new = d.get("translation_ko")
+        new = raw_new.strip() if isinstance(raw_new, str) else ""
         if sid in found_ids and new and new != by_id[sid] and not has_english_word(new):
-            log["before_fix"][sid] = by_id[sid]
+            log["before_fix"].setdefault(sid, by_id[sid])
             by_id[sid] = new
     return found
 

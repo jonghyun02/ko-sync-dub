@@ -8,7 +8,10 @@
 
   const POLL_MS = 1500;
   // kind: 'youtube' | 'shorts'. 영상 id 는 유튜브 11자 id
-  const S = { vid: null, kind: null, job: null, timer: null, result: null, overlay: null, tipTimer: null, title: '' };
+  const S = {
+    vid: null, kind: null, job: null, timer: null, result: null, overlay: null,
+    overlayId: '', overlayJobKey: '', tipTimer: null, title: '', navSeq: 0, attachSeq: 0,
+  };
   const EXT_ORIGIN = new URL(chrome.runtime.getURL('')).origin;  // 결과 재생 화면(확장 페이지)에만 메시지를 보낼 때
   let ui = null;
   // 작업 id(<영상 id>_<시작>-<끝>)에서 영상 id. 영상 id 에도 '_' 가 들어가므로 앞에서 자르지 않고 뒤의 구간을 뗀다
@@ -139,7 +142,7 @@
   function reportCurrent(job) {
     S.title = S.vid ? videoTitle() : '';
     try {
-      chrome.runtime.sendMessage({ type: 'ksd-current', job, vid: S.vid, title: S.title });
+      chrome.runtime.sendMessage({ type: 'ksd-current', job, vid: S.vid, title: S.title }).catch(() => {});
     } catch (e) { /* 확장이 다시 로드된 뒤의 옛 페이지 */ }
   }
 
@@ -159,16 +162,18 @@
   }
 
   function videoInfo() {
+    const p = player();
     const v = video();
-    const ad = !!player()?.classList.contains('ad-showing');  // 광고는 같은 <video> 에서 재생되므로 시간·길이가 본 영상 것이 아님
+    const ad = !!p?.classList.contains('ad-showing');  // 광고는 같은 <video> 에서 재생되므로 시간·길이가 본 영상 것이 아님
     const dur = v?.duration;
+    const dvrLive = !!p?.querySelector('.ytp-time-display.ytp-live, .ytp-live-badge:not([disabled])') || !!p?.classList.contains('ytp-live');
     return {
       vid: S.vid,
       platform: S.kind,
       title: videoTitle(),
       current_time: ad ? null : Math.floor(v?.currentTime || 0),
       duration: ad || !Number.isFinite(dur) ? null : Math.floor(dur),
-      is_live: dur === Infinity,
+      is_live: dur === Infinity || dvrLive,
       ad,
     };
   }
@@ -176,8 +181,9 @@
   // ------------------------------------------------------------ 작업 따라가기(버튼 상태)
   function attach(st) {
     // 영상 id 는 작업 id 에서 구간을 뗀 앞부분(현재 페이지가 아니라 작업 기준)
-    S.job = { id: st.job_id, lipsync: st.lipsync, start: st.start, end: st.end, vid: vidOf(st.job_id) };
-    reportCurrent({ ...S.job, title: st.title || '' });
+    S.job = { id: st.job_id, lipsync: st.lipsync, start: st.start, end: st.end, vid: vidOf(st.job_id), title: st.title || '' };
+    if (st.state !== 'done') S.result = null;
+    reportCurrent({ ...S.job });
     update(st);
     if (st.state === 'running' || st.state === 'queued') startPoll();
     else stopPoll();
@@ -191,12 +197,14 @@
     if ((prev === 'running' || prev === 'queued') && st.state === 'done' && st.play_url) {
       try {
         chrome.runtime.sendMessage({ type: 'ksd-done', job_id: st.job_id, lipsync: !!st.lipsync,
-          finished: st.finished || 0, play_url: st.play_url });
+          finished: st.finished || 0, play_url: st.play_url }).catch(() => {});
       } catch (e) { /* 확장이 다시 로드된 뒤의 옛 페이지 */ }
     }
     if (st.state === 'done') {
       const head = `${st.title ? st.title + ' · ' : ''}${rangeText(st)} · 입모양 ${st.lipsync ? 'O' : 'X'}`;
-      S.result = { url: st.result_url, title: head };
+      S.result = { title: head };
+    } else {
+      S.result = null;
     }
     if (st.state !== 'running' && st.state !== 'queued') stopPoll();
   }
@@ -223,9 +231,13 @@
   }
 
   async function attachById(jobId, lipsync) {
+    const navSeq = S.navSeq;
+    const attachSeq = ++S.attachSeq;
     const r = await api('GET', `/api/jobs/${jobId}?lipsync=${lipsync ? 1 : 0}`);
-    if (r.ok && S.vid === vidOf(jobId)) attach(r.data);
-    return r.ok ? r.data : null;
+    if (r.ok && r.data?.job_id === jobId && S.navSeq === navSeq && S.attachSeq === attachSeq && S.vid === vidOf(jobId)) {
+      attach(r.data);
+    }
+    return r.ok && r.data?.job_id === jobId ? r.data : null;
   }
 
   // 사이드 패널이 보내는 요청: 영상 정보, 대본 줄 위치로 가기, 결과 보기(영상 위), 시작하거나 이어서 만든 작업 따라가기
@@ -244,18 +256,25 @@
     if (typeof msg.job_id !== 'string') return false;
     // 패널이 보고 있는 작업이 지금 영상의 것이 아니면(다른 영상으로 옮긴 뒤) 무시한다
     if (vidOf(msg.job_id) !== S.vid) return false;
-    if (msg.type === 'ksd-seek' && typeof msg.t === 'number') {
-      if (S.overlay && S.job?.id === msg.job_id) {
-        S.overlay.contentWindow.postMessage({ type: 'ksd-seek', t: msg.t - (S.job?.start || 0) }, EXT_ORIGIN);
+    if (msg.type === 'ksd-seek' && Number.isFinite(msg.t)) {
+      const wantKey = `${msg.job_id}:${msg.lipsync ? 1 : 0}`;
+      if (S.overlay?.isConnected && S.overlayJobKey === wantKey && S.job?.id === msg.job_id) {
+        try {
+          chrome.runtime.sendMessage({
+            type: 'ksd-overlay-seek',
+            job_id: S.job.id,
+            lipsync: !!msg.lipsync,
+            oid: S.overlayId,
+            t: msg.t - (S.job.start || 0),
+          }).catch(() => {});
+        } catch (e) { /* 확장이 다시 로드된 뒤의 옛 페이지 */ }
       } else {
         if (S.overlay) closeOverlay();  // 다른 구간의 결과가 떠 있으면 닫고 원본에서 이동
         const v = video();
-        if (v) v.currentTime = msg.t;
+        if (v) v.currentTime = Math.max(0, msg.t);
       }
     } else if (msg.type === 'ksd-open-result') {
-      attachById(msg.job_id, msg.lipsync).then((st) => {
-        if (st?.state === 'done') openOverlay();
-      });
+      openOverlayFor(msg.job_id, !!msg.lipsync);
     } else if (msg.type === 'ksd-attach') {
       attachById(msg.job_id, msg.lipsync);
     }
@@ -263,47 +282,61 @@
   });
 
   // ------------------------------------------------------------ 결과 재생(플레이어 위에 덮기)
-  // 결과 주소에는 서버를 켤 때마다 바뀌는 값(?t=)이 붙으므로 열기 전에 새로 받는다.
-  async function refreshResult() {
-    const job = S.job;
-    if (!job) return false;
-    const r = await api('GET', `/api/jobs/${job.id}?lipsync=${job.lipsync ? 1 : 0}`);
-    if (S.job !== job || !r.ok || r.data.state !== 'done') return false;
-    update(r.data);
-    return true;
-  }
-
-  async function openOverlay() {
-    await refreshResult();  // 서버가 꺼져 있으면 옛 주소로 열고, 재생 화면이 안내를 보여 준다
+  async function openOverlayFor(jobId, lipsync) {
+    const navSeq = S.navSeq;
+    const attachSeq = ++S.attachSeq;
+    if (!player() || S.vid !== vidOf(jobId)) return;
+    let resp = null;
+    try {
+      resp = await chrome.runtime.sendMessage({ type: 'ksd-overlay-prepare', job_id: jobId, lipsync: !!lipsync });
+    } catch (e) {
+      showTip('확장 프로그램이 다시 로드됐습니다. 페이지를 새로고침하세요.');
+      return;
+    }
+    if (S.navSeq !== navSeq || S.attachSeq !== attachSeq || S.vid !== vidOf(jobId)) return;
     const p = player();
-    if (!p || !S.result?.url) return;
+    if (!p || !resp?.ok || !resp.oid) {
+      showTip('결과 화면을 열지 못했어요.');
+      return;
+    }
+    if (resp.st?.job_id === jobId) attach(resp.st);
     closeOverlay();
     video()?.pause();
-    // 결과 주소(비밀 값 ?t= 포함)는 iframe 주소에 넣지 않는다: 페이지 스크립트가 DOM 에서 읽을 수 있으므로
-    // 재생 화면이 뜬 뒤 그 창에만 보낸다(확장 주소로 보낸 메시지는 페이지가 엿볼 수 없음).
-    const q = new URLSearchParams({ title: S.result.title });
+    let playerUrl;
+    try {
+      playerUrl = chrome.runtime.getURL('player.html');
+    } catch (e) {
+      showTip('확장 프로그램이 다시 로드됐습니다. 페이지를 새로고침하세요.');
+      return;
+    }
+    // 작업 정보·비밀 값(?t=)·자막은 서비스 워커가 1회용 토큰(oid)으로 player.html 에 직접 전달한다
     const frame = h('iframe', {
       class: 'ksd-overlay',
-      src: chrome.runtime.getURL('player.html') + '?' + q.toString(),
-      allow: 'autoplay; fullscreen',
+      src: `${playerUrl}?oid=${encodeURIComponent(resp.oid)}`,
+      allow: 'autoplay; fullscreen; local-network-access; loopback-network',
     });
-    const src = S.result.url;
-    frame.addEventListener('load', () => frame.contentWindow?.postMessage({ type: 'ksd-src', src }, EXT_ORIGIN));
     S.overlay = frame;
+    S.overlayId = resp.oid;
+    S.overlayJobKey = `${jobId}:${lipsync ? 1 : 0}`;
     p.append(frame);
   }
 
   function closeOverlay() {
     S.overlay?.remove();
     S.overlay = null;
+    S.overlayId = '';
+    S.overlayJobKey = '';
   }
 
   window.addEventListener('message', (e) => {
-    if (S.overlay && e.source === S.overlay.contentWindow && e.data?.type === 'ksd-close') closeOverlay();
+    if (e.origin === EXT_ORIGIN && S.overlay && e.source === S.overlay.contentWindow && e.data?.type === 'ksd-close') {
+      closeOverlay();
+    }
   });
 
   // ------------------------------------------------------------ 붙이기(유튜브는 페이지 이동 없이 영상이 바뀜)
   async function onVideoChange(vid, kind) {
+    const navSeq = ++S.navSeq;
     S.vid = vid;
     S.kind = kind;
     S.job = null;
@@ -314,7 +347,7 @@
     reportCurrent(null);
     // 이 영상에 돌고 있는 작업이 있으면 버튼에 진행률을 보여 주고 대화창도 그 작업으로
     const r = await api('GET', `/api/videos/${vid}`);
-    if (!r.ok || S.vid !== vid) return;
+    if (!r.ok || S.navSeq !== navSeq || S.vid !== vid || S.kind !== kind || S.job) return;
     const jobs = r.data.jobs || [];
     const live = jobs.find((j) => j.state === 'running' || j.state === 'queued') || jobs.find((j) => j.state === 'script');
     if (live) attach(live);
@@ -324,13 +357,20 @@
     const page = currentPage();
     const vid = page?.vid || null;
     const p = page && playerFor(page.kind);
+    if (S.overlay && !S.overlay.isConnected) {
+      S.overlay = null;
+      S.overlayId = '';
+      S.overlayJobKey = '';
+    }
     if (!vid || !p) {
       if (ui?.root.isConnected) ui.root.remove();
       closeOverlay();
       if (!vid && S.vid) {  // 영상이 아닌 페이지(홈 등)로 옮김: 대화창이 옛 작업을 붙들지 않게
+        S.navSeq += 1;
         S.vid = null;
         S.kind = null;
         S.job = null;
+        S.result = null;
         stopPoll();
         reportCurrent(null);
       }
@@ -345,6 +385,22 @@
   }
 
   document.addEventListener('yt-navigate-finish', mount);
+  window.addEventListener('pageshow', (e) => {
+    if (e.persisted) mount();
+  });
+  window.addEventListener('pagehide', () => {
+    stopPoll();
+    closeOverlay();
+    S.navSeq += 1;
+    S.vid = null;
+    S.kind = null;
+    S.job = null;
+    S.result = null;
+    // 유튜브 홈(S.vid==null) 등에서도 tab_<id> 의 {none: true} 가 남지 않도록 항상 pagehide 를 알린다
+    try {
+      chrome.runtime.sendMessage({ type: 'ksd-pagehide' }).catch(() => {});
+    } catch (e) { /* 확장이 다시 로드된 뒤의 옛 페이지 */ }
+  });
   setInterval(mount, 1000);
   mount();
 })();

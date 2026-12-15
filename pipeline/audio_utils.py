@@ -9,6 +9,7 @@ import array
 import hashlib
 import io
 import math
+import re
 import shutil
 import subprocess
 import sys
@@ -55,8 +56,8 @@ def compute_guided_duration(
     if not cleaned:
         return None
 
-    minor_pauses = sum(1 for ch in cleaned if ch in ",;:·、，；")
-    major_pauses = sum(1 for ch in cleaned if ch in ".!?…。！？")
+    minor_pauses = len(re.findall(r"[,;:·、，；]+", cleaned))
+    major_pauses = len(re.findall(r"[.!?…。！？]+", cleaned))
     punct_sec = minor_pauses * 0.15 + major_pauses * 0.25
 
     lang_key = (language or "ko").split("-")[0].lower()
@@ -169,23 +170,23 @@ def slice_wav_file_to_bytes(wav_path: Path, start_sec: float, end_sec: float) ->
     return buf.getvalue()
 
 
-def read_pcm_frame_energies(
+def _read_pcm_frame_energies_and_peak(
     wav_source: str | Path | bytes,
     start_sec: float = 0.0,
     end_sec: float | None = None,
     frame_sec: float = 0.05,
-) -> tuple[float, list[float], int]:
-    """16비트 PCM WAV 파일 또는 바이트 버퍼에서 프레임별 평균 제곱 진폭(에너지)을 읽는다."""
+) -> tuple[float, list[float], int, float]:
+    """16비트 PCM WAV 에서 프레임별 평균 제곱 진폭(에너지)과 실제 샘플 진피크(0~1)를 한 번에 읽는다."""
     source_obj: Any = io.BytesIO(wav_source) if isinstance(wav_source, (bytes, bytearray)) else str(wav_source)
     try:
         with wave.open(source_obj, "rb") as wf:
             if wf.getsampwidth() != 2:
-                return frame_sec, [], wf.getframerate()
+                return frame_sec, [], wf.getframerate(), 0.0
             framerate = int(wf.getframerate() or 0)
             channels = int(wf.getnchannels() or 1)
             total_frames = int(wf.getnframes() or 0)
             if framerate <= 0 or channels <= 0 or total_frames <= 0:
-                return frame_sec, [], framerate
+                return frame_sec, [], framerate, 0.0
             start_frame = max(0, min(total_frames, int(round(max(0.0, start_sec) * framerate))))
             end_frame = (
                 total_frames
@@ -194,11 +195,12 @@ def read_pcm_frame_energies(
             )
             n_frames = end_frame - start_frame
             if n_frames <= 0:
-                return frame_sec, [], framerate
+                return frame_sec, [], framerate, 0.0
             chunk_frames = max(1, int(round(frame_sec * framerate)))
             actual_frame_sec = chunk_frames / float(framerate)
             wf.setpos(start_frame)
             energies: list[float] = []
+            sample_peak = 0.0
             remaining = n_frames
             read_batch = chunk_frames * 50
             while remaining > 0:
@@ -214,6 +216,11 @@ def read_pcm_frame_energies(
                 if frames_read <= 0:
                     break
                 remaining -= frames_read
+                if samples:
+                    raw_used = samples[: frames_read * channels]
+                    b_peak = max(abs(min(raw_used)), abs(max(raw_used))) / 32768.0
+                    if b_peak > sample_peak:
+                        sample_peak = b_peak
                 if channels == 1:
                     mono = [s / 32768.0 for s in samples[:frames_read]]
                 else:
@@ -225,9 +232,22 @@ def read_pcm_frame_energies(
                     block = mono[offset : offset + chunk_frames]
                     if block:
                         energies.append(sum(x * x for x in block) / len(block))
-            return actual_frame_sec, energies, framerate
+            return actual_frame_sec, energies, framerate, sample_peak
     except (OSError, EOFError, wave.Error, ValueError):
-        return frame_sec, [], 0
+        return frame_sec, [], 0, 0.0
+
+
+def read_pcm_frame_energies(
+    wav_source: str | Path | bytes,
+    start_sec: float = 0.0,
+    end_sec: float | None = None,
+    frame_sec: float = 0.05,
+) -> tuple[float, list[float], int]:
+    """16비트 PCM WAV 파일 또는 바이트 버퍼에서 프레임별 평균 제곱 진폭(에너지)을 읽는다."""
+    actual_frame_sec, energies, framerate, _ = _read_pcm_frame_energies_and_peak(
+        wav_source, start_sec=start_sec, end_sec=end_sec, frame_sec=frame_sec
+    )
+    return actual_frame_sec, energies, framerate
 
 
 def analyze_wav_speech_metrics(
@@ -313,7 +333,7 @@ def compute_speech_gain_db(
     max_gain_db: float = SPEECH_NORM_MAX_GAIN_DB,
 ) -> float:
     """활성 발화 구간 RMS를 target_rms_db(-18 dBFS)로 맞추는 피크 안전 게인(dB)을 계산한다."""
-    _, energies, _ = read_pcm_frame_energies(wav_source)
+    _, energies, _, sample_peak = _read_pcm_frame_energies_and_peak(wav_source)
     if not energies:
         return 0.0
     threshold_sq = MIN_REF_SPEECH_RMS * MIN_REF_SPEECH_RMS
@@ -323,10 +343,10 @@ def compute_speech_gain_db(
     active_rms = math.sqrt(sum(active) / len(active))
     cur_db = 20.0 * math.log10(max(active_rms, 1e-6))
     gain = max(-float(max_gain_db), min(float(max_gain_db), float(target_rms_db) - cur_db))
-    peak = math.sqrt(max(energies))
+    peak = max(sample_peak, math.sqrt(max(energies)))
     if gain > 0.0 and peak > 1e-6:
         max_safe_gain = 20.0 * math.log10(0.89 / peak)
-        gain = min(gain, max_safe_gain)
+        gain = min(gain, max(0.0, max_safe_gain))
     if abs(gain) < 0.5:
         return 0.0
     return round(gain, 2)
@@ -369,7 +389,7 @@ def convert_audio_to_ref_wav(
             src_path = tmp_dir / f"src{ext}"
             norm_path = tmp_dir / "norm.wav"
             src_path.write_bytes(raw_bytes)
-            cmd = [ffmpeg_bin, "-y"]
+            cmd = [ffmpeg_bin, "-nostdin", "-y"]
             if start_sec is not None and start_sec > 0.0:
                 cmd.extend(["-ss", f"{float(start_sec):.3f}"])
             if end_sec is not None:

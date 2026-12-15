@@ -18,6 +18,7 @@
 from __future__ import annotations
 
 import json
+import math
 import time
 from pathlib import Path
 from typing import Any
@@ -51,7 +52,7 @@ INTAKE_SYSTEM = """당신은 유튜브 영상과 유튜브 쇼츠를 한국어�
 규칙
 1. 구간: "지금부터 N초(분)"은 current_sec 부터 N초입니다. "처음부터"는 0, "끝까지"나 "전체"는 end_sec 를 0 으로 씁니다(0 은 영상 끝까지라는 뜻). "1:20~2:00" 같은 시각은 초로 바꿉니다.
 2. 구간을 말하지 않았지만 더빙을 원하면 current_sec 부터 30초로 정하고 시작하되, reply 에 그렇게 정했다고 알려 주세요. 되묻지 마세요. 다만 쇼츠(platform 이 shorts)이거나 duration_sec 가 90초 이하인 짧은 영상은 처음부터 끝까지(start_sec 0, end_sec 0)로 정합니다.
-3. 구간이 10분보다 길면 시작하기 전에 오래 걸리고 그동안 그래픽카드를 쓴다고 알려 확인을 받으세요(도구 없이 답). 사용자가 대화에서 그 긴 구간을 해도 괜찮다고 이미 확인했으면 start_dubbing 의 long_ok 를 true 로 부르세요.
+3. 구간이 10분보다 길면 start_dubbing 을 long_ok=false 로 불러 서버가 긴 구간 확인 안내를 남기게 하세요. 사용자가 대화에서 그 긴 구간을 해도 괜찮다고 이미 확인했으면 start_dubbing 의 long_ok 를 true 로 부르세요.
 4. lipsync: 사용자가 입모양은 빼라, 소리만, 빨리 등으로 말하면 false, 아니면 true.
 5. 시작하면 대본이 나올 때까지(영상 받기, 목소리 분리, 받아쓰기, 번역) 진행하고 멈춥니다. 사용자는 대본을 확인만 하고 '이대로 만들기' 버튼을 누르면 목소리와 입모양을 만든다는 것을 reply 에 짧게 알려 주세요.
 6. 대본의 특정 줄을 고쳐 달라는 요청("3번 줄 바꿔 줘")이나 말투·용어를 정해 달라는 요청은 받지 않습니다. 번역은 정해진 방식으로 하고 대본은 확인만 할 수 있다고 알려 주세요.
@@ -70,11 +71,13 @@ def view(vid: str) -> dict[str, Any]:
 
 
 def _num(v: Any) -> float | None:
+    if isinstance(v, bool):
+        return None
     try:
         f = float(v)
     except (TypeError, ValueError):
         return None
-    return f if f == f else None  # NaN 거르기
+    return f if math.isfinite(f) else None  # NaN·Inf 거르기
 
 
 def _decide_start(vid: str, data: dict, duration: float | None, current: float, is_live: bool) -> dict:
@@ -89,12 +92,12 @@ def _decide_start(vid: str, data: dict, duration: float | None, current: float, 
     end = int(end) if end and end > 0 else None
     if end is None and not duration:  # 길이를 모르면 '끝까지'를 정할 수 없다
         return dict(out, reply="영상 길이를 읽지 못해서 '끝까지'로는 시작할 수 없어요. 끝나는 시각을 말해 주세요(예: 2:30까지).")
-    if duration and end is not None and end >= int(duration):
-        end = None
-    if duration and start >= int(duration):
+    if duration and start >= duration:
         return dict(out, reply="말씀하신 시작 위치가 영상 길이를 넘어요. 다른 위치를 말해 주세요.")
     if end is not None and end <= start:
         end = start + DEFAULT_SECONDS
+    if duration and end is not None and end >= int(duration):
+        end = None
     length = (end if end is not None else int(duration or 0)) - start
     if length > LONG_SECONDS:
         # 서버가 직접 확인한다: 바로 앞 답이 같은 구간의 경고였고 사용자가 괜찮다고 했을 때(long_ok)만 시작
@@ -115,6 +118,7 @@ def _context_text(video: dict, previous_jobs: list[dict]) -> str:
 
 def make_tools(vid: str, video: dict, duration: float | None, current: float, decision: dict) -> list:
     """이번 차례의 도구들(영상 id·위치를 닫아 둔 함수)."""
+    state_box = {"duration": duration}
 
     @tool
     def video_overview() -> dict:
@@ -123,7 +127,13 @@ def make_tools(vid: str, video: dict, duration: float | None, current: float, de
             m = media_tools.video_meta(vid)
         except media_tools.MediaToolError as e:
             return {"error": str(e)}
-        return {k: m.get(k) for k in ("title", "channel", "duration_sec", "chapters", "en_captions")}
+        dur = _num(m.get("duration_sec"))
+        if dur and dur > 0:
+            state_box["duration"] = dur
+            video["duration_sec"] = round(dur)
+        if m.get("is_live"):
+            video["is_live"] = True
+        return {k: m.get(k) for k in ("title", "channel", "duration_sec", "is_live", "chapters", "en_captions")}
 
     @tool
     def search_transcript(query: str, k: int = 5) -> dict:
@@ -149,7 +159,8 @@ def make_tools(vid: str, video: dict, duration: float | None, current: float, de
         reply 는 사용자에게 보여 줄 한국어 답(정한 구간을 분:초로, 2~3문장).
         long_ok 는 10분 넘는 구간을 사용자가 이미 괜찮다고 했을 때만 true."""
         out = _decide_start(vid, {"start_sec": start_sec, "end_sec": end_sec, "lipsync": lipsync,
-                                  "reply": reply, "long_ok": long_ok}, duration, current, bool(video.get("is_live")))
+                                  "reply": reply, "long_ok": long_ok}, state_box["duration"], current,
+                            bool(video.get("is_live")))
         decision.clear()
         decision.update(out)
         return out["reply"]
@@ -161,11 +172,22 @@ def run(vid: str, message: str, ctx: dict, previous_jobs: list[dict], model_over
     """사용자 말 한 번을 처리한다. 돌려주는 값: reply, action, (start 이면) start·end·lipsync.
 
     model_override 는 오프라인 시험용(대본대로 답하는 가짜 모델)."""
-    duration = _num(ctx.get("duration"))
+    raw_dur = _num(ctx.get("duration"))
+    duration = raw_dur if raw_dur and raw_dur > 0 else None
+    is_live = bool(ctx.get("is_live"))
+    if duration is None or not is_live:
+        meta_path = media_tools.SRC_DIR / vid / media_tools.META_FILE
+        cached_meta = (read_json(meta_path) or {}) if meta_path.is_file() else {}
+        if duration is None:
+            cached_dur = _num(cached_meta.get("duration_sec"))
+            if cached_dur and cached_dur > 0:
+                duration = cached_dur
+        if not is_live and cached_meta.get("is_live"):
+            is_live = True
     current = _num(ctx.get("current_time")) or 0.0
     video = {"platform": ctx.get("platform") if ctx.get("platform") in PLATFORMS else "youtube",
              "title": str(ctx.get("title") or "")[:200], "duration_sec": round(duration) if duration else None,
-             "current_sec": round(current), "is_live": bool(ctx.get("is_live"))}
+             "current_sec": round(current), "is_live": is_live}
     decision: dict[str, Any] = {}
     tools = make_tools(vid, video, duration, current, decision)
     agent, model_name = agent_kit.build_agent(
@@ -203,7 +225,7 @@ def add_user_message(vid: str, text: str) -> None:
 def move_to_job(vid: str, job_dir: Path, started: dict) -> None:
     """시작 전 대화를 작업 대화로 옮기고, 시작 전 대화는 비운다(패널은 started 를 보고 작업으로 넘어감)."""
     with chat_log.CHAT_LOCK:
-        for m in chat_log.read_chat(intake_dir(vid))["messages"]:
-            chat_log.append_message(job_dir, m)
+        msgs = chat_log.read_chat(intake_dir(vid))["messages"]
+        chat_log.append_messages(job_dir, msgs)
         write_json_atomic(intake_dir(vid) / chat_log.CHAT_FILE,
                           {"messages": [], "started": dict(started, time=time.time())})

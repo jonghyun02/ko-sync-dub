@@ -43,8 +43,8 @@ from config import (  # noqa: E402
     result_name,
 )
 
-from jsonio import read_json, write_json_atomic  # noqa: E402
-from winproc import clear_owner, gpu_used_mib, write_owner  # noqa: E402  (시험용 실행기 tests/fake_worker.py 가 worker.gpu_used_mib 를 바꿔 끼움)
+from jsonio import read_json, replace_file_retry, write_json_atomic  # noqa: E402
+from winproc import clear_owner, gpu_used_mib, process_start_time, write_owner  # noqa: E402
 
 
 # 실행기가 띄우는 다른 환경(앞단·MOSS·LatentSync, 저마다 다른 torch·CUDA)에는 이 프로세스가 도중에 바꾼 환경변수
@@ -52,6 +52,14 @@ from winproc import clear_owner, gpu_used_mib, write_owner  # noqa: E402  (시�
 BASE_ENV = dict(os.environ)
 GPU_STAGES = {"separate", "asr", "tts", "lipsync"}
 EXIT_LOCKED = 3
+
+
+def _non_llm_env(**extra: str) -> dict[str, str]:
+    """LLM 을 부르지 않는 하위 프로세스(yt-dlp·분리·전사·TTS·립싱크)용 환경: API 키와 VIRTUAL_ENV 를 제거한다."""
+    env = dict(BASE_ENV, **extra)
+    env.pop("VIRTUAL_ENV", None)
+    env.pop("ANTHROPIC_API_KEY", None)
+    return env
 
 
 class StageError(RuntimeError):
@@ -105,7 +113,7 @@ class Progress:
         self.error: str | None = None
         self.result: str | None = None
         self.started = time.time()
-        self._lock = threading.Lock()
+        self._lock = threading.RLock()
         self.write()
 
     def _stage(self, key: str) -> dict:
@@ -139,37 +147,45 @@ class Progress:
             })
 
     def begin(self, key: str, detail: str = "") -> None:
-        self.current, self.frac, self.detail = key, 0.0, detail
-        self._stage(key)["status"] = "running"
-        print(f"\n===== [{key}] {self.label(key)} =====", flush=True)
-        self.write()
+        with self._lock:
+            self.current, self.frac, self.detail = key, 0.0, detail
+            self._stage(key)["status"] = "running"
+            print(f"\n===== [{key}] {self.label(key)} =====", flush=True)
+            self.write()
 
     def update(self, frac: float | None = None, detail: str | None = None) -> None:
-        if frac is not None:
-            self.frac = frac
-        if detail is not None:
-            self.detail = detail
-        self.write()
+        with self._lock:
+            if frac is not None:
+                self.frac = frac
+            if detail is not None:
+                self.detail = detail
+            self.write()
 
     def end(self, key: str, skipped: bool = False) -> None:
-        self._stage(key)["status"] = "skipped" if skipped else "done"
-        self.frac, self.detail = 0.0, ""
-        self.write()
+        with self._lock:
+            self._stage(key)["status"] = "skipped" if skipped else "done"
+            if self.current == key:
+                self.current = None
+            self.frac, self.detail = 0.0, ""
+            self.write()
 
     def fail(self, msg: str) -> None:
-        self.state, self.error = "error", msg
-        if self.current:
-            self._stage(self.current)["status"] = "error"
-        self.write()
+        with self._lock:
+            self.state, self.error = "error", msg
+            if self.current:
+                self._stage(self.current)["status"] = "error"
+            self.write()
 
     def finish(self, result_name: str) -> None:
-        self.state, self.result, self.current, self.detail = "done", result_name, None, ""
-        self.write()
+        with self._lock:
+            self.state, self.result, self.current, self.detail = "done", result_name, None, ""
+            self.write()
 
     def pause(self) -> None:
-        """대본이 나온 뒤 멈춤: 사용자가 대화로 대본을 다듬고 '만들기'를 누르면 이어서 한다."""
-        self.state, self.current, self.detail = "script", None, "대본 확인 대기"
-        self.write()
+        """대본이 나온 뒤 멈춤: 사용자가 대화로 대본을 다듬고 '이어서'를 누르면 이어서 한다."""
+        with self._lock:
+            self.state, self.current, self.detail = "script", None, "대본 확인 대기"
+            self.write()
 
 
 # ---------------------------------------------------------------- 도우미
@@ -179,13 +195,16 @@ def run_streaming(cmd: list[str], on_line=None, cwd: str | None = None, env: dic
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             encoding="utf-8", errors="replace", cwd=cwd, env=env, bufsize=1)
     assert proc.stdout is not None
-    for line in proc.stdout:
-        print(line.rstrip(), flush=True)
-        if on_line:
-            try:
-                on_line(line)
-            except Exception:
-                pass
+    try:
+        for line in proc.stdout:
+            print(line.rstrip(), flush=True)
+            if on_line:
+                try:
+                    on_line(line)
+                except Exception:
+                    pass
+    finally:
+        proc.stdout.close()
     return proc.wait()
 
 
@@ -207,13 +226,26 @@ def fetch_full_video(job: dict, prog: Progress) -> Path:
     """
     src_dir = JOBS_DIR / "_src" / job["video_id"]
     full = src_dir / "source.mp4"
-    if full.is_file():
+    if full.is_file() and full.stat().st_size > 0:
         prog.update(0.9, "받아 둔 영상 다시 씀")
         return full
     src_dir.mkdir(parents=True, exist_ok=True)
+    # 이전 SIGKILL 취소 등으로 남은 죽은 .dl_<pid> 임시 폴더를 정리한다
+    for stale in src_dir.glob(".dl_*"):
+        if stale.is_dir():
+            try:
+                old_pid = int(stale.name.removeprefix(".dl_"))
+            except ValueError:
+                old_pid = None
+            if old_pid is None or process_start_time(old_pid) is None:
+                shutil.rmtree(stale, ignore_errors=True)
+    # 중간 취소·병합 실패 때 손상된 source.mp4 가 캐시에 남지 않도록 임시 폴더에 내려받고 검증 뒤 원자적으로 옮긴다
+    tmp_dir = src_dir / f".dl_{os.getpid()}"
+    shutil.rmtree(tmp_dir, ignore_errors=True)
+    tmp_dir.mkdir(parents=True, exist_ok=True)
     cmd = [*YTDLP_CMD, "--no-playlist", "--newline", "-f", YTDLP_FORMAT, "-S", YTDLP_SORT,
            "--merge-output-format", "mp4", "--remux-video", "mp4", "--match-filter", "!is_live",
-           "--write-info-json", "-o", str(src_dir / "source.%(ext)s")]
+           "--write-info-json", "-o", str(tmp_dir / "source.%(ext)s")]
     if shutil.which("node"):
         cmd += ["--js-runtimes", "node"]
     cmd.append(job["url"])
@@ -233,25 +265,40 @@ def fetch_full_video(job: dict, prog: Progress) -> Path:
             span = 0.85 if part["n"] <= 1 else 0.1
             prog.update(base + span * pct / 100.0, f"받는 중 {pct:.0f}%")
 
-    rc = run_streaming(cmd, on_line)
-    if part["live"]:
-        raise StageError("라이브 방송은 더빙할 수 없습니다.")
-    if rc != 0:
-        why = part["error"].removeprefix("ERROR:").strip()[:200]
-        raise StageError(f"yt-dlp 로 영상을 받지 못했습니다(exit {rc}){': ' + why if why else ''}. 로그를 확인하세요.")
-    if not full.is_file():
-        got = [p.name for p in src_dir.glob("source.*") if not p.name.endswith(".json")]
-        raise StageError(f"받은 파일이 mp4 가 아닙니다: {got or '없음'}")
-    return full
+    try:
+        rc = run_streaming(cmd, on_line, env=_non_llm_env())
+        if part["live"]:
+            raise StageError("라이브 방송은 더빙할 수 없습니다.")
+        if rc != 0:
+            why = part["error"].removeprefix("ERROR:").strip()[:200]
+            raise StageError(f"yt-dlp 로 영상을 받지 못했습니다(exit {rc}){': ' + why if why else ''}. 로그를 확인하세요.")
+        tmp_full = tmp_dir / "source.mp4"
+        if not tmp_full.is_file() or tmp_full.stat().st_size == 0:
+            got = [p.name for p in tmp_dir.glob("source.*") if not p.name.endswith(".json")]
+            raise StageError(f"받은 파일이 mp4 가 아닙니다: {got or '없음'}")
+        probe = ffprobe_json(tmp_full)
+        kinds = {s.get("codec_type") for s in probe.get("streams", [])}
+        if not {"video", "audio"} <= kinds:
+            raise StageError(f"받은 파일에 영상과 소리가 다 있지 않습니다: {sorted(k for k in kinds if k)}")
+        tmp_info = tmp_dir / "source.info.json"
+        if tmp_info.is_file():
+            replace_file_retry(tmp_info, src_dir / "source.info.json")
+        replace_file_retry(tmp_full, full)
+        return full
+    finally:
+        shutil.rmtree(tmp_dir, ignore_errors=True)
 
 
 def stage_download(job: dict, work: Path, st: dict, prog: Progress) -> None:
+    import face_prep
     from pipeline.utils import run_ffmpeg
 
+    # 전체 영상·구간 영상 모두 --from download 로 원본을 다시 받기 전 기존 얼굴 전처리를 먼저 정리한다
+    face_prep.kill(work)
     full = fetch_full_video(job, prog)
     info_path = full.with_name("source.info.json")
-    if info_path.is_file():
-        info = json.loads(info_path.read_text(encoding="utf-8"))
+    info = read_json(info_path) if info_path.is_file() else None
+    if info:
         st["title"] = info.get("title") or ""
         st["channel"] = info.get("channel") or ""
 
@@ -277,6 +324,8 @@ def stage_download(job: dict, work: Path, st: dict, prog: Progress) -> None:
     st["height"] = int(vs.get("height") or 0)
     st["width"] = int(vs.get("width") or 0)
     st["duration"] = float(probe.get("format", {}).get("duration") or 0)
+    if st["duration"] <= 0.1:
+        raise StageError("자른 구간 길이가 너무 짧습니다(시작 시각이 영상 길이를 넘었는지 확인해 주세요).")
     print(f"받기 끝: {st.get('title')} | {st['height']}p | {st['duration']:.1f}초", flush=True)
 
 
@@ -295,8 +344,7 @@ def run_front(script: Path, args: list[str], device: str, what: str, reasons: di
 
     need_front(what)
     cmd = [str(FRONT_PY), "-X", "utf8", "-u", str(script), *args, "--device", device]
-    env = dict(BASE_ENV, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
-    env.pop("VIRTUAL_ENV", None)
+    env = _non_llm_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
     if device == "cpu":
         env["CUDA_VISIBLE_DEVICES"] = ""  # 분리 도구는 GPU 가 보이면 스스로 쓰므로 가린다
     rc = run_streaming(cmd, env=env)
@@ -394,6 +442,7 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
     out.mkdir(parents=True, exist_ok=True)
     write_json_atomic(out / "log.json", {"model": CLAUDE_MODEL, "tokens_in": llm.tokens_in,
                                          "tokens_out": llm.tokens_out, "cost_usd": round(llm.cost(), 5), **log})
+    (work / "manifest_translate_seg.json").unlink(missing_ok=True)  # 재번역 시 구 dubsel 백업 제거
     save_manifest(work, "translate", rows)
     say(f"원문 {log['lang']}, 검사단이 고른 줄 {len(log.get('ced', []))}개 → 오류로 확인 {len(log.get('cetc', []))}개 "
         f"→ 고친 줄 {len(log.get('before_fix', {}))}개, 비용 약 ${llm.cost():.4f}")
@@ -419,6 +468,15 @@ def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
     lack = moss_missing()
     if lack:
         raise StageError("목소리 합성(MOSS-TTS)이 준비되지 않았습니다. 없음: " + "; ".join(lack))
+    # 대본 확인 동안 띄워 둔 얼굴 전처리가 아직 GPU 를 쓰고 있으면 기다리거나(running), 오래된 전처리(stale)는 끈다
+    if st.get("input_video"):
+        import face_prep
+
+        fp = face_prep.state(work, st["input_video"])
+        if fp.get("status") == "running":
+            st["face_prep"] = face_prep_wait(work, st, prog)
+        elif fp.get("status") == "stale" and fp.get("pid"):
+            face_prep.kill(work)
     manifest = load_manifest(work, "translate")
     out = work / "s4_tts"
     out.mkdir(parents=True, exist_ok=True)
@@ -436,8 +494,7 @@ def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
         "--top-k", str(TTS_TOP_K),
         "--repetition-penalty", str(TTS_REPETITION_PENALTY),
     ]
-    env = dict(BASE_ENV, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
-    env.pop("VIRTUAL_ENV", None)
+    env = _non_llm_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
     label = {"encode": "참고 목소리 준비", "generate": "대사 생성", "decode": "소리로 바꾸는 중"}
     stop = threading.Event()
 
@@ -484,7 +541,7 @@ def face_prep_launch(work: Path, st: dict) -> dict:
     """얼굴 전처리를 따로 띄운다(face_prep.py, 이미 됐거나 돌고 있으면 그대로). 그래프의 face_prep_start·face_prep 가 부른다."""
     import face_prep
 
-    env = dict(BASE_ENV, HF_HUB_DISABLE_SYMLINKS_WARNING="1")
+    env = _non_llm_env(HF_HUB_DISABLE_SYMLINKS_WARNING="1")
     return face_prep.launch(work, st, env)
 
 
@@ -582,8 +639,7 @@ def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
         cmd += ["--face-cache", str(cache.resolve())]
     # 작은 화면은 얼굴도 작아서 기준을 낮춘다(360p 강연에서 38%→78%). 세로 영상(쇼츠)은 가로 폭이 짧은 변
     cmd += face_prep.min_face_args(st)
-    env = dict(BASE_ENV, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
-    env.pop("VIRTUAL_ENV", None)
+    env = _non_llm_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
 
     stop = threading.Event()
 
@@ -623,16 +679,28 @@ def stage_finish(job_dir: Path, st: dict, lipsync: bool) -> str:
     from pipeline.utils import run_ffmpeg
 
     name = result_name(lipsync)
-    if lipsync:
-        run_ffmpeg(["-i", st["lipsync_video"], "-i", st["final_mix_wav"], "-map", "0:v:0", "-map", "1:a:0",
-                    "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                    "-shortest", "-movflags", "+faststart",
-                    str(job_dir / (name + ".part.mp4"))], error_context="립싱크 영상에 더빙 소리 붙이기")
-    else:
-        run_ffmpeg(["-i", st["dubbed_mp4"], "-c", "copy", "-movflags", "+faststart",
-                    str(job_dir / (name + ".part.mp4"))], error_context="결과 영상 정리")
-    os.replace(job_dir / (name + ".part.mp4"), job_dir / name)
-    return name
+    part = job_dir / (name + ".part.mp4")
+    dst = job_dir / name
+    try:
+        if lipsync:
+            run_ffmpeg(["-i", st["lipsync_video"], "-i", st["final_mix_wav"], "-map", "0:v:0", "-map", "1:a:0",
+                        "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
+                        "-shortest", "-movflags", "+faststart",
+                        str(part)], error_context="립싱크 영상에 더빙 소리 붙이기")
+        else:
+            run_ffmpeg(["-i", st["dubbed_mp4"], "-c:v", "copy", "-c:a", "copy", "-movflags", "+faststart",
+                        str(part)], error_context="결과 영상 정리")
+        for _ in range(40):
+            try:
+                os.replace(part, dst)
+                return name
+            except PermissionError:
+                time.sleep(0.05)
+        os.replace(part, dst)
+        return name
+    except BaseException:
+        part.unlink(missing_ok=True)
+        raise
 
 
 # ---------------------------------------------------------------- 상태 파일
@@ -642,7 +710,10 @@ def save_manifest(work: Path, key: str, manifest: list) -> None:
 
 
 def load_manifest(work: Path, key: str) -> list:
-    return json.loads((work / f"manifest_{key}.json").read_text(encoding="utf-8"))["segments"]
+    data = read_json(work / f"manifest_{key}.json")
+    if data is None or "segments" not in data:
+        raise StageError(f"대본 파일(manifest_{key}.json)을 읽지 못했습니다.")
+    return data["segments"]
 
 
 def main() -> int:
@@ -650,8 +721,8 @@ def main() -> int:
     ap.add_argument("--job-dir", required=True, type=Path)
     ap.add_argument("--lipsync", action="store_true")
     ap.add_argument("--from", dest="from_stage", choices=STAGE_KEYS, default=None)
-    ap.add_argument("--until", dest="until_stage", choices=STAGE_KEYS, default=None,
-                    help="이 단계까지 하고 멈춤(대본 확인용, 보통 translate)")
+    ap.add_argument("--until", dest="until_stage", choices=["translate"], default=None,
+                    help="이 단계까지 하고 멈춤(대본 확인용, translate 만 지원)")
     args = ap.parse_args()
 
     from pipeline.utils import configure_windows_console
@@ -673,15 +744,17 @@ def main() -> int:
 def run_job(args, job_dir: Path) -> int:
     from pipeline.utils import prepare_directories
 
-    job = json.loads((job_dir / "job.json").read_text(encoding="utf-8"))
+    job = read_json(job_dir / "job.json")
+    if not job:
+        raise RuntimeError(f"job.json 을 읽지 못했습니다: {job_dir / 'job.json'}")
     work = job_dir / "work"
     prepare_directories(MODELS_DIR, work)
     state_path = job_dir / "state.json"
-    st = json.loads(state_path.read_text(encoding="utf-8")) if state_path.is_file() else {}
+    st = (read_json(state_path) or {}) if state_path.is_file() else {}
     done: list[str] = st.setdefault("done", [])
     if args.from_stage:
         cut = STAGE_KEYS.index(args.from_stage)
-        st["done"] = done = [k for k in done if STAGE_KEYS.index(k) < cut]
+        st["done"] = done = [k for k in done if k in STAGE_KEYS and STAGE_KEYS.index(k) < cut]
         if cut < STAGE_KEYS.index("lipsync"):
             # 공용 단계를 다시 하니 다른 쪽(립싱크 켬/끔) 결과는 옛것이 된다
             other = not args.lipsync
@@ -690,12 +763,10 @@ def run_job(args, job_dir: Path) -> int:
                 (job_dir / progress_name(other)).unlink(missing_ok=True)
             except PermissionError:
                 print(f"[경고] {result_name(other)} 가 재생 중이라 지우지 못했습니다(옛 결과로 남음).", flush=True)
-    # 번역부터(또는 그 앞부터) 다시 하라고 했으면 번역 세대를 올린다. 저장해 둔 claude 답은 세대별이라
-    # 새 세대는 전부 새로 묻고, 중간에 끊겨 이어 할 때(--from 없음)는 같은 세대의 답을 다시 쓴다.
-    if args.from_stage is not None and STAGE_KEYS.index(args.from_stage) <= STAGE_KEYS.index("translate"):
-        # 되돌린 뒤 쓰지 않은 세대 번호를 다시 쓰지 않도록 지금까지 쓴 가장 큰 번호 다음으로
-        new_gen = max(int(st.get("translate_gen", 0)), int(st.get("gen_max", 0))) + 1
-        st["translate_gen"] = st["gen_max"] = new_gen
+        if cut <= STAGE_KEYS.index("translate"):
+            new_gen = max(int(st.get("translate_gen", 0)), int(st.get("gen_max", 0))) + 1
+            st["translate_gen"] = st["gen_max"] = new_gen
+        # --from 이 어느 단계든 줄어든 done 목록을 디스크에 바로 남겨 중간 실패·취소 후 재시도 시 건너뛰기를 막는다
         write_json_atomic(state_path, st)
     gen = int(st.get("translate_gen", 0))
 
@@ -726,6 +797,12 @@ def run_job(args, job_dir: Path) -> int:
         return 0
     except Exception as e:  # 사용자에게는 한 줄, 로그에는 전체
         traceback.print_exc()
+        try:
+            import face_prep
+
+            face_prep.kill(work)  # 실패 시 분리 실행된 얼굴 전처리가 GPU/CPU 를 붙잡지 않게 정리
+        except Exception:
+            pass
         msg = str(e) if isinstance(e, StageError) else f"{type(e).__name__}: {e}"
         key = ctx.current
         label = prog.label(key) if key else "준비"
