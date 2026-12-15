@@ -19,8 +19,9 @@
       </button>
       <!-- 마이크 아래: 이 안이 늘어도 마이크는 가운데에 그대로 -->
       <div class="below">
-      <div id="caption" class="caption"></div>
+      <div id="caption" class="caption" role="status" aria-live="polite"></div>
       <div id="stageBar" class="bar" hidden><i id="stageFill"></i></div>
+      <button id="stageCancel" class="cancel" type="button" title="진행 중인 더빙 작업을 취소합니다" hidden>취소</button>
       <!-- 시작 전에만: 구간(전체/일부분)과 입모양 -->
       <form id="opts" class="opts" hidden>
         <div class="seg" role="radiogroup" aria-label="더빙할 구간">
@@ -43,7 +44,8 @@
     <!-- 대본이 나온 뒤: 진행 상태 한 줄과 대본 -->
     <section id="scriptWrap" class="script-wrap" hidden>
       <div class="status">
-        <span id="statusText" class="status-text"></span>
+        <span id="statusText" class="status-text" role="status" aria-live="polite"></span>
+        <button id="cancel" class="cancel" type="button" title="진행 중인 더빙 작업을 취소합니다" hidden>취소</button>
         <button id="retry" class="retry" title="끝난 단계는 건너뛰고 이어서 만듭니다" aria-label="이어서 만들기" hidden>
           <svg viewBox="0 0 24 24" width="16" height="16" aria-hidden="true"><path fill="currentColor" d="M12 14a3 3 0 0 0 3-3V5a3 3 0 0 0-6 0v6a3 3 0 0 0 3 3zm5-3a5 5 0 0 1-10 0H5a7 7 0 0 0 6 6.92V21h2v-3.08A7 7 0 0 0 19 11h-2z"/></svg>
           이어서

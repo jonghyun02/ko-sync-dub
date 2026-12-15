@@ -182,10 +182,13 @@ def test_asymmetric_headroom_alignment_plan() -> None:
     assert sp == 1.1 and dur == 2.0, (sp, dur)
 
 
+class _SkipTest(Exception):
+    pass
+
+
 def test_stage5_remix_e2e_with_ffmpeg() -> None:
     if not (HAS_FFMPEG and HAS_FFPROBE):
-        print("  SKIP test_stage5_remix_e2e_with_ffmpeg (ffmpeg/ffprobe 없음)")
-        return
+        raise _SkipTest("ffmpeg/ffprobe 없음")
     tmp = Path(tempfile.mkdtemp(prefix="dubapp_mix_e2e_"))
     try:
         work = tmp / "work"
@@ -366,7 +369,7 @@ def _install_fake_tts_deps():
             torch_mod.cat = lambda seq, dim=-1: _FakeTensor(np.concatenate([t.numpy() for t in seq], axis=dim))  # type: ignore[attr-defined]
             torch_mod.manual_seed = lambda s: None  # type: ignore[attr-defined]
             torch_mod.save = lambda obj, path: Path(path).write_bytes(pickle.dumps(obj))  # type: ignore[attr-defined]
-            torch_mod.load = lambda path, map_location=None: pickle.loads(Path(path).read_bytes())  # type: ignore[attr-defined]
+            torch_mod.load = lambda path, map_location=None, weights_only=True: pickle.loads(Path(path).read_bytes())  # type: ignore[attr-defined]
             torch_mod.cuda = types.SimpleNamespace(  # type: ignore[attr-defined]
                 is_available=lambda: False,
                 empty_cache=lambda: None,
@@ -449,6 +452,15 @@ def test_tts_speaker_first_dedup_cache_and_decode_paths() -> None:
 
         def run_cli(*extra: str) -> None:
             argv = sys.argv
+            tts_env_keys = (
+                "DUBAPP_TTS_REF_STRATEGY", "MOSS_TTS_REF_STRATEGY",
+                "DUBAPP_TTS_TEMPERATURE", "MOSS_TTS_TEMPERATURE",
+                "DUBAPP_TTS_TOP_P", "MOSS_TTS_TOP_P",
+                "DUBAPP_TTS_TOP_K", "MOSS_TTS_TOP_K",
+                "DUBAPP_TTS_REPETITION_PENALTY", "MOSS_TTS_REPETITION_PENALTY",
+                "DUBAPP_MOSS_REVISION", "DUBAPP_MOSS_CODEC_REVISION",
+            )
+            saved_env = {k: os.environ.pop(k, None) for k in tts_env_keys}
             sys.argv = [
                 "tts.py", "--work", str(work),
                 "--vocals", str(work / "vocals.wav"),
@@ -459,6 +471,9 @@ def test_tts_speaker_first_dedup_cache_and_decode_paths() -> None:
                 assert tts.main() == 0
             finally:
                 sys.argv = argv
+                for k, v in saved_env.items():
+                    if v is not None:
+                        os.environ[k] = v
 
         real = (tts.DEV, tts.load_processor, tts.load_lm)
         tts.DEV, tts.load_processor, tts.load_lm = "cpu", lambda m, c: Proc(), lambda m: LM()
@@ -486,8 +501,8 @@ def test_tts_speaker_first_dedup_cache_and_decode_paths() -> None:
             rows2 = json.loads((work / "s4_tts" / "result.json").read_text(encoding="utf-8"))["lines"]
             assert rows2[1]["text"] == "바뀐 한국어 대사입니다"
 
-            # 원본 vocals 변경 → 캐시 전체 무효화 및 재인코딩·재생성
-            (work / "vocals.wav").write_bytes(_make_wav_bytes(duration_sec=8.0, amp=0.35, sample_rate=16000))
+            # 원본 vocals 변경 → 캐시 전체 무효화 및 재인코딩·재생성(크기·mtime 모두 변경해 파일시스템 해상도 독립)
+            (work / "vocals.wav").write_bytes(_make_wav_bytes(duration_sec=8.2, amp=0.35, sample_rate=16000))
             run_cli()
             assert stats["enc"] == 2 and stats["gen"] == 5, stats
 
@@ -497,10 +512,23 @@ def test_tts_speaker_first_dedup_cache_and_decode_paths() -> None:
             run_cli("--ref-strategy", "segment_first")
             rows3 = json.loads((work / "s4_tts" / "result.json").read_text(encoding="utf-8"))["lines"]
             assert rows3[0]["ref_mode"] == "SPEAKER_REF" and rows3[1]["ref_mode"] == "FULL_SEG_REF", rows3
+
+            # D2-H1: DUBAPP_MOSS_REVISION 변경 시 moss_source_key 무효화 확인
+            from pipeline.utils import moss_source_key
+
+            k_base = moss_source_key(work / "vocals.wav", work / "ref.wav", "m", "c")
+            os.environ["DUBAPP_MOSS_REVISION"] = "rev1"
+            try:
+                k_rev = moss_source_key(work / "vocals.wav", work / "ref.wav", "m", "c")
+                assert k_rev != k_base, (k_base, k_rev)
+            finally:
+                os.environ.pop("DUBAPP_MOSS_REVISION", None)
         finally:
             tts.DEV, tts.load_processor, tts.load_lm = real
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        if saved:
+            sys.modules.pop("pipeline.tts", None)
         for mod_name in saved:
             sys.modules.pop(mod_name, None)
 
@@ -590,7 +618,7 @@ def test_tts_legacy_parse_audio_codes_compat() -> None:
             run_cli()
             assert calls["gen"] == 4
             enc = calls["enc"]
-            (work / "vocals.wav").write_bytes(_make_wav_bytes(duration_sec=6.0, amp=0.25, sample_rate=16000))
+            (work / "vocals.wav").write_bytes(_make_wav_bytes(duration_sec=6.2, amp=0.25, sample_rate=16000))
             run_cli()
             assert calls["gen"] == 6 and calls["enc"] > enc
             del segs[1]
@@ -601,6 +629,111 @@ def test_tts_legacy_parse_audio_codes_compat() -> None:
             tts.DEV, tts.load_processor, tts.load_lm = real
     finally:
         shutil.rmtree(tmp, ignore_errors=True)
+        if saved:
+            sys.modules.pop("pipeline.tts", None)
+        for mod_name in saved:
+            sys.modules.pop(mod_name, None)
+
+
+def test_tts_empty_gen_retry_and_multichunk_decode() -> None:
+    """C1·C2 회귀 테스트: 프롬프트 참고 토큰만 있고 생성 구간이 모두 pad 이면 3회 재시도하고,
+    processor.decode() 가 여러 청크를 돌려주면 [0]만 쓰지 않고 전부 이어 붙인다."""
+    saved = _install_fake_tts_deps()
+    import torch
+    from pipeline import tts
+
+    tmp = Path(tempfile.mkdtemp(prefix="dubapp_tts_c1c2_"))
+    try:
+        work = tmp / "work"
+        work.mkdir(parents=True)
+        (work / "vocals.wav").write_bytes(_make_wav_bytes(duration_sec=4.0, amp=0.2, sample_rate=16000))
+        (work / "ref.wav").write_bytes(_make_wav_bytes(duration_sec=2.0, amp=0.2, sample_rate=16000))
+        segs = [{"segment_id": 1, "speaker_id": "SPEAKER_00", "start_sec": 0.5, "end_sec": 2.5,
+                 "orig_duration_sec": 2.0, "allowed_duration_sec": 2.0, "translated_ko": "재시도 검증 대사"}]
+        (work / "manifest_translate.json").write_text(json.dumps({"segments": segs}, ensure_ascii=False), encoding="utf-8")
+
+        attempts = {"n": 0}
+
+        class Tok:
+            def to(self, _dev):
+                return self
+            def eval(self):
+                return self
+
+        class Cfg:
+            audio_pad_token_id = 0
+            sampling_rate = 24000
+
+        class Proc:
+            audio_tokenizer = Tok()
+            model_config = Cfg()
+
+            def encode_audios_from_wav(self, wavs, _sr):
+                return [torch.from_numpy(np.array([len(wavs[0])], dtype=np.int64))]
+
+            def build_user_message(self, text, reference, language, tokens=None):
+                return {"text": text, "tokens": tokens}
+
+            def __call__(self, msgs, mode):
+                return {"input_ids": torch.zeros(1, 3), "attention_mask": torch.ones(1, 3)}
+
+            def _parse_text_codes(self, start, ids):
+                return "ok"
+
+            def decode(self, outputs):
+                # 0.1초 청크 두 개 반환 → 합쳐서 0.2초가 되어야 함 (C2)
+                return [types.SimpleNamespace(audio_codes_list=[torch.zeros(2, 2400), torch.zeros(2, 2400)])]
+
+        class LM:
+            def generate(self, **kw):
+                attempts["n"] += 1
+                # start_length=3: 앞 3행(프롬프트 참고 음성)은 non-pad(1), 뒤 2행(신규 생성)은 1~2회차 전부 pad(0)
+                arr = np.zeros((5, 3), dtype=np.int64)
+                arr[:3, :] = 1
+                if attempts["n"] >= 3:
+                    arr[3:, :] = 7
+                return [(3, torch.from_numpy(arr))]
+
+        argv = sys.argv
+        real = (tts.DEV, tts.load_processor, tts.load_lm)
+        tts.DEV, tts.load_processor, tts.load_lm = "cpu", lambda m, c: Proc(), lambda m: LM()
+        sys.argv = ["tts.py", "--work", str(work), "--vocals", str(work / "vocals.wav"), "--ref", str(work / "ref.wav")]
+        try:
+            assert tts.main() == 0
+            assert attempts["n"] == 3, f"프롬프트 토큰 때문에 빈 생성 재시도가 무력화됨: attempts={attempts['n']}"
+            rows = json.loads((work / "s4_tts" / "result.json").read_text(encoding="utf-8"))["lines"]
+            assert rows[0]["failed"] is False and rows[0]["duration_sec"] == 0.2, rows[0]
+
+            # P2-H2 회귀: 3회 모두 빈 결과로 failed=True 가 캐시돼도, 다음 실행 시 캐시 미스로 새 시드 라운드 재시도 + 재디코드
+            segs[0]["translated_ko"] = "재시도 회복 대사"
+            (work / "manifest_translate.json").write_text(json.dumps({"segments": segs}, ensure_ascii=False), encoding="utf-8")
+            round_state = {"calls": 0}
+
+            class FailThenRecoverLM:
+                def generate(self, **kw):
+                    round_state["calls"] += 1
+                    arr = np.zeros((5, 3), dtype=np.int64)
+                    arr[:3, :] = 1
+                    if round_state["calls"] >= 4:
+                        arr[3:, :] = 7
+                    return [(3, torch.from_numpy(arr))]
+
+            tts.load_lm = lambda m: FailThenRecoverLM()
+            assert tts.main() == 0
+            r_fail = json.loads((work / "s4_tts" / "result.json").read_text(encoding="utf-8"))["lines"]
+            assert round_state["calls"] == 3 and r_fail[0]["failed"] is True, (round_state, r_fail)
+
+            # 두 번째 실행: 실패 캐시에 묶이지 않고 새 라운드로 생성해 성공·재디코드해야 함
+            assert tts.main() == 0
+            r_ok = json.loads((work / "s4_tts" / "result.json").read_text(encoding="utf-8"))["lines"]
+            assert round_state["calls"] == 4 and r_ok[0]["failed"] is False and r_ok[0]["duration_sec"] == 0.2, (round_state, r_ok)
+        finally:
+            sys.argv = argv
+            tts.DEV, tts.load_processor, tts.load_lm = real
+    finally:
+        shutil.rmtree(tmp, ignore_errors=True)
+        if saved:
+            sys.modules.pop("pipeline.tts", None)
         for mod_name in saved:
             sys.modules.pop(mod_name, None)
 
@@ -642,16 +775,20 @@ def test_worker_stage_tts_subprocess_cli_args() -> None:
 
 def main() -> int:
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
-    failed = 0
+    passed = skipped = failed = 0
     for fn in tests:
         try:
             fn()
+            passed += 1
             print(f"PASS {fn.__name__}", flush=True)
+        except _SkipTest as s:
+            skipped += 1
+            print(f"SKIP {fn.__name__} ({s})", flush=True)
         except Exception:  # noqa: BLE001
             failed += 1
             print(f"FAIL {fn.__name__}", flush=True)
             traceback.print_exc()
-    print(f"\n{len(tests) - failed}/{len(tests)} 통과", flush=True)
+    print(f"\n{passed} 통과, {skipped} 건너뜀, {failed} 실패 (전체 {len(tests)})", flush=True)
     return 1 if failed else 0
 
 

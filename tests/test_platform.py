@@ -41,14 +41,39 @@ def wait_dead(pid: int, limit: float = 10.0) -> bool:
 
 
 def test_kill_tree_stops_child_and_grandchild() -> None:
+    import threading
+
     p = subprocess.Popen([sys.executable, "-c", GRANDCHILD], stdout=subprocess.PIPE, text=True,
                          **winproc.new_group_kwargs())
-    grandchild = int(p.stdout.readline())
-    assert winproc.process_start_time(p.pid) is not None
-    assert winproc.process_start_time(grandchild) is not None
-    winproc.kill_tree(p.pid)
-    p.wait(timeout=10)
-    assert wait_dead(grandchild), "손자 프로세스가 남음"
+    grandchild: int | None = None
+    try:
+        line_box: list[str] = []
+
+        def _read_pid() -> None:
+            if p.stdout:
+                line_box.append(p.stdout.readline())
+
+        rt = threading.Thread(target=_read_pid, daemon=True)
+        rt.start()
+        rt.join(timeout=15.0)
+        assert line_box and line_box[0].strip().isdigit(), f"손자 PID 읽기 타임아웃/실패: {line_box}"
+        grandchild = int(line_box[0])
+        assert winproc.process_start_time(p.pid) is not None
+        assert winproc.process_start_time(grandchild) is not None
+        winproc.kill_tree(p.pid)
+        p.wait(timeout=10)
+        assert wait_dead(grandchild), "손자 프로세스가 남음"
+    finally:
+        if p.poll() is None:
+            winproc.kill_tree(p.pid)
+            try:
+                p.wait(timeout=5)
+            except subprocess.TimeoutExpired:
+                pass
+        if grandchild is not None and winproc.process_start_time(grandchild) is not None:
+            winproc.kill_tree(grandchild)
+        if p.stdout:
+            p.stdout.close()
 
 
 def test_kill_tree_ignores_pid_0_and_1() -> None:
@@ -58,9 +83,11 @@ def test_kill_tree_ignores_pid_0_and_1() -> None:
 
 def test_start_time_none_for_finished_process() -> None:
     p = subprocess.Popen([sys.executable, "-c", "pass"])
-    time.sleep(1.0)  # 끝났지만 아직 거두지 않음(리눅스는 좀비 상태)
-    assert winproc.process_start_time(p.pid) is None
-    p.wait()
+    try:
+        # 컨테이너 부하 시 프로세스 종료까지 1초를 넘을 수 있으므로 마감 시간까지 폴링(아직 거두지 않은 좀비 포함)
+        assert wait_dead(p.pid, limit=5.0), "종료된 프로세스의 process_start_time 이 None 이 되지 않음"
+    finally:
+        p.wait(timeout=5)
     assert winproc.process_start_time(os.getpid()) is not None
 
 
@@ -73,21 +100,26 @@ def test_parse_proc_stat_name_with_spaces_and_parens() -> None:
 
 
 def test_lock_job_dir_second_process_blocked() -> None:
-    d = Path(tempfile.mkdtemp(prefix="dubapp_lock_"))
-    held = lock_job_dir(d)
-    assert held is not None
-    code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
-            "from worker import lock_job_dir; print(lock_job_dir(Path(sys.argv[2])) is None)")
-    r = subprocess.run([sys.executable, "-c", code, str(APP), str(d)], capture_output=True, text=True, timeout=120)
-    assert r.stdout.strip() == "True", (r.stdout, r.stderr[-500:])
-    held.close()
-    r = subprocess.run([sys.executable, "-c", code, str(APP), str(d)], capture_output=True, text=True, timeout=120)
-    assert r.stdout.strip() == "False", "잠금을 놓은 뒤에도 못 잡음"
+    with tempfile.TemporaryDirectory(prefix="dubapp_lock_") as tmp_dir:
+        d = Path(tmp_dir)
+        held = lock_job_dir(d)
+        assert held is not None
+        try:
+            code = ("import sys; from pathlib import Path; sys.path.insert(0, sys.argv[1]); "
+                    "from worker import lock_job_dir; print(lock_job_dir(Path(sys.argv[2])) is None)")
+            r = subprocess.run([sys.executable, "-c", code, str(APP), str(d)], capture_output=True, text=True, timeout=120)
+            assert r.stdout.strip() == "True", (r.stdout, r.stderr[-500:])
+        finally:
+            held.close()
+        r = subprocess.run([sys.executable, "-c", code, str(APP), str(d)], capture_output=True, text=True, timeout=120)
+        assert r.stdout.strip() == "False", "잠금을 놓은 뒤에도 못 잡음"
 
 
 ROUTE = """Iface\tDestination\tGateway \tFlags\tRefCnt\tUse\tMetric\tMask\t\tMTU\tWindow\tIRTT
 eth0\t00000000\t010012AC\t0003\t0\t0\t0\t00000000\t0\t0\t0
 eth0\t000012AC\t00000000\t0001\t0\t0\t0\t0000FFFF\t0\t0\t0
+eth0\t0000A8C0\t010012AC\t0003\t0\t0\t0\t0000FFFF\t0\t0\t0
+eth0\t0000000A\t00000000\t0000\t0\t0\t0\t0000FFFF\t0\t0\t0
 """
 
 

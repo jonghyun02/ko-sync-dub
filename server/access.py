@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import ipaddress
 import struct
+import threading
+import time
 
 
 def norm_ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
@@ -30,11 +32,11 @@ def parse_route_table(text: str) -> list:
         if len(c) < 8:
             continue
         try:
-            dest, mask = int(c[1], 16), int(c[7], 16)
+            dest, gateway, flags, mask = int(c[1], 16), int(c[2], 16), int(c[3], 16), int(c[7], 16)
         except ValueError:
             continue
-        if mask == 0:
-            continue  # 기본 경로(바깥 전체)
+        if mask == 0 or gateway != 0 or (flags & 1) == 0:
+            continue  # 기본 경로·게이트웨이 경유 정적 경로·비활성 경로는 제외하고 직접 연결된 망만 허용
         # 이 표의 16진수는 리눅스 호스트 바이트 순서(x86 은 작은 끝)라 그 순서로 풀어야 192.168.0.0 꼴이 된다
         addr = ipaddress.IPv4Address(struct.pack("<I", dest))
         netmask = ipaddress.IPv4Address(struct.pack("<I", mask))
@@ -72,15 +74,38 @@ def docker_client_ok(addr: str, loopback_published: bool, nets: list) -> tuple[b
 
 
 class DockerGate:
+    _ROUTE_TTL_S = 30.0
+    _MAX_WARNED = 256
+
     def __init__(self, loopback_published: bool) -> None:
         self.loopback_published = loopback_published
+        self._lock = threading.Lock()
         self._warned: set[str] = set()
+        self._nets: list = []
+        self._nets_loaded = False
+        self._nets_at: float = 0.0
+
+    def _networks(self) -> list:
+        now = time.monotonic()
+        with self._lock:
+            if not self._nets_loaded or now - self._nets_at > self._ROUTE_TTL_S:
+                self._nets = own_networks()
+                self._nets_loaded = True
+                self._nets_at = now
+            return list(self._nets)
 
     def client_ok(self, addr: str) -> tuple[bool, str]:
-        ok, why = docker_client_ok(addr, self.loopback_published, own_networks())
-        if not ok and addr not in self._warned:
-            self._warned.add(addr)
-            print(f"[도커 막음] {addr}: {why}", flush=True)
+        ok, why = docker_client_ok(addr, self.loopback_published, self._networks())
+        if not ok:
+            log_it = False
+            with self._lock:
+                if addr not in self._warned:
+                    if len(self._warned) >= self._MAX_WARNED:
+                        self._warned.clear()
+                    self._warned.add(addr)
+                    log_it = True
+            if log_it:
+                print(f"[도커 막음] {addr}: {why}", flush=True)
         return ok, why
 
 

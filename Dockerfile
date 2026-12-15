@@ -25,9 +25,9 @@ ENV DEBIAN_FRONTEND=noninteractive \
     DISABLE_AUTOUPDATER=1 \
     HF_HUB_DISABLE_TELEMETRY=1
 
-# ffmpeg(rubberband 필터 포함), rubberband(5단계 길이 맞추기), tini(자식 프로세스를 거두는 PID 1)
+# ffmpeg(영상·소리 처리), tini(자식 프로세스를 거두는 PID 1)
 RUN apt-get update \
- && apt-get install -y --no-install-recommends ffmpeg rubberband-cli tini curl ca-certificates unzip \
+ && apt-get install -y --no-install-recommends ffmpeg tini curl ca-certificates unzip \
  && rm -rf /var/lib/apt/lists/*
 WORKDIR /app
 
@@ -54,16 +54,20 @@ RUN mkdir -p /opt/LatentSync \
 # ---------------------------------------------------------------- GPU 더빙 전체
 FROM base AS full
 
-# insightface 0.7.3 은 휠이 없어 C++ 로 빌드한다. opencv 는 libGL 이 있어야 뜬다.
+# opencv 는 libGL 이 있어야 뜬다. build-essential 은 C/C++ 확장을 컴파일하는 층(latentsync·front)에서만 설치·제거한다.
 RUN apt-get update \
- && apt-get install -y --no-install-recommends build-essential libgl1 libglib2.0-0 \
+ && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
  && rm -rf /var/lib/apt/lists/*
 
-# 1) latentsync 환경(가장 덜 바뀜)
+# 1) latentsync 환경(가장 덜 바뀜 — insightface 0.7.3 C++ 빌드를 위해 같은 층에서 build-essential 설치 후 즉시 제거)
 COPY docker/conda/latentsync.yml docker/conda/latentsync-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    conda env create -f /build/docker/conda/latentsync.yml \
- && conda clean -afy
+    apt-get update \
+ && apt-get install -y --no-install-recommends build-essential \
+ && conda env create -f /build/docker/conda/latentsync.yml \
+ && conda clean -afy \
+ && apt-get purge -y --auto-remove build-essential \
+ && rm -rf /var/lib/apt/lists/*
 
 # 2) moss 환경(목소리 합성)
 COPY docker/conda/moss.yml docker/conda/moss-requirements.txt /build/docker/conda/
@@ -71,35 +75,57 @@ RUN --mount=type=cache,target=/root/.cache/pip \
     conda env create -f /build/docker/conda/moss.yml \
  && conda clean -afy
 
-# 3) front 환경(분리·받아쓰기)
+# 3) front 환경(분리·받아쓰기 — audio-separator 의 Linux diffq Cython 빌드를 위해 같은 층에서 build-essential 설치·제거)
 COPY docker/conda/front.yml docker/conda/front-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
-    conda env create -f /build/docker/conda/front.yml \
- && conda clean -afy
+    apt-get update \
+ && apt-get install -y --no-install-recommends build-essential \
+ && conda env create -f /build/docker/conda/front.yml \
+ && conda clean -afy \
+ && apt-get purge -y --auto-remove build-essential \
+ && rm -rf /var/lib/apt/lists/*
 
 # 4) dub 환경
 COPY docker/conda/dub.yml docker/conda/dub-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
     conda env create -f /build/docker/conda/dub.yml \
- && conda clean -afy
+ && conda clean -afy \
+ && rm -rf /build
 
-# 기본 파이썬은 dub 환경(torch 와 함께 받은 cuBLAS·cuDNN 경로). latentsync·front·moss 환경은
-# docker/latentsync-python·front-python·moss-python 이 이 경로를 자기 것으로 바꿔 끼운 뒤 실행한다.
-# RoFormer 모델 파일과 WhisperX 정렬이 쓰는 nltk 문장 나누기 자료(punkt_tab)도 모델 캐시 볼륨(/root/.cache)에 둔다.
+# 기본 파이썬은 dub 환경. latentsync·front·moss 환경은 docker/latentsync-python·front-python·moss-python 이
+# 자기 CUDA 라이브러리 경로(LD_LIBRARY_PATH)를 맞춰 끼운 뒤 실행한다(전역 LD_LIBRARY_PATH 는 두지 않아
+# 대화형 conda activate 시 다른 CUDA 판과 충돌하지 않는다).
+# 모델 캐시(HF·torch·RoFormer·WhisperX nltk punkt_tab·models)는 비-root 도 접근 가능한 /data/cache 볼륨에 둔다.
 # 보낸 쪽 검사를 푸는 DUBAPP_LOOPBACK_PUBLISHED 는 여기 넣지 않는다(compose.yaml 에만, compose 없이 켜면 닫힌 채로 뜸).
 ENV PATH=/opt/conda/envs/dub/bin:$PATH \
-    LD_LIBRARY_PATH=/opt/conda/envs/dub/lib/python3.11/site-packages/nvidia/cublas/lib:/opt/conda/envs/dub/lib/python3.11/site-packages/nvidia/cudnn/lib \
     DUBAPP_CONTAINER=1 \
     DUBAPP_JOBS_DIR=/data/jobs \
+    DUBAPP_MODELS_DIR=/data/cache/models \
     DUBAPP_LATENTSYNC_DIR=/opt/LatentSync \
     DUBAPP_LATENTSYNC_PY=/usr/local/bin/latentsync-python \
     DUBAPP_MOSS_PY=/usr/local/bin/moss-python \
     DUBAPP_FRONT_PY=/usr/local/bin/front-python \
-    DUBAPP_SEPARATOR_MODELS=/root/.cache/audio-separator \
-    NLTK_DATA=/root/.cache/nltk_data
+    XDG_CACHE_HOME=/data/cache \
+    HF_HOME=/data/cache/huggingface \
+    TORCH_HOME=/data/cache/torch \
+    DUBAPP_SEPARATOR_MODELS=/data/cache/audio-separator \
+    NLTK_DATA=/data/cache/nltk_data
 
-# 대화형 셸(docker compose exec dub bash)은 dub 환경이 켜진 채로 시작
-RUN conda init bash > /dev/null && echo "conda activate dub" >> /root/.bashrc
+# 비-root 실행 사용자(dubapp, UID/GID 1000) 생성 및 대화형 셸(docker compose exec dub bash) 기본 conda 환경 활성화
+# Ubuntu 24.04 기반 이미지에는 기본 ubuntu(1000:1000) 계정이 있어 기존 1000 계정을 정리한 뒤 생성한다.
+RUN if old_user=$(getent passwd 1000 | cut -d: -f1) && [ -n "$old_user" ] && [ "$old_user" != "dubapp" ]; then \
+      userdel -r "$old_user" 2>/dev/null || true; \
+      if id -u "$old_user" >/dev/null 2>&1; then userdel "$old_user"; fi; \
+    fi \
+ && if old_group=$(getent group 1000 | cut -d: -f1) && [ -n "$old_group" ] && [ "$old_group" != "dubapp" ]; then \
+      groupdel "$old_group"; \
+    fi \
+ && (getent group dubapp >/dev/null || groupadd --gid 1000 dubapp) \
+ && (id -u dubapp >/dev/null 2>&1 || useradd --uid 1000 --gid 1000 --create-home --shell /bin/bash dubapp) \
+ && /opt/conda/bin/conda init bash > /dev/null \
+ && echo "conda activate dub" >> /root/.bashrc \
+ && su - dubapp -c "/opt/conda/bin/conda init bash > /dev/null" \
+ && echo "conda activate dub" >> /home/dubapp/.bashrc
 
 # 5) 받아 둔 도구와 LatentSync 코드
 COPY --from=tools /usr/local/bin/deno /usr/local/bin/deno
@@ -117,8 +143,10 @@ RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/latentsync-python /ap
  && install -m 755 /app/docker/moss-python /usr/local/bin/moss-python \
  && install -m 755 /app/docker/front-python /usr/local/bin/front-python \
  && chmod 755 /app/docker/entrypoint.sh \
- && mkdir -p /data/jobs
+ && mkdir -p /data/jobs /data/cache/models /opt/LatentSync/checkpoints \
+ && chown -R dubapp:dubapp /data /opt/LatentSync/checkpoints
 
+USER dubapp
 EXPOSE 8765
 ENTRYPOINT ["/usr/bin/tini", "--", "/app/docker/entrypoint.sh"]
 CMD ["python", "-X", "utf8", "/app/server/server.py"]

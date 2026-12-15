@@ -109,7 +109,7 @@ _DEADLINE: contextvars.ContextVar[float | None] = contextvars.ContextVar("llm_de
 
 @contextlib.contextmanager
 def turn_deadline(seconds: float):
-    token = _DEADLINE.set(time.time() + seconds)
+    token = _DEADLINE.set(time.monotonic() + seconds)
     try:
         yield
     finally:
@@ -119,7 +119,7 @@ def turn_deadline(seconds: float):
 def deadline_left() -> float | None:
     """이번 차례 마감까지 남은 초(마감이 없으면 None)."""
     d = _DEADLINE.get()
-    return None if d is None else d - time.time()
+    return None if d is None else d - time.monotonic()
 
 
 def _plain(content: Any) -> str:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import gc
 import glob
 import os
 import site
@@ -30,7 +29,12 @@ def moss_source_key(vocals: Path, ref: Path, model: str, codec: str) -> str:
     for p in (Path(vocals), Path(ref)):
         st = p.stat()
         ids.append([str(p.resolve()), st.st_size, st.st_mtime_ns])
-    return hashlib.sha1(json.dumps([*ids, model, codec], ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
+    payload: list[Any] = [*ids, model, codec]
+    moss_rev = (os.environ.get("DUBAPP_MOSS_REVISION") or "").strip()
+    codec_rev = (os.environ.get("DUBAPP_MOSS_CODEC_REVISION") or "").strip()
+    if moss_rev or codec_rev:
+        payload.extend([moss_rev, codec_rev])
+    return hashlib.sha1(json.dumps(payload, ensure_ascii=False).encode("utf-8")).hexdigest()[:12]
 
 
 def configure_windows_console() -> None:
@@ -111,23 +115,9 @@ def resolve_device(device_pref: str) -> str:
     return "cuda" if torch.cuda.is_available() else "cpu"
 
 
-def log_vram(stage_tag: str) -> None:
-    """메모리 정리 및 현재 GPU VRAM 사용량 로깅"""
-    import torch
-
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-        alloc = torch.cuda.memory_allocated() / (1024 ** 2)
-        res = torch.cuda.memory_reserved() / (1024 ** 2)
-        print(f"[VRAMGuard | {stage_tag}] Allocated: {alloc:.1f} MB | Reserved: {res:.1f} MB")
-    else:
-        print(f"[VRAMGuard | {stage_tag}] CPU Mode")
-
-
-def run_ffmpeg(args: list[str], error_context: str) -> None:
+def run_ffmpeg(args: list[str], error_context: str, *, timeout: float | None = 1800.0) -> None:
     """FFmpeg 명령을 안전하게 실행하고 실패 시 stderr를 포함해 예외 발생"""
-    cmd = ["ffmpeg", "-y", *args]
+    cmd = ["ffmpeg", "-nostdin", "-y", *args]
     proc = subprocess.run(
         cmd,
         stdout=subprocess.PIPE,
@@ -135,6 +125,7 @@ def run_ffmpeg(args: list[str], error_context: str) -> None:
         text=True,
         encoding="utf-8",
         errors="replace",
+        timeout=timeout,
     )
     if proc.returncode != 0:
         raise RuntimeError(
@@ -152,18 +143,24 @@ def prepare_directories(models_dir: Path, work_dir: Path) -> None:
 
 
 def estimate_snr_db(audio: np.ndarray, sr: int = 44100) -> float:
-    """오디오 클립의 대략적인 SNR(dB) 추정 (클리핑 구간 페널티 포함)"""
+    """오디오 클립의 대략적인 SNR(dB) 추정 (클리핑·무음·비정상 입력 페널티 포함)"""
+    import math
     import numpy as np
 
-    if len(audio) == 0 or float(np.mean(np.abs(audio) >= 0.99)) > 0.005:
+    if sr <= 0 or len(audio) == 0 or not np.isfinite(audio).all():
         return -50.0
-    frame_len, hop_len = int(0.025 * sr), int(0.010 * sr)
+    abs_audio = np.abs(audio)
+    if float(np.max(abs_audio)) < 1e-4 or float(np.mean(abs_audio >= 0.99)) > 0.005:
+        return -50.0
+    frame_len = max(1, int(0.025 * sr))
+    hop_len = max(1, int(0.010 * sr))
     if len(audio) < frame_len:
-        return 0.0
+        return -50.0
     n_frames = 1 + (len(audio) - frame_len) // hop_len
     energies = np.array([
         np.mean(audio[i * hop_len : i * hop_len + frame_len] ** 2) + 1e-10
         for i in range(n_frames)
     ])
-    return round(float(10.0 * np.log10(np.percentile(energies, 75) / np.percentile(energies, 15))), 2)
+    val = float(10.0 * np.log10(np.percentile(energies, 75) / np.percentile(energies, 15)))
+    return round(val, 2) if math.isfinite(val) else -50.0
 

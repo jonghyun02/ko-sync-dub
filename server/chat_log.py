@@ -23,14 +23,19 @@ def read_chat(job_dir: Path) -> dict:
     return d if isinstance(d, dict) and isinstance(d.get("messages"), list) else {"messages": []}
 
 
-def append_message(job_dir: Path, msg: dict, drop: tuple[str, ...] = ()) -> None:
-    """대화에 한 줄 더한다. drop 에 적은 키(예: 시작 전 대화의 started)는 같이 지운다."""
+def append_message(job_dir: Path, msg: dict) -> None:
+    """대화에 한 줄 더한다."""
+    append_messages(job_dir, [msg])
+
+
+def append_messages(job_dir: Path, msgs: list[dict]) -> None:
+    """대화에 여러 줄을 한 번에 더한다."""
+    if not msgs:
+        return
     with CHAT_LOCK:
         job_dir.mkdir(parents=True, exist_ok=True)  # 시작 전 대화 폴더(_intake/영상)는 처음 말할 때 만든다
         chat = read_chat(job_dir)
-        for k in drop:
-            chat.pop(k, None)
-        chat["messages"].append(msg)
+        chat["messages"].extend(msgs)
         write_json_atomic(job_dir / CHAT_FILE, chat)
 
 
@@ -52,20 +57,25 @@ def script_ready(job_dir: Path) -> bool:
 
 
 def script_changed_since_tts(job_dir: Path) -> bool:
-    """대본이 마지막으로 목소리를 만든 뒤 바뀌었는지(다시 번역함, 목소리를 만든 적이 없으면 True)."""
+    """대본이 마지막으로 목소리를 만든 뒤 바뀌었는지(다시 번역함, 줄 수 변경, 목소리를 만든 적이 없으면 True)."""
     rendered = _rendered_lines(job_dir)
     script = load_script(job_dir) or []
-    return not rendered or any(rendered.get(s["segment_id"]) != s.get("translated_ko", "") for s in script)
+    return (
+        not rendered
+        or len(rendered) != len(script)
+        or any(rendered.get(s["segment_id"]) != s.get("translated_ko", "") for s in script)
+    )
 
 
 def view(job_dir: Path, result_exists: bool) -> dict:
     """사이드 패널에 보여 줄 대본·대화."""
     job = read_json(job_dir / "job.json") or {}
     st = read_json(job_dir / "state.json") or {}
-    script = load_script(job_dir)
+    ready = script_ready(job_dir)
+    script = load_script(job_dir) if ready else None
     out: dict[str, Any] = {"messages": read_chat(job_dir)["messages"][-VIEW_MESSAGES:], "title": st.get("title", ""),
                            "start": job.get("start", 0), "end": job.get("end"),
-                           "script": None, "ready": script_ready(job_dir)}
+                           "script": None, "ready": ready}
     if script is None:
         return out
     from pipeline.translate import count_ko_syllables
@@ -77,8 +87,8 @@ def view(job_dir: Path, result_exists: bool) -> dict:
     for s in script:
         ko = s.get("translated_ko", "")
         lines.append({
-            "n": s["segment_id"], "t": round(start + float(s.get("start_sec", 0)), 2),
-            "end": round(start + float(s.get("end_sec", 0)), 2), "en": s.get("source_en", ""), "ko": ko,
+            "n": s["segment_id"], "t": round(start + float(s.get("start_sec") or 0), 2),
+            "end": round(start + float(s.get("end_sec") or 0), 2), "en": s.get("source_en", ""), "ko": ko,
             "syllables": count_ko_syllables(ko), "target": s.get("target_ko_syllables"),
             "pending": rendered.get(s["segment_id"]) != ko,  # 대본은 바뀌었는데 아직 소리를 안 만듦
         })

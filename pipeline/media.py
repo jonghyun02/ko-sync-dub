@@ -10,8 +10,10 @@ from .utils import run_ffmpeg
 def stage0_extract_media(input_video_path: Path, work_dir: Path) -> tuple[Path, Path]:
     import soundfile as sf
 
-    raw_44k_wav = work_dir / "s0_media" / "raw_44k.wav"
-    silent_video = work_dir / "s0_media" / "video_only.mp4"
+    s0_dir = work_dir / "s0_media"
+    s0_dir.mkdir(parents=True, exist_ok=True)
+    raw_44k_wav = s0_dir / "raw_44k.wav"
+    silent_video = s0_dir / "video_only.mp4"
 
     run_ffmpeg(
         [
@@ -24,7 +26,7 @@ def stage0_extract_media(input_video_path: Path, work_dir: Path) -> tuple[Path, 
     run_ffmpeg(
         [
             "-i", str(input_video_path),
-            "-an", "-vcodec", "copy",
+            "-map", "0:v:0", "-an", "-sn", "-dn", "-c:v", "copy",
             str(silent_video),
         ],
         error_context="Stage 0 무음 비디오 분리",

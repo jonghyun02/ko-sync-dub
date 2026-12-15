@@ -1,12 +1,13 @@
-"""LLM·GPU 없이 도는 시험. 저장소 가상환경(.venv) 파이썬으로, 저장소 루트에서:
+"""LLM·GPU 없이 도는 시험. 저장소 루트(또는 도커 dub 환경)에서:
 
-    .venv\\Scripts\\python.exe -X utf8 tests\\test_offline.py
+    docker compose exec dub python -X utf8 tests/test_offline.py
 
 작업 폴더는 임시 폴더를 쓴다(DUBAPP_JOBS_DIR). 진짜 jobs 는 건드리지 않는다.
 """
 
 from __future__ import annotations
 
+import atexit
 import json
 import os
 import shutil
@@ -17,21 +18,35 @@ import traceback
 from pathlib import Path
 
 TMP = Path(tempfile.mkdtemp(prefix="dubapp_offline_"))
+atexit.register(lambda: shutil.rmtree(TMP, ignore_errors=True))
 os.environ["DUBAPP_JOBS_DIR"] = str(TMP / "jobs")
 APP = Path(__file__).resolve().parents[1] / "server"
 sys.path.insert(0, str(APP))
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import config  # noqa: E402,F401  (server/agents 와 pipeline 을 sys.path 에 넣는다)
 
+# pytest 등으로 config 가 이미 import 된 뒤에도 반드시 임시 작업 폴더를 쓰도록 강제한다
+config.JOBS_DIR = TMP / "jobs"
+
 import agent_kit  # noqa: E402
 import chat_log  # noqa: E402
 import intake_agent  # noqa: E402
 import llm  # noqa: E402
 import media_tools  # noqa: E402
+import memory  # noqa: E402
 from config import JOBS_DIR  # noqa: E402
+intake_agent.JOBS_DIR = JOBS_DIR
+intake_agent.INTAKE_DIR = JOBS_DIR / "_intake"
+media_tools.JOBS_DIR = JOBS_DIR
+media_tools.SRC_DIR = JOBS_DIR / "_src"
+memory.JOBS_DIR = JOBS_DIR
+memory.STORE_PATH = JOBS_DIR / "_agent" / "memory.sqlite"
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from scripted import ScriptedChat, call  # noqa: E402
 from langchain_core.messages import HumanMessage  # noqa: E402
+
+# 오프라인 테스트에서 HuggingFace 470MB 임베딩 모델 실다운로드를 막는다(BM25 하이브리드 경로 검증)
+media_tools._get_embedder = lambda: None
 
 VID = "AAAAAAAAAAA"
 SAMPLE = Path(__file__).resolve().parent / "sample"
@@ -68,7 +83,12 @@ CTX = {"title": "Test talk", "current_time": 42, "duration": 900, "is_live": Fal
 
 # ---------------------------------------------------------------- 시작 전 대화
 
+def _reset_intake(vid: str = VID) -> None:
+    shutil.rmtree(intake_agent.intake_dir(vid), ignore_errors=True)
+
+
 def test_intake_search_then_start() -> None:
+    _reset_intake()
     seed_video()
     intake_agent.add_user_message(VID, "배터리 얘기 나오는 데부터 1분")
     m = ScriptedChat(script=[
@@ -89,6 +109,8 @@ def test_intake_search_then_start() -> None:
 
 
 def test_intake_recall_preferences() -> None:
+    _reset_intake()
+    memory.remember_pref(VID, "Test talk", True, 130, 190)
     m = ScriptedChat(script=[[call("recall_preferences")], "지난번엔 입모양까지 했어요. 그대로 할까요?"])
     out = intake_agent.run(VID, "지난번처럼 해줘", CTX, [], model_override=m)
     assert out["action"] == "answer" and "입모양" in out["reply"], out
@@ -98,6 +120,7 @@ def test_intake_recall_preferences() -> None:
 
 
 def test_intake_long_needs_confirmation() -> None:
+    _reset_intake()
     m = ScriptedChat(script=[[call("start_dubbing", start_sec=0, end_sec=0, lipsync=True,
                                    reply="처음부터 끝까지 할게요.")]])
     out = intake_agent.run(VID, "전체 다 해줘", CTX, [], model_override=m)
@@ -105,6 +128,7 @@ def test_intake_long_needs_confirmation() -> None:
 
 
 def test_intake_call_limit_stops_loop() -> None:
+    _reset_intake()
     m = ScriptedChat(script=[[call("video_overview")] for _ in range(12)])
     t0 = time.time()
     out = intake_agent.run(VID, "챕터 알려줘", CTX, [], model_override=m)
@@ -118,7 +142,10 @@ def test_intake_call_limit_stops_loop() -> None:
 # ---------------------------------------------------------------- 추적 기록
 
 def test_trace_written() -> None:
-    lines = (intake_agent.intake_dir(VID) / "trace.jsonl").read_text(encoding="utf-8").splitlines()
+    trace_p = intake_agent.intake_dir(VID) / "trace.jsonl"
+    if not trace_p.is_file():
+        test_intake_search_then_start()
+    lines = trace_p.read_text(encoding="utf-8").splitlines()
     events = [json.loads(x)["event"] for x in lines]
     assert "agent_start" in events and "tool_end" in events and "llm" in events, set(events)
 
@@ -159,6 +186,7 @@ def test_llm_needs_claude_key() -> None:
 
 
 def test_rrf_and_search() -> None:
+    seed_video()
     assert [i for i, _ in media_tools.rrf_merge([[3, 1, 2], [1, 3]])][:2] in ([1, 3], [3, 1])
     r = media_tools.search_captions(VID, "dog joke slides", 2)
     assert r["found"] and r["hits"][0]["start_sec"] == 300.0, r
@@ -194,7 +222,8 @@ def test_graph_pause_and_resume() -> None:
     assert "관문에서 이어 감" in log, log[-1500:]
     nodes = log.split("지나간 노드:")[-1].splitlines()[0]
     assert "download" not in nodes and "tts" in nodes and "face_prep" in nodes and "finish" in nodes, nodes
-    assert nodes.index("lipsync") > nodes.index("mix"), nodes
+    assert nodes.index("face_prep") > nodes.index("tts"), nodes
+    assert nodes.index("lipsync") > nodes.index("mix") and nodes.index("lipsync") > nodes.index("face_prep"), nodes
     prog = read_json(job_dir / "progress_ls.json")
     assert prog["state"] == "done" and (job_dir / "result_ls.mp4").is_file(), prog
     assert all(x["status"] in ("done", "skipped") for x in prog["stages"]), prog["stages"]  # 이어 가도 앞 단계 표시
@@ -204,6 +233,19 @@ def test_graph_pause_and_resume() -> None:
     rc, log = _fake_worker(job_dir, "--lipsync", "--from", "translate", "--until", "translate")
     assert rc == 0 and read_json(job_dir / "progress_ls.json")["state"] == "script", log[-1500:]
     assert job_graph.history(job_dir)[0]["next"] == ["script_gate"]
+
+
+def test_graph_oneclick_defers_face_prep_after_tts() -> None:
+    """원클릭 실행(until=None): MOSS-TTS 와 GPU 경합을 막기 위해 face_prep_start 를 defer 하고 tts 뒤 mix 와 병렬 실행."""
+    job_dir = JOBS_DIR / f"{VID}_60-90"
+    job_dir.mkdir(parents=True, exist_ok=True)
+    write_json_atomic(job_dir / "job.json", {"url": "x", "video_id": VID, "start": 60, "end": 90})
+    rc, log = _fake_worker(job_dir, "--lipsync")
+    assert rc == 0, log[-2000:]
+    nodes = log.split("지나간 노드:")[-1].splitlines()[0]
+    assert "face_prep_start:defer" in nodes, nodes
+    assert nodes.index("face_prep") > nodes.index("tts"), nodes
+    assert nodes.index("lipsync") > nodes.index("mix") and nodes.index("lipsync") > nodes.index("face_prep"), nodes
 
 
 # ---------------------------------------------------------------- Claude API 메시지 모양
@@ -410,9 +452,9 @@ def test_tts_cache_records_and_source() -> None:
         (work / "s4_tts" / "seg_0001_raw.wav").unlink()
         run()
         assert calls["gen"] == 4, calls
-        # 원본 목소리가 바뀌면(분리를 다시 돌림) 참고 코드·생성 전부 다시
+        # 원본 목소리가 바뀌면(분리를 다시 돌림) 참고 코드·생성 전부 다시(길이 변경으로 mtime 해상도 독립)
         enc = calls["enc"]
-        sf.write(str(work / "vocals.wav"), (0.2 * rng.standard_normal(sr * 6)).astype(np.float32), sr)
+        sf.write(str(work / "vocals.wav"), (0.2 * rng.standard_normal(int(sr * 6.2))).astype(np.float32), sr)
         run()
         assert calls["gen"] == 6 and calls["enc"] > enc, calls
         # 대본에서 없어진 줄의 기록은 버린다

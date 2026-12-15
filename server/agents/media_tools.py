@@ -12,16 +12,18 @@ from __future__ import annotations
 
 import json
 import math
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 import threading
 import time
 from pathlib import Path
 from typing import Any
 
 from config import JOBS_DIR, YTDLP_CMD
-from jsonio import read_json, write_json_atomic
+from jsonio import read_json, replace_file_retry, write_json_atomic
 
 SRC_DIR = JOBS_DIR / "_src"
 META_FILE = "meta.json"
@@ -32,8 +34,25 @@ RRF_K = 60               # RRF 상수(Cormack et al. 2009 의 기본값)
 EMBED_MODEL = "intfloat/multilingual-e5-small"   # 한국어 질문으로 영어 자막을 찾을 수 있게 다국어 모델
 YTDLP_TIMEOUT_S = 90
 _lock = threading.Lock()
+_encode_lock = threading.Lock()
+_VID_LOCK_STRIPES = tuple(threading.Lock() for _ in range(32))
+_MAX_DENSE_CHUNKS = 360  # 약 1시간 분량 초과 시 CPU 임베딩 헤드오브라인 차단을 피하고 BM25 만 사용
 _embedder: Any = None
 _embedder_failed = False
+
+
+def _vid_lock(vid: str) -> threading.Lock:
+    # 고정 크기 스트라이프 락 테이블로 메모리 누적과 evict 레이스를 모두 방지
+    h = 0
+    for ch in vid:
+        h = (h * 31 + ord(ch)) & 0xFFFFFFFF
+    return _VID_LOCK_STRIPES[h % len(_VID_LOCK_STRIPES)]
+
+
+def _ytdlp_env() -> dict[str, str]:
+    env = dict(os.environ)
+    env.pop("ANTHROPIC_API_KEY", None)
+    return env
 
 
 class MediaToolError(RuntimeError):
@@ -66,13 +85,18 @@ def video_meta(vid: str, refresh: bool = False) -> dict:
         return saved
     try:
         proc = subprocess.run([*_ytdlp_base(), "-J", "--skip-download", _url(vid)], capture_output=True, text=True,
-                              encoding="utf-8", errors="replace", timeout=YTDLP_TIMEOUT_S)
+                              encoding="utf-8", errors="replace", timeout=YTDLP_TIMEOUT_S, env=_ytdlp_env())
     except subprocess.TimeoutExpired as e:
         raise MediaToolError("영상 정보를 받는 데 너무 오래 걸립니다.") from e
+    except OSError as e:
+        raise MediaToolError(f"yt-dlp 를 실행하지 못했습니다: {e}") from e
     if proc.returncode != 0:
         why = next((ln for ln in reversed(proc.stderr.splitlines()) if ln.startswith("ERROR")), proc.stderr[-200:])
         raise MediaToolError(f"영상 정보를 받지 못했습니다: {why[:200]}")
-    info = json.loads(proc.stdout)
+    try:
+        info = json.loads(proc.stdout)
+    except json.JSONDecodeError as e:
+        raise MediaToolError("영상 정보 JSON 을 읽지 못했습니다.") from e
     subs = info.get("subtitles") or {}
     autos = info.get("automatic_captions") or {}
     meta = {
@@ -116,34 +140,35 @@ def _parse_json3(path: Path) -> list[dict]:
 def captions(vid: str) -> list[dict]:
     """영어 자막 줄. 없으면 빈 목록(자막 없는 영상)."""
     d = _vid_dir(vid)
-    saved = read_json(d / CAPTION_FILE)
-    if saved is not None:
-        return saved.get("lines") or []
-    tmp = d / "_cap"
-    shutil.rmtree(tmp, ignore_errors=True)
-    tmp.mkdir()
-    lines: list[dict] = []
-    kind = "none"
-    failed = False
-    for flag, label in (("--write-subs", "manual"), ("--write-auto-subs", "auto")):
-        cmd = [*_ytdlp_base(), "--skip-download", flag, "--sub-langs", "en,en-US,en-GB,en.*", "--sub-format", "json3",
-               "-o", str(tmp / f"{label}.%(ext)s"), _url(vid)]
+    with _vid_lock(vid):
+        saved = read_json(d / CAPTION_FILE)
+        if saved is not None:
+            return saved.get("lines") or []
+        tmp = Path(tempfile.mkdtemp(dir=d, prefix="_cap_"))
+        lines: list[dict] = []
+        kind = "none"
+        failed = False
         try:
-            r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
-                               timeout=YTDLP_TIMEOUT_S)
-            failed = failed or r.returncode != 0
-        except subprocess.TimeoutExpired:
-            failed = True
-            continue
-        files = sorted(tmp.glob(f"{label}*.json3"))
-        if files:
-            lines, kind = _parse_json3(files[0]), label
-            if lines:
-                break
-    shutil.rmtree(tmp, ignore_errors=True)
-    if lines or not failed:  # 네트워크가 잠깐 끊겨 못 받은 것을 '자막 없음'으로 굳히지 않는다
-        write_json_atomic(d / CAPTION_FILE, {"lines": lines, "kind": kind, "fetched": time.time()})
-    return lines
+            for flag, label in (("--write-subs", "manual"), ("--write-auto-subs", "auto")):
+                cmd = [*_ytdlp_base(), "--skip-download", flag, "--sub-langs", "en,en-US,en-GB,en.*", "--sub-format", "json3",
+                       "-o", str(tmp / f"{label}.%(ext)s"), _url(vid)]
+                try:
+                    r = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace",
+                                       timeout=YTDLP_TIMEOUT_S, env=_ytdlp_env())
+                    failed = failed or r.returncode != 0
+                except (subprocess.TimeoutExpired, OSError):
+                    failed = True
+                    continue
+                files = sorted(tmp.glob(f"{label}*.json3"))
+                if files:
+                    lines, kind = _parse_json3(files[0]), label
+                    if lines:
+                        break
+        finally:
+            shutil.rmtree(tmp, ignore_errors=True)
+        if lines or not failed:  # 네트워크가 잠깐 끊겨 못 받은 것을 '자막 없음'으로 굳히지 않는다
+            write_json_atomic(d / CAPTION_FILE, {"lines": lines, "kind": kind, "fetched": time.time()})
+        return lines
 
 
 # ---------------------------------------------------------------- 하이브리드 검색
@@ -178,7 +203,11 @@ def _get_embedder():
                 from sentence_transformers import SentenceTransformer
 
                 # GPU 는 더빙 단계가 쓰므로 검색은 CPU 로(조각 수백 개라 몇 초)
-                _embedder = SentenceTransformer(EMBED_MODEL, device="cpu")
+                rev = (os.environ.get("DUBAPP_EMBED_REVISION") or "").strip()
+                kw: dict[str, Any] = {"device": "cpu"}
+                if rev:
+                    kw["revision"] = rev
+                _embedder = SentenceTransformer(EMBED_MODEL, **kw)
             except Exception as e:  # noqa: BLE001  모델을 못 받으면 낱말 검색만
                 print(f"[검색] 임베딩 모델을 못 불러와 낱말 검색만 씁니다: {e}", flush=True)
                 _embedder_failed = True
@@ -188,20 +217,43 @@ def _get_embedder():
 def _dense_rank(vid: str, chunks: list[dict], query: str) -> list[int]:
     import numpy as np
 
+    if len(chunks) > _MAX_DENSE_CHUNKS:
+        return []
     model = _get_embedder()
     if model is None:
         return []
     cache = _vid_dir(vid) / "captions_e5.npy"
     vecs = None
-    if cache.is_file():
-        vecs = np.load(cache)
-        if vecs.shape[0] != len(chunks):
-            vecs = None
-    if vecs is None:
-        vecs = model.encode([f"passage: {c['text']}" for c in chunks], normalize_embeddings=True,
-                            batch_size=32, show_progress_bar=False)
-        np.save(cache, vecs)
-    q = model.encode([f"query: {query}"], normalize_embeddings=True)[0]
+    with _vid_lock(vid):
+        if cache.is_file():
+            try:
+                loaded = np.load(cache)
+                if getattr(loaded, "ndim", 0) == 2 and loaded.shape[0] == len(chunks):
+                    vecs = loaded
+            except Exception:  # noqa: BLE001
+                cache.unlink(missing_ok=True)
+                vecs = None
+        if vecs is None:
+            try:
+                import llm
+
+                if llm.deadline_left() is not None and llm.deadline_left() < 15.0:
+                    return []
+            except Exception:  # noqa: BLE001
+                pass
+            with _encode_lock:
+                vecs = model.encode([f"passage: {c['text']}" for c in chunks], normalize_embeddings=True,
+                                    batch_size=32, show_progress_bar=False)
+            tmp = cache.with_name(f"{cache.name}.{os.getpid()}.{threading.get_ident()}.tmp")
+            try:
+                with open(tmp, "wb") as f:
+                    np.save(f, vecs)
+                replace_file_retry(tmp, cache)
+            except BaseException:
+                tmp.unlink(missing_ok=True)
+                raise
+    with _encode_lock:
+        q = model.encode([f"query: {query}"], normalize_embeddings=True)[0]
     sims = vecs @ q
     return [int(i) for i in np.argsort(-sims)]
 
@@ -232,6 +284,8 @@ def search_captions(vid: str, query: str, k: int = 5) -> dict:
     if not lines:
         return {"found": False, "reason": "이 영상에는 영어 자막이 없어 내용으로 찾을 수 없습니다.", "hits": []}
     chunks = _windows(lines)
+    if not chunks:
+        return {"found": False, "reason": "자막 시각 정보가 없어 구간을 찾을 수 없습니다.", "hits": []}
     sparse = _bm25_rank(chunks, query)
     dense = _dense_rank(vid, chunks, query)
     merged = rrf_merge([r for r in (sparse, dense) if r])

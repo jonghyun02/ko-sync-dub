@@ -38,7 +38,7 @@ LIMIT_REPLY = "요청을 이번 차례 안에 끝내지 못했어요. 조금 더
 
 
 def history_messages(messages: list[dict], limit: int = HISTORY_MESSAGES) -> list[BaseMessage]:
-    """chat.json 기록 → LangChain 메시지(최근 limit 개). 실제로 한 일(note·changes)은 답 뒤에 붙인다."""
+    """chat.json 기록 → LangChain 메시지(최근 limit 개). 시스템 기록(note)은 답 뒤에 붙인다."""
     out: list[BaseMessage] = []
     for m in messages[-limit:]:
         text = str(m.get("text") or "")
@@ -48,9 +48,6 @@ def history_messages(messages: list[dict], limit: int = HISTORY_MESSAGES) -> lis
         extra = []
         if m.get("note"):
             extra.append(f"(시스템 기록: {m['note']})")
-        if m.get("changes"):
-            ch = "; ".join(f"{c['id']}번 '{c['before']}' → '{c['after']}'" for c in m["changes"][:10])
-            extra.append(f"(바꾼 줄: {ch})")
         if m.get("action") == "status":
             text = f"[알림] {text}"
         text = "\n".join([text, *extra]).strip()

@@ -8,59 +8,55 @@ skinparam NoteBorderColor #C8B88A
 
 |#EEF5FF|크롬 확장|
 start
-:사이드 패널
-영상 링크 + 요구사항 대화
-("지금부터 30초만");
+:사이드 패널 (0.7.0)
+구간(전체·일부분) · 입모양 선택
+→ 마이크 눌러 시작 (진행 중 취소 가능);
 note left
   확장과 서버는 같은 PC
   http://127.0.0.1:8765
+  (선택형 시작 전 대화 API 도 지원)
 end note
-|#F2FFF0|더빙 서버 (도커 컨테이너)|
-:시작 전 대화 에이전트
-영상 정보 · 자막 검색
-→ 구간 · 입모양 결정;
+|#F2FFF0|더빙 서버 (도커 컨테이너, 비-root dubapp)|
+:yt-dlp 영상 다운로드 (원본 캐시 + 구간 자르기);
 note right
-  도커 compose 로 실행
+  도커 compose 로 실행 (conda 환경 4종)
   LLM 은 Claude API (.env 의 ANTHROPIC_API_KEY)
-  에이전트 Sonnet 5.5 · 번역 Haiku 5.5 (추론 끔)
-  키가 없으면 "API 키가 없습니다"
+  번역 Haiku 5.5 (추론 끔) · 대화 에이전트 Sonnet 5.5
 end note
-:yt-dlp 영상 다운로드;
-:Mel-Band RoFormer
+:Mel-Band RoFormer (front 환경)
 목소리 · 배경음 분리;
 :WhisperX large-v3-turbo 전사 (원본 소리)
 + 낱말 단위 정렬 (타임스탬프);
 note right
-  분리한 목소리 → MOSS 참고 음성
-  분리한 배경음 → 더빙과 섞기
+  분리한 목소리 → MOSS 대표 참고 음성
+  분리한 배경음 → 더빙과 사이드체인 더킹 섞기
 end note
+:번역단: 대본 전체를 한 번에 번역
+(맥락 분석 → 단서 → 현상 탐지 → 점검,
+원본 구간 길이 → 줄마다 목표 음절 수);
+:검사단: CED 오류 줄 찾기 → CETC 오류 유형 확인
+→ 둘 다 오류라고 본 줄만 수정;
+note right
+  사이드 패널에 대본 표시 (줄 클릭 → 이동)
+  until=translate API 사용 시 script_gate 에서 멈춤
+  (대기 중 얼굴 전처리 사전 실행)
+end note
+:MOSS-TTS 4B (moss 환경, ~7.8GiB)
+확정 대본 + 화자 대표 목소리 복제;
 fork
-  :번역단: 대본 전체를 한 번에 번역
-  (맥락 분석 → 단서 → 현상 탐지 → 점검,
-  원본 구간 길이 → 줄마다 목표 음절 수);
-  :검사단: CED 오류 줄 찾기 → CETC 오류 유형 확인
-  → 둘 다 오류라고 본 줄만 수정;
-  :대본 확인에서 멈춤
-  (LangGraph interrupt · 체크포인트);
-  |크롬 확장|
-  :사용자는 대본을 확인만 함
-  → "이대로 만들기";
-  |더빙 서버 (도커 컨테이너)|
-  :체크포인트에서 이어 하기;
-  :MOSS-TTS 4B
-  (확정 대본 + 원본 목소리 복제);
-  :배경음과 섞기;
+  :48kHz 타임라인 배치 · 비대칭 헤드룸
+  라우드니스 정규화 · BGM 사이드체인 더킹 (CPU);
 fork again
-  :얼굴 전처리
-  (번역 · 대본 확인 동안 GPU 쉬는 틈에)
-  InsightFace + affine → 얼굴 캐시;
+  :얼굴 전처리 (latentsync 환경, GPU)
+  InsightFace + affine → 얼굴 캐시
+  (MOSS-TTS 와 VRAM 경합 방지);
 end fork
 :LatentSync 1.5 립싱크
 (얼굴 캐시 재사용);
-:25fps 결과 영상
+:결과 영상 (립싱크 시 25fps, 미사용 시 원본 화질 복사) + WebVTT 자막
 결과 화면 (/play/…) 준비;
 |크롬 확장|
-:결과 화면을 새 탭으로 열기
-(또는 '영상 위에서' 원래 플레이어 위 재생);
+:결과 화면을 새 탭으로 자동 열기
+(영상 위 덮어 재생 · 자막 ON/OFF 지원);
 stop
 @enduml

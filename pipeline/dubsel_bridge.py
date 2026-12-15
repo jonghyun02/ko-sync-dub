@@ -17,12 +17,16 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import os
 import re
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import Any
+
+from pipeline.config import KOREAN_SPS
 
 REPO = Path(__file__).resolve().parents[1]
 DUBSEL_SERVICE = REPO / "pipeline" / "dubsel" / "dubsel_service"
@@ -47,9 +51,19 @@ def read_json(path: Path) -> Any:
 
 def write_json(path: Path, data: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(path.name + ".tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
-    tmp.replace(path)
+    tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1) + "\n", encoding="utf-8")
+        for _ in range(40):
+            try:
+                os.replace(tmp, path)
+                return
+            except PermissionError:
+                time.sleep(0.05)
+        os.replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def seg_id(n: int) -> str:
@@ -88,7 +102,7 @@ def int_to_ko(n: int) -> str:
     return out + _under_10000(n)
 
 
-_NUM_RE = re.compile(r"(\d[\d,]*)(?:\.(\d+))?(\s*%)?")
+_NUM_RE = re.compile(r"(\d{1,3}(?:,\d{3})+|\d+)(?:\.(\d+))?(\s*%)?")
 
 
 def numbers_to_ko(text: str) -> str:
@@ -121,25 +135,50 @@ def clean_ko(text: str) -> tuple[str, str | None]:
 
 # ---------------------------------------------------------------- prepare: main → 01·refs·04
 
-def _words(detail: dict) -> list[dict]:
-    """WhisperX 정렬 낱말 → 01 의 words. 시각이 없는 낱말(숫자 등)은 시각 없이 둔다."""
-    out = []
+def _words(detail: dict, seg_start_ms: int, seg_end_ms: int) -> list[dict]:
+    """WhisperX 정렬 낱말 → 01 의 words. 시각을 세그먼트 범위로 클램핑하고 단조 비감소(I2)·정수 시각(I1)을 보장한다."""
+    out: list[dict] = []
+    seg_end_ms = max(seg_start_ms, seg_end_ms)
+    prev_start = seg_start_ms
+    cursor = seg_start_ms
     for w in detail.get("words") or []:
         text = str(w.get("word") or "").strip()
         if not text:
             continue
         s, e = w.get("start"), w.get("end")
-        item: dict[str, Any] = {"w": text}
-        if isinstance(s, (int, float)) and isinstance(e, (int, float)) and e >= s:
-            item.update(start_ms=ms(s), end_ms=ms(e))
-        out.append(item)
+        if (
+            not isinstance(s, bool)
+            and not isinstance(e, bool)
+            and isinstance(s, (int, float))
+            and isinstance(e, (int, float))
+            and math.isfinite(s)
+            and math.isfinite(e)
+            and e >= s
+        ):
+            s_ms = max(prev_start, min(seg_end_ms, ms(s)))
+            e_ms = max(s_ms, min(seg_end_ms, ms(e)))
+            cursor = max(cursor, e_ms)
+        else:
+            s_ms = max(prev_start, min(cursor, seg_end_ms))
+            e_ms = s_ms
+        prev_start = s_ms
+        out.append({"w": text, "start_ms": s_ms, "end_ms": e_ms})
     return out
 
 
 def _source_manifest(work: Path) -> list[dict]:
-    """줄 단위 번역 대본. apply 로 덩어리 대본이 된 뒤에도 원래 대본에서 다시 시작한다."""
-    p = work / SEG_BACKUP if (work / SEG_BACKUP).is_file() else work / "manifest_translate.json"
-    return read_json(p)["segments"]
+    """줄 단위 번역 대본. manifest_translate.json 이 이미 dubsel apply 된 덩어리 대본일 때만 백업에서 읽는다.
+    stage_translate 로 새로 번역한 뒤라면 오래된 백업 대신 새 manifest_translate.json 을 쓴다."""
+    cur_p = work / "manifest_translate.json"
+    cur = read_json(cur_p)["segments"]
+    if any("dubsel" in r for r in cur):
+        backup = work / SEG_BACKUP
+        if not backup.is_file():
+            raise FileNotFoundError(
+                f"manifest_translate.json 은 이미 dubsel 적용본이지만 원본 백업({SEG_BACKUP})이 없습니다."
+            )
+        return read_json(backup)["segments"]
+    return cur
 
 
 def _vocals(work: Path) -> Path:
@@ -162,6 +201,7 @@ def _sample_rate(path: Path) -> int:
 
 def prepare(work: Path, vocals: Path | None = None, model: str | None = None) -> Path:
     clip = work / CLIP_DIR
+    (clip / "dubsel" / "05_script_final.json").unlink(missing_ok=True)
     clip_id = work.resolve().parent.name or "clip"
     asr = read_json(work / "s2_asr" / "asr.json")
     detail = [d for d in read_json(work / "s2_asr" / "whisperx.json").get("segments") or []
@@ -176,9 +216,10 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
     for r in rows:
         sid, n = seg_id(r["segment_id"]), int(r["segment_id"])
         start, end = ms(r["start_sec"]), ms(r["end_sec"])
+        end = max(end, start)
         d = detail[n - 1] if 0 < n <= len(detail) else {}
         segs.append({"seg_id": sid, "speaker_id": r.get("speaker_id") or SPEAKER, "start_ms": start,
-                     "end_ms": max(end, start), "text": str(r.get("source_en") or ""), "words": _words(d)})
+                     "end_ms": end, "text": str(r.get("source_en") or ""), "words": _words(d, start, end)})
         text, why = clean_ko(r.get("translated_ko") or "")
         if why:
             failed.append({"seg_id": sid, "reason": why})
@@ -193,14 +234,25 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
 
     write_json(clip / "01_asr.json", {"schema": "pstts.asr.v1", "clip_id": clip_id, "sample_rate": _sample_rate(vocals),
                                       "vocals_path": str(vocals), "segments": segs})
-    ref = Path(asr.get("ref_wav") or "")
+    raw_ref = str(asr.get("ref_wav") or "").strip()
+    ref_str = str(Path(raw_ref)) if raw_ref else None
     ref_row = next((r for r in rows if r["segment_id"] == asr.get("ref_segment")), None)
+    speakers = list(dict.fromkeys(s["speaker_id"] for s in segs)) or [SPEAKER]
+    ref_items = []
+    for spk in speakers:
+        spk_row = ref_row if ref_row and (ref_row.get("speaker_id") or SPEAKER) == spk else next(
+            (r for r in rows if (r.get("speaker_id") or SPEAKER) == spk), ref_row)
+        s_ms = ms(spk_row["start_sec"]) if spk_row else 0
+        e_ms = max(s_ms, ms(spk_row["end_sec"])) if spk_row else 0
+        ref_items.append({
+            "speaker_id": spk, "ref_wav": ref_str, "ref_text": str((spk_row or {}).get("source_en") or ""),
+            "ref_ms": max(0, e_ms - s_ms) if spk_row else 0,
+            "clips": [[s_ms, e_ms]] if spk_row else [], "flags": [],
+        })
     write_json(clip / "refs.json", {
         "schema": "pstts.refs.v1", "clip_id": clip_id, "sample_rate": 48000,  # refs.v1 스키마가 48000 으로 고정(dubsel 은 speaker_map 만 읽음)
-        "items": [{"speaker_id": SPEAKER, "ref_wav": str(ref), "ref_text": str((ref_row or {}).get("source_en") or ""),
-                   "ref_ms": (ms(ref_row["end_sec"]) - ms(ref_row["start_sec"])) if ref_row else 0,
-                   "clips": [[ms(ref_row["start_sec"]), ms(ref_row["end_sec"])]] if ref_row else [], "flags": []}],
-        "speaker_map": {SPEAKER: SPEAKER}})
+        "items": ref_items,
+        "speaker_map": {spk: spk for spk in speakers}})
     log_p = work / "s3_translate" / "log.json"
     model = model or (read_json(log_p).get("model") if log_p.is_file() else None) or "claude"
     write_json(clip / "a_return" / "04_translation.json", {
@@ -220,10 +272,26 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
 def dotenv_value(name: str, path: Path = REPO / ".env") -> str | None:
     """저장소 맨 위 .env 에서 값 하나를 읽는다(값은 출력하지 않는다)."""
     try:
-        for line in path.read_text(encoding="utf-8").splitlines():
-            k, sep, v = line.strip().partition("=")
-            if sep and k.strip() == name and v.strip():
-                return v.strip().strip("\"'")
+        for raw in path.read_bytes().decode("utf-8-sig", errors="replace").splitlines():
+            line = raw.strip()
+            if not line or line.startswith("#"):
+                continue
+            if line.startswith("export "):
+                line = line[7:].strip()
+            k, sep, v = line.partition("=")
+            if not sep or k.strip() != name:
+                continue
+            v = v.strip()
+            if not v:
+                continue
+            if v[0] in ("'", '"') and len(v) >= 2:
+                q = v[0]
+                end = v.find(q, 1)
+                val = v[1:end] if end != -1 else v[1:]
+            else:
+                val = v.split("#", 1)[0].strip()
+            if val:
+                return val
     except OSError:
         pass
     return None
@@ -248,9 +316,10 @@ def apply(work: Path, allow_mock: bool = False) -> list[dict]:
     sc = read_json(work / CLIP_DIR / "dubsel" / "05_script_final.json")
     if sc.get("mock") is not False and not allow_mock:
         raise SystemExit("05 가 --mock(배관 시험) 결과라 넣지 않음. 그래도 넣으려면 --allow-mock")
+    cur = read_json(work / "manifest_translate.json")["segments"]
+    if not any("dubsel" in r for r in cur):
+        write_json(work / SEG_BACKUP, {"segments": cur})
     rows = _source_manifest(work)
-    if not (work / SEG_BACKUP).is_file():
-        write_json(work / SEG_BACKUP, {"segments": rows})
     by_sid = {seg_id(r["segment_id"]): r for r in rows}
     done = {s["seg_id"]: s for s in sc.get("segments") or []}
 
@@ -269,6 +338,7 @@ def apply(work: Path, allow_mock: bool = False) -> list[dict]:
                 "end_sec": round(start + dur, 3),
                 "orig_duration_sec": round(dur, 3),
                 "allowed_duration_sec": round(dur, 3),
+                "target_ko_syllables": max(1, int(round(dur * KOREAN_SPS))),
                 "source_en": r.get("source_en", ""),
                 "translated_ko": c["text"],
                 "dubsel": {"segment_id": r["segment_id"], "seg_id": sid, "chunk": int(c["idx"]),

@@ -8,21 +8,23 @@
 |---|---|---|---|
 | `dub` | 더빙 서버(크롬 확장이 부름), 작업 실행기, 입모양 합성. GPU 사용 | 8765 | `docker compose up -d` |
 
-이미지 안의 conda 환경은 둘이다. torch·CUDA 판이 서로 달라 한 환경에 넣을 수 없어서 나눴다.
+이미지 안의 conda 환경은 넷이다. torch·transformers·CUDA 판이 서로 달라 한 환경에 넣을 수 없어서 나눴다.
 
 | conda 환경 | 파이썬 | torch | 쓰는 곳 | 정의 파일 |
 |---|---|---|---|---|
-| `dub`(기본) | 3.11 | 2.11.0 cu128 | 서버·에이전트, 받기·분리·받아쓰기·번역·목소리·섞기 | `docker/conda/dub.yml` |
+| `dub`(기본) | 3.11 | 2.11.0 cu128 | 서버·에이전트, 받기·번역·섞기 | `docker/conda/dub.yml` |
+| `front` | 3.11 | 2.8.0 cu128 | 분리(Mel-Band RoFormer)·받아쓰기(WhisperX) | `docker/conda/front.yml` |
+| `moss` | 3.12 | 2.9.1 cu128 | 목소리 합성(MOSS-TTS 4B) | `docker/conda/moss.yml` |
 | `latentsync` | 3.10 | 2.5.1 cu121 | 입모양 합성(LatentSync 1.5), 얼굴 전처리 | `docker/conda/latentsync.yml` |
 
-패키지 판은 개발 PC 에서 실제로 돌린 가상환경과 같게 전부 고정했다(`*-requirements.txt`). 그래서 언제 빌드해도 같은 판이 깔린다.
+주요 패키지 판은 개발 PC 에서 실제로 돌린 가상환경 기준으로 고정했다(`*-requirements.txt`). `latentsync` 는 전체 버전을, `dub` 은 `yt-dlp[default]` extras 를 제외한 전체 버전을, `front`·`moss` 는 핵심 패키지 버전을 지정한다.
 
 ## 준비물
 
 - **윈도**: Docker Desktop(WSL 2 기반)과 NVIDIA 드라이버. 확인 명령 `docker run --rm --gpus all ubuntu nvidia-smi` 에 그래픽카드가 나오면 된다.
 - **리눅스**: Docker Engine 과 NVIDIA Container Toolkit.
-- 그래픽카드 메모리 8GB 이상(목소리 합성 약 5.4GB, 입모양 약 3.6GB, 단계별로 따로 씀).
-- 디스크: 이미지와 모델 캐시를 합쳐 약 40GB.
+- 그래픽카드 메모리 12GB 이상 권장(MOSS-TTS 4B 가중치 약 7.8GiB, 입모양 LatentSync 약 3.6GB, 단계별로 따로 씀).
+- 디스크: 이미지와 모델 캐시를 합쳐 약 35~55GB(`lipsync` 기본 약 35GB, `DUB_FETCH_MODELS=all` 포함 약 55GB).
 - Claude API 키(번역·대화 에이전트가 씀, [Claude Console](https://console.anthropic.com)).
 
 ## 처음 한 번
@@ -33,20 +35,22 @@
 4. 켠다: `docker compose up -d`. 첫 실행은 입모양 가중치(약 5.5GB)를 받은 뒤 서버가 뜬다. `docker compose logs -f dub` 에 `더빙 서버 준비` 가 나오고 `docker compose ps` 의 상태가 `healthy` 면 준비된 것이다.
 5. 크롬 확장은 예전과 같다. `chrome://extensions` 에서 개발자 모드를 켜고 `extension` 폴더를 올린다. 서버 주소는 기본값(127.0.0.1:8765) 그대로 둔다.
 
-첫 작업 때 목소리·받아쓰기·분리 모델(약 10GB)을 받느라 오래 걸린다. 시연 전에 미리 받아 두려면 `.env` 에 `DUB_FETCH_MODELS=all` 을 넣고 다시 켠다.
+첫 작업 때 목소리(MOSS-TTS 4B)·받아쓰기·분리 모델(약 19GB)을 받느라 오래 걸린다. 시연 전에 미리 받아 두려면 `.env` 에 `DUB_FETCH_MODELS=all` 을 넣고 다시 켠다.
 
 ## 컨테이너 안에서 conda 쓰기
 
 ```bash
-docker compose exec dub bash          # 들어가면 dub 환경이 켜져 있다
-conda env list                        # dub, latentsync
-python -X utf8 tests/test_offline.py    # LLM·GPU 없이 도는 시험
-python -X utf8 tests/test_platform.py   # 프로세스 끄기·잠금·접근 검사(리눅스)
-conda activate latentsync             # 입모양 쪽 환경
+docker compose exec dub bash                 # 들어가면 dub 환경이 켜져 있다(비-root dubapp)
+conda env list                               # dub, front, moss, latentsync
+python -X utf8 tests/test_offline.py         # LLM·GPU 없이 도는 시험
+python -X utf8 tests/test_platform.py        # 프로세스 끄기·잠금·접근 검사(리눅스)
+python -X utf8 tests/test_tts_mix.py         # MOSS-TTS·리믹싱 시험
+python -X utf8 tests/test_review_fixes.py    # dubsel 브리지·번역·자막·확장 회귀 시험
+conda activate latentsync                    # 입모양 쪽 환경(GPU 실행 시 /usr/local/bin/latentsync-python 권장)
 ```
 
-- 컨테이너 안에서 `pip install` 한 것은 컨테이너를 다시 만들면 사라진다. 패키지를 바꾸려면 `docker/conda/*-requirements.txt` 를 고치고 `docker compose up -d --build` 로 다시 만든다.
-- 이미지 없이 리눅스에서 conda 로 바로 만들 때는 `conda env create -f docker/conda/dub.yml`, `conda env create -f docker/conda/latentsync.yml`.
+- 컨테이너는 비-root(`dubapp`)로 실행되어 `/opt/conda` 가 읽기 전용이다. 패키지를 바꾸려면 `docker/conda/*-requirements.txt` 를 고치고 `docker compose up -d --build` 로 이미지를 다시 만든다.
+- 이미지 없이 리눅스에서 conda 로 바로 만들 때는 `docker/conda/{dub,front,moss,latentsync}.yml` 네 환경을 모두 만든다(`conda env create -f docker/conda/<환경>.yml`).
 
 ## 자주 쓰는 명령
 
@@ -64,8 +68,14 @@ conda activate latentsync             # 입모양 쪽 환경
 | 볼륨 | 컨테이너 안 경로 | 내용 |
 |---|---|---|
 | `jobs` | `/data/jobs` | 작업 폴더(결과 영상, 대본, 대화, 시작 전 대화의 장기 기억) |
-| `cache` | `/root/.cache` | Hugging Face·torch 모델 캐시(MOSS-TTS, WhisperX, RoFormer, VAE) |
+| `cache` | `/data/cache` | Hugging Face·torch·RoFormer·NLTK 모델 캐시(MOSS-TTS, WhisperX, RoFormer, VAE) |
 | `latentsync` | `/opt/LatentSync/checkpoints` | LatentSync 1.5 가중치, 얼굴 검출 모델 |
+
+컨테이너는 보안을 위해 비-root 사용자(`dubapp`, UID 1000)로 실행된다. 예전 root 기반 이미지에서 쓰던 볼륨을 그대로 이어 쓸 때 권한 오류가 나면 한 번만 아래 명령으로 소유권을 맞춘 뒤 다시 켠다.
+
+```bash
+docker compose run --rm -u root --entrypoint sh dub -c 'chown -R 1000:1000 /data/jobs /data/cache /opt/LatentSync/checkpoints'
+```
 
 결과 영상은 결과 화면의 파일 받기 링크로 받거나 `docker compose cp dub:/data/jobs/<작업 id>/result_ls.mp4 .` 로 꺼낸다.
 
@@ -77,7 +87,7 @@ conda activate latentsync             # 입모양 쪽 환경
 
 ## 막힐 때
 
-- **포트가 이미 쓰임**: 이 PC 에서 다른 프로그램(도커 없이 켠 더빙 서버 등)이 8765 를 쓰고 있으면 겹친다. 하나를 끄거나 `.env` 의 `DUB_PORT` 를 바꾸고 확장 설정(대화창 오른쪽 위 ⚙)의 서버 주소도 같이 바꾼다.
+- **포트가 이미 쓰임**: 이 PC 에서 다른 프로그램(도커 없이 켠 더빙 서버 등)이 8765 를 쓰고 있으면 겹친다. 하나를 끄거나 `.env` 의 `DUB_PORT` 를 바꾸고 크롬 확장 설정(`chrome://extensions` → 이 확장의 **세부정보** → **확장 프로그램 옵션**)의 서버 주소도 같이 바꾼다.
 - **API 키 오류**: 대화창에 'API 키가 없습니다'나 'Claude API 키가 맞지 않습니다'가 나오면 `.env` 의 `ANTHROPIC_API_KEY` 를 확인하고 `docker compose up -d` 로 다시 켠다(`.env` 는 켤 때 읽는다).
 - **유튜브 받기 403**: yt-dlp 가 낡은 것이다. `docker/conda/dub-requirements.txt` 의 `yt-dlp` 판을 올리고 다시 만든다.
 - **403 "docker compose 로 켜 주세요"**: compose 없이 `docker run` 으로 켠 것이다. 위 "접근 범위" 참고.
@@ -93,4 +103,4 @@ conda activate latentsync             # 입모양 쪽 환경
 | 비밀은 환경변수로 | API 키는 `.env` 로 넣고 이미지에 굽지 않음 |
 | 공개는 진입점만 | 8765 만, 그것도 호스트의 127.0.0.1 에만. compose 없이 켜면 닫힌 채로 뜸 |
 | 시작과 준비는 다름, healthcheck | `/api/health` 응답으로 healthy 판정 |
-| 태그 고정(버전 표류 막기) | 바탕 이미지 `miniforge3:26.9.4-2`, deno·LatentSync 커밋·파이썬 패키지 판 전부 고정 |
+| 태그 고정(버전 표류 막기) | 바탕 이미지 `miniforge3:26.9.4-2`, deno SHA-256·LatentSync 커밋·핵심 파이썬 패키지 판 고정 |

@@ -17,45 +17,90 @@ import sys
 import time
 from pathlib import Path
 
+REPO_ROOT = Path(__file__).resolve().parents[1]
 LS_DIR = Path(os.environ.get("DUBAPP_LATENTSYNC_DIR", "/opt/LatentSync"))
 LS_PY = os.environ.get("DUBAPP_LATENTSYNC_PY", "/usr/local/bin/latentsync-python")
 LS_REPO = "ByteDance/LatentSync-1.5"
 FRONT_PY = os.environ.get("DUBAPP_FRONT_PY", "/usr/local/bin/front-python")
-SEPARATOR_MODELS = os.environ.get("DUBAPP_SEPARATOR_MODELS", "/root/.cache/audio-separator")
-UNET_BYTES = 5_072_348_184  # latentsync_unet.pt (1.5) 크기
+SEPARATOR_MODELS = os.environ.get("DUBAPP_SEPARATOR_MODELS", "/data/cache/audio-separator")
+UNET_BYTES = 5_072_348_184       # latentsync_unet.pt (1.5 기본) 크기
+UNET_MIN_BYTES = 4_000_000_000   # 리비전 변경·손상 감지 하한
+TINY_MIN_BYTES = 70_000_000      # whisper/tiny.pt (~75MB) 손상·빈 파일 감지 하한
 
 
 def log(msg: str) -> None:
     print(f"[모델] {msg}", flush=True)
 
 
+def _sub_env(**extra: str) -> dict[str, str]:
+    env = dict(os.environ, **extra)
+    env.pop("ANTHROPIC_API_KEY", None)
+    return env
+
+
+def _opt_rev(env_name: str) -> str | None:
+    val = (os.environ.get(env_name) or "").strip()
+    return val or None
+
+
+def _snapshot_cached(repo_id: str, *, revision: str | None = None, allow_patterns: list[str] | None = None) -> None:
+    """로컬 캐시에 있으면 네트워크에 묻지 않고 통과한다(오프라인 기동 지원)."""
+    from huggingface_hub import snapshot_download
+
+    kw: dict = {"repo_id": repo_id}
+    if revision:
+        kw["revision"] = revision
+    if allow_patterns:
+        kw["allow_patterns"] = allow_patterns
+    try:
+        snapshot_download(local_files_only=True, **kw)
+    except Exception:  # noqa: BLE001
+        snapshot_download(**kw)
+
+
 def ls_python(code: str) -> None:
     """latentsync 환경 파이썬으로 짧은 코드를 돌린다(작업 폴더는 LatentSync 저장소: 원본이 상대 경로를 씀)."""
-    subprocess.run([LS_PY, "-c", code], cwd=str(LS_DIR), check=True)
+    subprocess.run([LS_PY, "-c", code], cwd=str(LS_DIR), env=_sub_env(), check=True)
 
 
 def fetch_latentsync() -> None:
     ck = LS_DIR / "checkpoints"  # 볼륨. checkpoints_v15 는 이미지 안에서 checkpoints/v15 를 가리키는 링크
     unet = ck / "v15" / "latentsync_unet.pt"
     tiny = ck / "whisper" / "tiny.pt"
-    if unet.is_file() and unet.stat().st_size == UNET_BYTES and tiny.is_file():
+    rev_marker = ck / "v15" / ".revision"
+    rev = _opt_rev("DUBAPP_LATENTSYNC_REVISION")
+    saved_rev = rev_marker.read_text(encoding="utf-8").strip() if rev_marker.is_file() else ""
+    rev_ok = saved_rev == (rev or "")
+    unet_ok = (
+        unet.is_file()
+        and (unet.stat().st_size >= UNET_MIN_BYTES if rev else unet.stat().st_size == UNET_BYTES)
+    )
+    if rev_ok and unet_ok and tiny.is_file() and tiny.stat().st_size >= TINY_MIN_BYTES:
         log("LatentSync 1.5 가중치 있음")
         return
     log("LatentSync 1.5 가중치 받는 중(약 5GB, 처음 한 번)")
     t = time.time()
     ls_python(
         "from huggingface_hub import hf_hub_download as d\n"
-        f"d({LS_REPO!r}, 'latentsync_unet.pt', local_dir='checkpoints/v15')\n"
-        f"d({LS_REPO!r}, 'whisper/tiny.pt', local_dir='checkpoints')\n")
+        f"kw = {{'revision': {rev!r}}} if {rev!r} else {{}}\n"
+        f"d({LS_REPO!r}, 'latentsync_unet.pt', local_dir='checkpoints/v15', **kw)\n"
+        f"d({LS_REPO!r}, 'whisper/tiny.pt', local_dir='checkpoints', **kw)\n")
+    if not (unet.is_file() and (unet.stat().st_size >= UNET_MIN_BYTES if rev else unet.stat().st_size == UNET_BYTES)):
+        raise RuntimeError(f"v15/latentsync_unet.pt 크기가 비정상입니다: {unet}")
+    if not (tiny.is_file() and tiny.stat().st_size >= TINY_MIN_BYTES):
+        raise RuntimeError(f"whisper/tiny.pt 크기가 비정상입니다: {tiny}")
+    rev_marker.write_text(rev or "", encoding="utf-8")
     log(f"LatentSync 1.5 가중치 받음({time.time() - t:.0f}초)")
 
 
 def fetch_vae() -> None:
-    """입모양 합성이 쓰는 VAE. diffusers 가 HF 캐시(/root/.cache/huggingface, 볼륨)에서 찾는다.
+    """입모양 합성이 쓰는 VAE. diffusers 가 HF 캐시(/data/cache/huggingface, 볼륨)에서 찾는다.
     캐시에 있으면 네트워크에 묻지 않는다(오프라인으로 켜도 바로 지나감)."""
+    rev = _opt_rev("DUBAPP_VAE_REVISION")
     ls_python(
         "from huggingface_hub import snapshot_download as s\n"
         "kw = dict(repo_id='stabilityai/sd-vae-ft-mse', allow_patterns=['config.json', 'diffusion_pytorch_model.safetensors'])\n"
+        f"if {rev!r}: kw['revision'] = {rev!r}\n"
         "try:\n"
         "    s(local_files_only=True, **kw)\n"
         "except Exception:\n"
@@ -74,34 +119,81 @@ def fetch_buffalo() -> None:
               "e('models', 'buffalo_l', root='checkpoints/auxiliary')\n")
 
 
-def fetch_pipeline() -> None:
-    """dub 환경 모델(첫 작업 때 저절로 받지만 미리 받아 두면 시연 때 기다리지 않음)."""
-    from huggingface_hub import snapshot_download
-
-    log("목소리 합성(MOSS-TTS 4B, 약 16GB) 받는 중")
-    for repo in (os.environ.get("DUBAPP_MOSS_MODEL", "OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5"),
-                 os.environ.get("DUBAPP_MOSS_CODEC", "OpenMOSS-Team/MOSS-Audio-Tokenizer-v2")):
-        if Path(repo).exists() or Path(repo).is_absolute() or repo.startswith("."):
+def fetch_moss() -> None:
+    """목소리 합성 모델(MOSS-TTS 4B + Audio Tokenizer). 캐시가 있으면 오프라인 통과."""
+    log("목소리 합성(MOSS-TTS 4B, 약 16GB) 확인/받는 중")
+    moss_model = (os.environ.get("DUBAPP_MOSS_MODEL") or "").strip() or "OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5"
+    moss_codec = (os.environ.get("DUBAPP_MOSS_CODEC") or "").strip() or "OpenMOSS-Team/MOSS-Audio-Tokenizer-v2"
+    specs = (
+        (moss_model, _opt_rev("DUBAPP_MOSS_REVISION")),
+        (moss_codec, _opt_rev("DUBAPP_MOSS_CODEC_REVISION")),
+    )
+    for repo, rev in specs:
+        p = Path(repo)
+        if p.is_absolute() or repo.startswith(".") or "\\" in repo or (REPO_ROOT / p).exists():
             log(f"  폴더로 준 모델이라 받지 않음: {repo}")
         else:
-            snapshot_download(repo)
-    log("자막 검색(multilingual-e5-small) 받는 중")
-    snapshot_download("intfloat/multilingual-e5-small")
-    log("분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo)·낱말 정렬(wav2vec2) 받는 중")
-    # 앞단 환경 파이썬으로 받는다. 받아쓰기 모델은 파일만 받고(불러오지 않음), 정렬 모델은 작아서 CPU 로 한 번 불러 받는다
+            _snapshot_cached(repo, revision=rev)
+
+
+def fetch_embedder() -> None:
+    """자막 의미 검색 임베딩 모델(multilingual-e5-small)."""
+    log("자막 검색(multilingual-e5-small) 확인/받는 중")
+    _snapshot_cached("intfloat/multilingual-e5-small", revision=_opt_rev("DUBAPP_EMBED_REVISION"))
+
+
+def fetch_front_asr() -> None:
+    """받아쓰기(WhisperX large-v3-turbo · VAD · wav2vec2 낱말 정렬 · nltk punkt_tab). 오프라인 캐시 우선."""
+    log("받아쓰기(WhisperX large-v3-turbo · VAD · wav2vec2 · nltk) 확인/받는 중")
+    nltk_dir = os.environ.get("NLTK_DATA", "/data/cache/nltk_data")
+    torch_home = os.environ.get("TORCH_HOME", "/data/cache/torch")
     code = (
-        "import sys; sys.path.insert(0, '/app')\n"
-        "from pipeline.config import ASR_LANGUAGE, ASR_MODEL, SEPARATOR_MODEL\n"
+        f"import os, sys; from pathlib import Path; sys.path.insert(0, {str(REPO_ROOT)!r})\n"
+        "from pipeline.config import ASR_LANGUAGE, ASR_MODEL\n"
         "from faster_whisper.utils import download_model\n"
-        "download_model(ASR_MODEL)\n"
-        "import whisperx\n"
-        "whisperx.load_align_model(language_code=ASR_LANGUAGE, device='cpu')\n"
-        "import nltk, os\n"
-        "nltk.download('punkt_tab', download_dir=os.environ.get('NLTK_DATA', '/root/.cache/nltk_data'), quiet=True)\n"
-        "from audio_separator.separator import Separator\n"
-        f"Separator(model_file_dir={SEPARATOR_MODELS!r}).download_model_files(SEPARATOR_MODEL)\n")
-    subprocess.run([FRONT_PY, "-c", code], check=True, env=dict(os.environ, CUDA_VISIBLE_DEVICES=""))
-    log("더빙 파이프라인 모델 준비 끝")
+        "try:\n"
+        "    download_model(ASR_MODEL, local_files_only=True)\n"
+        "except Exception:\n"
+        "    download_model(ASR_MODEL)\n"
+        "ckpts = Path(" + repr(torch_home) + ") / 'hub' / 'checkpoints'\n"
+        "has_align = ASR_LANGUAGE == 'en' and ckpts.is_dir() and any(p.stat().st_size > 10_000_000 for p in ckpts.glob('wav2vec2*.pth'))\n"
+        "if not has_align:\n"
+        "    import whisperx\n"
+        "    whisperx.load_align_model(language_code=ASR_LANGUAGE, device='cpu')\n"
+        "try:\n"
+        "    import torch\n"
+        "    from whisperx.vads.pyannote import load_vad_model\n"
+        "    load_vad_model(torch.device('cpu'))\n"
+        "except Exception as e:\n"
+        "    print(f'[모델] WhisperX VAD 프리페치 건너뜀: {e}', flush=True)\n"
+        "import nltk\n"
+        f"nltk_dir = {nltk_dir!r}\n"
+        "if nltk_dir not in nltk.data.path: nltk.data.path.insert(0, nltk_dir)\n"
+        "try:\n"
+        "    nltk.data.find('tokenizers/punkt_tab')\n"
+        "except LookupError:\n"
+        "    nltk.download('punkt_tab', download_dir=nltk_dir, quiet=True, raise_on_error=True)\n"
+    )
+    subprocess.run([FRONT_PY, "-c", code], check=True, env=_sub_env(CUDA_VISIBLE_DEVICES=""))
+
+
+def fetch_front_separator() -> None:
+    """분리 모델(Mel-Band RoFormer). 이미 받아 두었으면 네트워크 없이 통과한다."""
+    log("분리(Mel-Band RoFormer) 확인/받는 중")
+    code = (
+        f"import sys; from pathlib import Path; sys.path.insert(0, {str(REPO_ROOT)!r})\n"
+        "from pipeline.config import SEPARATOR_MODEL\n"
+        f"model_dir = Path({SEPARATOR_MODELS!r})\n"
+        "target = model_dir / SEPARATOR_MODEL\n"
+        "yaml_ok = (not SEPARATOR_MODEL.endswith('.ckpt')) or target.with_suffix('.yaml').is_file()\n"
+        "checks_ok = (model_dir / 'download_checks.json').is_file()\n"
+        "if target.is_file() and target.stat().st_size > 1_000_000 and yaml_ok and checks_ok:\n"
+        "    print(f'[모델] 분리 모델 있음: {target.name}', flush=True)\n"
+        "else:\n"
+        "    from audio_separator.separator import Separator\n"
+        "    Separator(model_file_dir=str(model_dir), output_dir='/tmp').download_model_files(SEPARATOR_MODEL)\n"
+    )
+    subprocess.run([FRONT_PY, "-c", code], check=True, env=_sub_env(CUDA_VISIBLE_DEVICES=""))
 
 
 def main() -> int:
@@ -114,7 +206,7 @@ def main() -> int:
     else:
         log(f"LatentSync 가 없는 이미지라 립싱크 모델은 건너뜁니다({LS_DIR}).")
     if args.what == "all":
-        steps.append(fetch_pipeline)
+        steps += [fetch_moss, fetch_embedder, fetch_front_asr, fetch_front_separator]
     ok = True
     for step in steps:
         try:

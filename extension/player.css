@@ -23,7 +23,7 @@ video::cue { font-size: 22px; line-height: 1.35; background: rgba(0, 0, 0, 0.72)
   opacity: 1;
   transition: opacity 0.3s;
 }
-body:not(:hover) .bar { opacity: 0; }
+body:not(:hover):not(:has(.bar:focus-within)):not(:has(.err:not([hidden]))) .bar { opacity: 0; pointer-events: none; }
 
 .tag {
   background: #c00;

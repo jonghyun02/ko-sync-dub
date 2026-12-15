@@ -1,81 +1,168 @@
-// 유튜브 플레이어 위에 덮는 더빙 결과 재생 화면(확장 페이지라 더빙 서버 영상을 불러올 수 있다).
-// 더빙 서버는 이 PC 의 서버(settings.js).
-// 결과 주소(비밀 값 ?t= 포함)는 이 화면의 주소가 아니라, 뜬 뒤 부모 페이지의 확장 스크립트가 메시지로 보내 준다
-// (iframe 주소는 페이지 스크립트가 DOM 에서 읽을 수 있으므로).
-// 한국어 자막은 서버가 대본으로 만든 WebVTT 를 받아 붙이고, 사이드 패널의 '자막' 버튼(저장소 subs)을 바로 따른다.
+// 유튜브 플레이어 위에 덮는 더빙 결과 재생 화면(확장 페이지).
+// 유튜브 메인월드 스크립트가 쿼리 문자열이나 postMessage 로 작업·제목·토큰을 위조하지 못하도록,
+// URL 에는 서비스 워커가 발급한 1회용 토큰(?oid=…)만 받고 모든 작업 정보·결과 주소·자막은
+// chrome.runtime.sendMessage(ksd-overlay-claim) 로 서비스 워커에서 직접 수령한다(iframe LNA 우회 겸용).
 const params = new URLSearchParams(location.search);
-const PARENTS = new Set(['https://www.youtube.com']);
-const PATH_RE = /^\/media\/[A-Za-z0-9_.-]+\/result(_ls)?\.mp4\?t=[A-Za-z0-9_-]+$/;
+const JOB_ID_RE = /^[A-Za-z0-9_-]{11}_\d{1,7}-(?:\d{1,7}|end)$/;
+const OID_RE = /^[a-f0-9]{32}$/;
+const TOKEN_RE = /^[A-Za-z0-9_-]+$/;
+const PARENT_ORIGIN = 'https://www.youtube.com';
+
+const overlayId = params.get('oid') || '';
+
 const video = document.getElementById('v');
 const err = document.getElementById('err');
-let gotSrc = false;
+const nt = document.getElementById('nt');
+const track = document.getElementById('sub');
 
-document.getElementById('t').textContent = params.get('title') || '';
+let activeJobId = '';
+let activeLipsync = true;
+let activeTabId = null;
+let playBaseUrl = null;
+let lastBlobUrl = null;
+let pendingSeek = null;
 
 function showErr(text) {
   err.hidden = false;
   err.textContent = text;
 }
 
-async function setSrc(src) {
-  const { server } = await ksdSettings();
-  if (!src.startsWith(server) || !PATH_RE.test(src.slice(server.length))) {
-    showErr('결과 영상 주소가 올바르지 않습니다.');
-    return;
+function validMediaUrl(src, server, jobId, lipsync) {
+  if (typeof src !== 'string') return null;
+  let u;
+  try { u = new URL(src); } catch (e) { return null; }
+  const expectedPath = `/media/${jobId}/${lipsync ? 'result_ls.mp4' : 'result.mp4'}`;
+  if (u.origin !== server || u.hash || u.pathname !== expectedPath) return null;
+  const ts = u.searchParams.getAll('t');
+  if (ts.length !== 1 || !TOKEN_RE.test(ts[0])) return null;
+  for (const k of u.searchParams.keys()) {
+    if (k !== 't') return null;
   }
-  gotSrc = true;
-  err.hidden = true;
-  video.src = src;
-  document.getElementById('nt').href = src.replace('/media/', '/play/');
-  loadSubs(src);
+  return u;
 }
 
-// ------------------------------------------------------------ 자막
-const track = document.getElementById('sub');
+function updateNewTabHref(subs) {
+  if (!playBaseUrl) return;
+  const u = new URL(playBaseUrl);
+  if (subs) u.searchParams.set('sub', '1');
+  else u.searchParams.delete('sub');
+  nt.href = u.href;
+  nt.hidden = false;
+}
 
 function showSubs(on) {
   track.track.mode = on ? 'showing' : 'hidden';
 }
 
-// 결과 영상 …/media/<작업>/result(_ls).mp4?t=… → 같은 작업의 자막 …/media/<작업>/subs.vtt?t=…
-// 다른 출처의 <track> 은 막히므로 받아서 이 화면 안의 blob 주소로 붙인다.
-async function loadSubs(src) {
-  try {
-    const r = await fetch(src.replace(/\/result(_ls)?\.mp4\?/, '/subs.vtt?'), { cache: 'no-store' });
-    if (!r.ok) return;  // 대본이 없으면 자막 없이 재생
-    track.src = URL.createObjectURL(new Blob([await r.text()], { type: 'text/vtt' }));
-    showSubs((await ksdSettings()).subs);
-  } catch (e) { /* 자막 없이 재생 */ }
+function revokeSubs() {
+  if (lastBlobUrl) {
+    URL.revokeObjectURL(lastBlobUrl);
+    lastBlobUrl = null;
+  }
 }
 
-chrome.storage.onChanged.addListener((changes, area) => {
-  if (area === 'local' && changes.subs) showSubs(changes.subs.newValue === true);
+function attachSubs(vttText, subsOn) {
+  track.removeAttribute('src');
+  revokeSubs();
+  if (typeof vttText !== 'string' || !vttText) return;
+  const blobUrl = URL.createObjectURL(new Blob([vttText], { type: 'text/vtt' }));
+  lastBlobUrl = blobUrl;
+  track.src = blobUrl;
+  showSubs(subsOn);
+}
+
+async function init() {
+  if (!OID_RE.test(overlayId)) {
+    showErr('결과 화면 요청 정보가 올바르지 않습니다.');
+    return;
+  }
+  let resp = null;
+  try {
+    resp = await chrome.runtime.sendMessage({ type: 'ksd-overlay-claim', oid: overlayId });
+  } catch (e) {
+    showErr('확장 프로그램과 연결하지 못했습니다. 유튜브 페이지를 새로고침하세요.');
+    return;
+  }
+  if (!resp?.ok) {
+    showErr(resp?.error || '결과 화면을 열지 못했습니다.');
+    return;
+  }
+  document.getElementById('t').textContent = resp.title || '';
+  if (resp.error) {
+    showErr(resp.error);
+    return;
+  }
+  if (!JOB_ID_RE.test(String(resp.jobId || ''))) {
+    showErr('결과 작업 정보가 올바르지 않습니다.');
+    return;
+  }
+  const ls = Boolean(resp.lipsync);
+  const u = validMediaUrl(resp.resultUrl, resp.server, resp.jobId, ls);
+  if (!u) {
+    showErr('결과 영상 주소가 올바르지 않습니다.');
+    return;
+  }
+  activeJobId = resp.jobId;
+  activeLipsync = ls;
+  activeTabId = Number.isInteger(resp.tabId) ? resp.tabId : null;
+  err.hidden = true;
+  video.src = u.href;
+  const playUrl = new URL(u.href);
+  playUrl.pathname = playUrl.pathname.replace(/^\/media\//, '/play/');
+  playBaseUrl = playUrl.href;
+  // 비동기 claim 도중 사용자가 자막 설정을 바꿨을 수 있으므로 최신 설정을 읽는다
+  const { subs } = await ksdSettings();
+  updateNewTabHref(subs);
+  attachSubs(resp.subsVtt, subs);
+}
+
+video.addEventListener('loadedmetadata', () => {
+  if (pendingSeek != null) {
+    const t = pendingSeek;
+    pendingSeek = null;
+    video.currentTime = t;
+    video.play().catch(() => {});
+  }
 });
 
-// 주소가 오지 않으면(확장이 다시 로드된 옛 페이지 등) 안내
-setTimeout(() => { if (!gotSrc) showErr('결과 영상 주소를 받지 못했습니다. 이 화면을 닫고 페이지를 새로고침한 뒤 다시 여세요.'); }, 5000);
+chrome.storage.onChanged.addListener((changes, area) => {
+  if (area === 'local' && changes.subs) {
+    const on = changes.subs.newValue === true;
+    showSubs(on);
+    updateNewTabHref(on);
+  }
+});
 
 video.addEventListener('error', () => {
   if (!video.getAttribute('src')) return;
   showErr('결과 영상을 불러오지 못했습니다. 더빙 서버가 켜져 있는지 확인하세요. 서버를 다시 켰다면 이 화면을 닫고 더빙 버튼에서 다시 여세요.');
 });
 
-function close() {
+function closePlayer() {
   video.pause();
-  window.parent.postMessage({ type: 'ksd-close' }, '*');
+  revokeSubs();
+  window.parent.postMessage({ type: 'ksd-close' }, PARENT_ORIGIN);
 }
-document.getElementById('x').addEventListener('click', close);
+document.getElementById('x').addEventListener('click', closePlayer);
 document.addEventListener('keydown', (e) => {
-  if (e.key === 'Escape') close();
+  if (e.key === 'Escape') closePlayer();
 });
+window.addEventListener('pagehide', revokeSubs);
 
-// 부모(유튜브 페이지)의 확장 스크립트가 보내는 것: 결과 주소, 사이드 패널에서 누른 대본 줄 위치
-window.addEventListener('message', (e) => {
-  if (!PARENTS.has(e.origin) || e.source !== window.parent) return;
-  if (e.data?.type === 'ksd-src' && typeof e.data.src === 'string') {
-    setSrc(e.data.src);
-  } else if (e.data?.type === 'ksd-seek' && typeof e.data.t === 'number') {
-    video.currentTime = Math.max(0, e.data.t);
+// 콘텐츠 스크립트가 확장 내부 메시지로 보내는 대본 줄 탐색(유튜브 메인월드 스크립트는 보낼 수 없음)
+chrome.runtime.onMessage.addListener((msg, sender) => {
+  if (sender.id !== chrome.runtime.id || msg?.type !== 'ksd-overlay-seek') return;
+  if (!activeJobId || !overlayId) return;
+  if (activeTabId != null && sender.tab?.id !== activeTabId) return;
+  if (msg.job_id !== activeJobId || msg.oid !== overlayId || Boolean(msg.lipsync) !== activeLipsync) return;
+  if (!Number.isFinite(msg.t)) return;
+  const target = Math.max(0, msg.t);
+  if (!video.getAttribute('src') || video.readyState < 1) {
+    pendingSeek = target;
+  } else {
+    video.currentTime = target;
     video.play().catch(() => {});
   }
 });
+
+init();

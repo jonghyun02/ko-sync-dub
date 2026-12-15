@@ -23,9 +23,11 @@ elif _REPO not in sys.path:
 
 import argparse  # noqa: E402
 import json  # noqa: E402
+import os  # noqa: E402
 import time  # noqa: E402
 
 from pipeline.config import SEPARATOR_MODEL  # noqa: E402
+from pipeline.utils import register_windows_cuda_dll_dirs  # noqa: E402
 
 # 이 모델의 두 갈래 이름(판에 따라 Instrumental 이나 Other)을 고정 파일 이름으로
 STEM_NAMES = {"Vocals": "vocals", "Instrumental": "no_vocals", "Other": "no_vocals"}
@@ -35,7 +37,11 @@ def log(msg: str) -> None:
     print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
 
 
-def separate(input_wav: Path, out_dir: Path, model: str, model_dir: Path) -> tuple[Path, Path]:
+def separate(input_wav: Path, out_dir: Path, model: str, model_dir: Path, *, device: str = "cuda") -> tuple[Path, Path]:
+    if device == "cpu":
+        os.environ["CUDA_VISIBLE_DEVICES"] = ""
+    else:
+        register_windows_cuda_dll_dirs()
     import torch  # noqa: F401  (윈도에서 cuDNN 을 먼저 올림)
     from audio_separator.separator import Separator
 
@@ -66,12 +72,16 @@ def main() -> int:
     args = ap.parse_args()
 
     t0 = time.time()
-    vocals, bgm = separate(args.input, args.out, args.model, args.model_dir)
+    vocals, bgm = separate(args.input, args.out, args.model, args.model_dir, device=args.device)
     res = {"engine": f"Mel-Band RoFormer ({args.model})", "vocals": str(vocals.resolve()), "no_vocals": str(bgm.resolve()),
            "secs": round(time.time() - t0, 1)}
-    tmp = args.out / "result.json.tmp"
-    tmp.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
-    tmp.replace(args.out / "result.json")
+    tmp = args.out / f"result.json.{os.getpid()}.tmp"
+    try:
+        tmp.write_text(json.dumps(res, ensure_ascii=False, indent=1), encoding="utf-8")
+        os.replace(tmp, args.out / "result.json")
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
     log(f"분리 끝 {res['secs']}초: 목소리 {vocals}, 배경음 {bgm}")
     return 0
 

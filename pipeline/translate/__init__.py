@@ -10,9 +10,9 @@ import re
 from ..config import ACRONYM_SYL
 
 
-def count_ko_syllables(text: str) -> int:
+def count_ko_syllables(text: str | None) -> int:
     """소리 내어 읽을 때의 한국어 음절 수(숫자·영어·% 도 읽는 소리로 셈). 대본 보기의 줄별 음절 수에 쓴다."""
-    s = text.strip()
+    s = str(text or "").strip()
     total = s.count("%") * 3
     s = s.replace("%", " ")
     for m in re.finditer(r"\d+", s):

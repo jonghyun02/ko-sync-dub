@@ -21,13 +21,12 @@ from pipeline.utils import moss_source_key  # noqa: E402
 def main() -> int:
     ap = argparse.ArgumentParser()
     for a in (
-        "--work", "--vocals", "--ref", "--model", "--codec", "--out",
+        "--work", "--vocals", "--ref", "--model", "--codec",
         "--ref-strategy", "--language", "--temperature", "--top-p", "--top-k", "--repetition-penalty", "--seed",
     ):
         ap.add_argument(a)
     ap.add_argument("--no-duration", action="store_true")
     ap.add_argument("--no-duration-guard", action="store_true")
-    ap.add_argument("--only", default="")
     args = ap.parse_args()
     time.sleep(float(os.environ.get("FAKE_MOSS_SLEEP") or 0))
     if os.environ.get("FAKE_MOSS_CRASH"):
@@ -36,16 +35,10 @@ def main() -> int:
     work = Path(args.work)
     source = moss_source_key(Path(args.vocals), Path(args.ref), args.model, args.codec)
     segs = json.loads((work / "manifest_translate.json").read_text(encoding="utf-8"))["segments"]
-    if args.only:
-        want = {int(x) for x in args.only.split(",")}
-        segs = [s for s in segs if s["segment_id"] in want]
-        out, name = Path(args.out), "line_{:04d}.wav"
-    else:
-        out, name = work / "s4_tts", "seg_{:04d}_raw.wav"
+    out, name = work / "s4_tts", "seg_{:04d}_raw.wav"
     out.mkdir(parents=True, exist_ok=True)
     fail = {int(x) for x in os.environ.get("FAKE_MOSS_FAIL", "").split(",") if x}
-    old = json.loads((out / "result.json").read_text(encoding="utf-8")).get("lines", []) if args.only and (out / "result.json").is_file() else []
-    rows = [r for r in old if r["segment_id"] not in {s["segment_id"] for s in segs}]
+    rows = []
     for i, s in enumerate(segs):
         sid, dur = s["segment_id"], float(s["allowed_duration_sec"])
         with wave.open(str(out / name.format(sid)), "wb") as w:

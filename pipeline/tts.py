@@ -34,11 +34,13 @@ import gc  # noqa: E402
 import hashlib  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
+import math  # noqa: E402
 import os  # noqa: E402
-import re  # noqa: E402
+import pickle  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
+import zipfile  # noqa: E402
 import traceback  # noqa: E402
 import wave  # noqa: E402
 from typing import Any  # noqa: E402
@@ -69,10 +71,10 @@ from pipeline.config import (  # noqa: E402
     MOSS_DEFAULT_TOP_K,
     MOSS_DEFAULT_TOP_P,
 )
-from pipeline.utils import moss_source_key  # noqa: E402
+from pipeline.utils import estimate_snr_db, moss_source_key  # noqa: E402
 
 ENGINE = "MOSS-TTS-Local-Transformer-v1.5"
-DEV = "cuda"  # 시험은 가짜 모델로 "cpu"
+DEV = "cuda" if torch.cuda.is_available() else "cpu"  # 시험은 가짜 모델로 "cpu"
 FRAME_HZ = MOSS_AUDIO_FRAME_RATE
 MIN_SEGMENT_REF_DURATION_SEC = 3.0
 TARGET_SPEAKER_REF_DURATION_SEC = 8.0
@@ -95,16 +97,9 @@ LANG_MAP: dict[str, str] = {
     "th": "Thai",
 }
 
-_SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_.-]+")
-
 
 def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S"), msg, flush=True)
-
-
-def _safe_token(raw: str, fallback: str = "spk") -> str:
-    cleaned = _SAFE_ID_RE.sub("_", (raw or "").strip()).strip("._")
-    return cleaned[:48] or fallback
 
 
 def _tmp(path: Path) -> Path:
@@ -124,8 +119,12 @@ def _replace(tmp: Path, path: Path) -> None:
 
 def write_json_atomic(path: Path, data: Any) -> None:
     tmp = _tmp(path)
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    _replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        _replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def read_json(path: Path) -> dict[str, Any]:
@@ -135,34 +134,56 @@ def read_json(path: Path) -> dict[str, Any]:
             return d if isinstance(d, dict) else {}
         except FileNotFoundError:
             return {}
-        except (json.JSONDecodeError, PermissionError):
+        except (json.JSONDecodeError, PermissionError, UnicodeDecodeError):
             time.sleep(0.05)
     return {}
 
 
 def save_pt(obj: Any, path: Path) -> None:
     tmp = _tmp(path)
-    torch.save(obj, tmp)
-    _replace(tmp, path)
+    try:
+        torch.save(obj, tmp)
+        _replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def load_pt(path: Path) -> Any:
-    """캐시 읽기. 깨진 파일(예전에 끊긴 쓰기)은 지우고 None(다시 만들게)."""
-    try:
-        return torch.load(path, map_location="cpu")
-    except FileNotFoundError:
-        return None
-    except Exception as e:  # noqa: BLE001
-        log(f"  깨진 캐시 지움: {path.name} ({type(e).__name__})")
-        path.unlink(missing_ok=True)
-        return None
+    """캐시 읽기. 윈도 일시 잠금(PermissionError)은 재시도하고, 실제 깨진 파일만 지운다."""
+    corrupt_exc = (EOFError, RuntimeError, pickle.UnpicklingError, zipfile.BadZipFile, ValueError)
+    for attempt in range(10):
+        try:
+            try:
+                return torch.load(path, map_location="cpu", weights_only=True)
+            except TypeError:
+                return torch.load(path, map_location="cpu")
+        except FileNotFoundError:
+            return None
+        except PermissionError:
+            if attempt < 9:
+                time.sleep(0.05)
+                continue
+            return None
+        except corrupt_exc as e:
+            log(f"  깨진 캐시 지움: {path.name} ({type(e).__name__})")
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
+            return None
+    return None
 
 
 def write_wav_atomic(path: Path, y: np.ndarray, sr: int) -> None:
     tmp = path.with_name(f"{path.stem}.{os.getpid()}.tmp.wav")
-    clipped = np.clip(np.asarray(y, dtype=np.float32), -1.0, 1.0)
-    sf.write(str(tmp), clipped, sr, subtype="PCM_16")
-    _replace(tmp, path)
+    try:
+        clipped = np.clip(np.asarray(y, dtype=np.float32), -1.0, 1.0)
+        sf.write(str(tmp), clipped, sr, subtype="PCM_16")
+        _replace(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 class Progress:
@@ -275,6 +296,7 @@ def gen_name(
     source: str,
     *,
     ref_strategy: str = MOSS_DEFAULT_REF_STRATEGY,
+    ref_sha: str | None = None,
     temperature: float = MOSS_DEFAULT_TEMPERATURE,
     top_p: float = MOSS_DEFAULT_TOP_P,
     top_k: int = MOSS_DEFAULT_TOP_K,
@@ -282,7 +304,7 @@ def gen_name(
     language: str = "ko",
 ) -> str:
     """생성 캐시 이름: 대사·길이·시드·참고 음성·샘플링 설정이 같을 때만 예전 생성을 다시 쓴다."""
-    h = _sha([
+    items: list[Any] = [
         seg.get("translated_ko", ""),
         target,
         seed,
@@ -293,7 +315,10 @@ def gen_name(
         int(top_k),
         round(float(repetition_penalty), 3),
         language,
-    ])
+    ]
+    if ref_sha:
+        items.append(ref_sha)
+    h = _sha(items)
     return f"gen_{int(seg['segment_id']):04d}_{h}.pt"
 
 
@@ -304,24 +329,28 @@ def _ensure_mono_pcm16_wav(src_path: Path, out_wav: Path, target_sr: int = MIX_O
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     tmp_wav = out_wav.with_name(f"{out_wav.stem}.{os.getpid()}.tmp.wav")
     ffmpeg_bin = shutil.which("ffmpeg")
-    if ffmpeg_bin:
-        cmd = [
-            ffmpeg_bin, "-y", "-i", str(src_path),
-            "-vn", "-acodec", "pcm_s16le", "-ar", str(target_sr), "-ac", "1",
-            str(tmp_wav),
-        ]
-        proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
-        if proc.returncode == 0 and is_valid_wav_file(tmp_wav):
-            _replace(tmp_wav, out_wav)
-            return out_wav
-        tmp_wav.unlink(missing_ok=True)
+    try:
+        if ffmpeg_bin:
+            cmd = [
+                ffmpeg_bin, "-nostdin", "-y", "-i", str(src_path),
+                "-vn", "-acodec", "pcm_s16le", "-ar", str(target_sr), "-ac", "1",
+                str(tmp_wav),
+            ]
+            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=120)
+            if proc.returncode == 0 and is_valid_wav_file(tmp_wav):
+                _replace(tmp_wav, out_wav)
+                return out_wav
+            tmp_wav.unlink(missing_ok=True)
 
-    # FFmpeg 미설치/실패 시 soundfile 기반 모노 PCM16 폴백(오프라인 테스트 호환)
-    data, sr = sf.read(str(src_path), dtype="float32")
-    mono = np.clip(to_mono(data), -1.0, 1.0)
-    sf.write(str(tmp_wav), mono, int(sr), subtype="PCM_16")
-    _replace(tmp_wav, out_wav)
-    return out_wav
+        # FFmpeg 미설치/실패 시 soundfile 기반 모노 PCM16 폴백(오프라인 테스트 호환)
+        data, sr = sf.read(str(src_path), dtype="float32")
+        mono = np.clip(to_mono(data), -1.0, 1.0)
+        sf.write(str(tmp_wav), mono, int(sr), subtype="PCM_16")
+        _replace(tmp_wav, out_wav)
+        return out_wav
+    except BaseException:
+        tmp_wav.unlink(missing_ok=True)
+        raise
 
 
 def _concat_pcm16_windows(wav_path: Path, windows: list[tuple[float, float]]) -> bytes | None:
@@ -449,11 +478,27 @@ def extract_speaker_references_from_vocals(
     return vocals_pcm, speaker_refs
 
 
-def _prepare_global_ref_bytes(ref_wav: Path, cache: Path) -> bytes:
-    """전역 참고 음성(--ref)을 16비트 모노 PCM WAV(<=10초 최적 구간)로 정규화한다."""
-    ref_pcm = _ensure_mono_pcm16_wav(ref_wav, cache / "ref_global_48k.wav")
-    raw = ref_pcm.read_bytes()
-    _, _, _, dur = analyze_wav_speech_metrics(raw)
+def _prepare_global_ref_bytes(ref_wav: Path, cache: Path, vocals_pcm: Path | None = None) -> bytes:
+    """전역 참고 음성(--ref)을 16비트 모노 PCM WAV(<=10초 최적 구간)로 정규화한다.
+    --ref 가 너무 짧거나 무음이면 vocals_pcm 의 최적 발화 구간으로 폴백한다."""
+    raw = b""
+    dur = 0.0
+    rms = 0.0
+    if ref_wav.is_file():
+        try:
+            ref_pcm = _ensure_mono_pcm16_wav(ref_wav, cache / "ref_global_48k.wav")
+            raw = ref_pcm.read_bytes()
+            rms, _, _, dur = analyze_wav_speech_metrics(raw)
+        except Exception:  # noqa: BLE001
+            raw, dur, rms = b"", 0.0, 0.0
+    if (dur < MIN_REF_DURATION_SEC or rms < MIN_REF_SPEECH_RMS) and vocals_pcm is not None and vocals_pcm.is_file():
+        _, _, _, v_dur = analyze_wav_speech_metrics(vocals_pcm)
+        if v_dur >= MIN_REF_DURATION_SEC:
+            ws, we = find_best_subwindow(vocals_pcm, 0.0, v_dur, min(MAX_REF_AUDIO_DURATION_SEC, v_dur))
+            cand = slice_wav_file_to_bytes(vocals_pcm, ws, we)
+            _, _, _, c_dur = analyze_wav_speech_metrics(cand)
+            if c_dur >= MIN_REF_DURATION_SEC:
+                raw, dur = cand, c_dur
     if dur > MAX_REF_AUDIO_DURATION_SEC:
         ws, we = find_best_subwindow(raw, 0.0, dur, MAX_REF_AUDIO_DURATION_SEC)
         raw = slice_pcm16_wav(raw, ws, we)
@@ -477,6 +522,21 @@ def _wav_bytes_to_mono_tensor(wav_bytes: bytes) -> tuple[torch.Tensor, int]:
     return torch.from_numpy(np.ascontiguousarray(mono, dtype=np.float32)), sr_int
 
 
+def _resolve_hf_codec(codec: str) -> str:
+    """DUBAPP_MOSS_CODEC_REVISION 이 지정된 HF 코덱 repo 를 로컬 스냅샷 경로로 해석한다."""
+    codec_rev = (os.environ.get("DUBAPP_MOSS_CODEC_REVISION") or "").strip()
+    if not codec or not codec_rev:
+        return codec
+    if Path(codec).exists() or Path(codec).is_absolute() or codec.startswith("."):
+        return codec
+    from huggingface_hub import snapshot_download
+
+    try:
+        return snapshot_download(codec, revision=codec_rev, local_files_only=True)
+    except Exception:  # noqa: BLE001
+        return snapshot_download(codec, revision=codec_rev)
+
+
 def load_processor(model: str, codec: str):
     from transformers import AutoProcessor
 
@@ -484,13 +544,19 @@ def load_processor(model: str, codec: str):
         "trust_remote_code": True,
         "codec_weight_dtype": "bf16" if DEV == "cuda" else "fp32",
     }
+    rev = (os.environ.get("DUBAPP_MOSS_REVISION") or "").strip()
+    if rev:
+        proc_kwargs["revision"] = rev
     if DEV == "cuda":
         proc_kwargs["codec_attention_implementation"] = "sdpa"
     if codec:
-        proc_kwargs["codec_path"] = codec
+        proc_kwargs["codec_path"] = _resolve_hf_codec(codec)
     processor = AutoProcessor.from_pretrained(model, **proc_kwargs)
-    if getattr(processor, "audio_tokenizer", None) is not None and hasattr(processor.audio_tokenizer, "eval"):
-        processor.audio_tokenizer.eval()
+    if getattr(processor, "audio_tokenizer", None) is not None:
+        if hasattr(processor.audio_tokenizer, "eval"):
+            processor.audio_tokenizer.eval()
+        if hasattr(processor.audio_tokenizer, "to"):
+            processor.audio_tokenizer = processor.audio_tokenizer.to("cpu")
     return processor
 
 
@@ -504,12 +570,15 @@ def load_lm(model_id: str):
         torch.backends.cuda.enable_math_sdp(True)
     attn_impl = "sdpa" if DEV == "cuda" else "eager"
     dtype = torch.bfloat16 if DEV == "cuda" else torch.float32
-    model = AutoModel.from_pretrained(
-        model_id,
-        trust_remote_code=True,
-        attn_implementation=attn_impl,
-        torch_dtype=dtype,
-    ).to(DEV)
+    lm_kwargs: dict[str, Any] = {
+        "trust_remote_code": True,
+        "attn_implementation": attn_impl,
+        "torch_dtype": dtype,
+    }
+    rev = (os.environ.get("DUBAPP_MOSS_REVISION") or "").strip()
+    if rev:
+        lm_kwargs["revision"] = rev
+    model = AutoModel.from_pretrained(model_id, **lm_kwargs).to(DEV)
     model.eval()
     if DEV == "cuda" and torch.cuda.is_available():
         log(f"언어 모델 올림(attn={attn_impl}), VRAM {torch.cuda.memory_allocated() / 2**30:.1f}GiB")
@@ -537,33 +606,50 @@ def phase_encode(
         return meta
 
     vocals_pcm, speaker_refs = extract_speaker_references_from_vocals(vocals_wav, segs, cache)
-    global_ref_bytes = _prepare_global_ref_bytes(ref_wav, cache)
+    global_ref_bytes = _prepare_global_ref_bytes(ref_wav, cache, vocals_pcm=vocals_pcm)
+
+    # speaker_first 모드에서 화자 대표 참고 음성이 바뀐 기존 캐시 문장이 있으면 함께 갱신해 음색 일관성을 유지한다
+    if ref_strategy == "speaker_first":
+        todo_ids = {int(s["segment_id"]) for s in todo}
+        for s in segs:
+            if int(s["segment_id"]) in todo_ids:
+                continue
+            spk = str(s.get("speaker_id") or "SPEAKER_00").strip() or "SPEAKER_00"
+            spk_bytes = speaker_refs.get(spk)
+            if spk_bytes is None:
+                continue
+            want_sha = hashlib.sha256(spk_bytes).hexdigest()[:16]
+            old_sha = (meta.get(ref_name(s, ref_strategy)) or {}).get("ref_sha")
+            if old_sha and old_sha != want_sha:
+                todo.append(s)
 
     if getattr(processor, "audio_tokenizer", None) is not None:
         processor.audio_tokenizer = processor.audio_tokenizer.to(DEV)
 
     encoded_by_sha: dict[str, Any] = {}
 
-    def encode_bytes(raw_bytes: bytes) -> Any:
+    def encode_bytes(raw_bytes: bytes) -> tuple[Any, str]:
         sha_key = hashlib.sha256(raw_bytes).hexdigest()[:16]
         if sha_key in encoded_by_sha:
-            return encoded_by_sha[sha_key]
+            return encoded_by_sha[sha_key], sha_key
         sha_path = cache / f"ref_sha_{sha_key}.pt"
         cached = load_pt(sha_path)
         if cached is not None:
             encoded_by_sha[sha_key] = cached
-            return cached
+            return cached, sha_key
         wav_tensor, sr = _wav_bytes_to_mono_tensor(raw_bytes)
         with torch.no_grad():
             enc = processor.encode_audios_from_wav([wav_tensor], sr)
         if not enc:
             raise RuntimeError("MOSS-TTS audio_tokenizer 가 빈 참고 코드를 돌려주었습니다.")
         codes = enc[0]
+        if isinstance(codes, np.ndarray):
+            codes = torch.from_numpy(codes)
         if hasattr(codes, "detach"):
             codes = codes.detach().cpu()
         save_pt(codes, sha_path)
         encoded_by_sha[sha_key] = codes
-        return codes
+        return codes, sha_key
 
     try:
         for i, s in enumerate(todo):
@@ -585,16 +671,24 @@ def phase_encode(
                 else:
                     chosen, mode = global_ref_bytes, "GLOBAL_FALLBACK"
 
-            codes = encode_bytes(chosen)
+            codes, sha_key = encode_bytes(chosen)
             rname = ref_name(s, ref_strategy)
             save_pt(codes, cache / rname)
             rms, active_ratio, _, ref_dur = analyze_wav_speech_metrics(chosen)
+            ref_snr: float | None = None
+            try:
+                wav_data, wav_sr = sf.read(io.BytesIO(chosen), dtype="float32")
+                ref_snr = estimate_snr_db(to_mono(wav_data), int(wav_sr))
+            except Exception:  # noqa: BLE001
+                ref_snr = None
             meta[rname] = {
                 "ref_mode": mode,
+                "ref_sha": sha_key,
                 "speaker_id": spk,
                 "ref_rms": round(rms, 5),
                 "ref_active_ratio": round(active_ratio, 3),
                 "ref_duration_sec": round(ref_dur, 2),
+                "snr_db": ref_snr,
             }
             write_json_atomic(cache / "ref_meta.json", meta)
             prog.update("encode", i + 1, len(todo))
@@ -647,16 +741,19 @@ def phase_generate(
     """대사를 오디오 코드로 생성한다. 돌려주는 것은 문장 번호 → 생성 캐시 파일."""
     lang_code = (language or "ko").strip().lower().split("-")[0]
     lang_name = LANG_MAP.get(lang_code, "Korean")
+    ref_meta = read_json(cache / "ref_meta.json")
 
     plan: dict[int, tuple[Path, int | None]] = {}
     for s in segs:
         target = target_tokens(s, use_duration, auto_duration_guard=auto_duration_guard, language=lang_code)
+        rsha = (ref_meta.get(ref_name(s, ref_strategy)) or {}).get("ref_sha")
         gpath = cache / gen_name(
             s,
             target,
             seed,
             source,
             ref_strategy=ref_strategy,
+            ref_sha=rsha,
             temperature=temperature,
             top_p=top_p,
             top_k=top_k,
@@ -665,7 +762,17 @@ def phase_generate(
         )
         plan[int(s["segment_id"])] = (gpath, target)
 
-    todo = [s for s in segs if load_pt(plan[int(s["segment_id"])][0]) is None]
+    prior_failed: dict[int, int] = {}
+    todo: list[dict[str, Any]] = []
+    for s in segs:
+        sid = int(s["segment_id"])
+        cached = load_pt(plan[sid][0])
+        if cached is None:
+            todo.append(s)
+        elif bool(cached.get("failed")) and bool(str(s.get("translated_ko") or "").strip()):
+            # 이전 시도에서 빈 오디오로 실패한 비어있지 않은 대사는 재시도 시 새 시드 라운드로 다시 생성한다
+            prior_failed[sid] = int(cached.get("retry_round") or 0) + 1
+            todo.append(s)
     if not todo:
         prog.update("generate", 1, 1)
         return {sid: p for sid, (p, _) in plan.items()}
@@ -678,6 +785,11 @@ def phase_generate(
             spk = str(s.get("speaker_id") or "SPEAKER_00").strip() or "SPEAKER_00"
             text = str(s.get("translated_ko") or "").strip()
             path, target = plan[sid]
+            if not text:
+                log(f"  문장 {sid}: 번역문이 비어 있어 합성 건너뜀")
+                save_pt({"failed": True, "target_tokens": target}, path)
+                prog.update("generate", i + 1, len(todo))
+                continue
             rname = ref_name(s, ref_strategy)
             ref = load_pt(cache / rname)
             if ref is None:
@@ -697,9 +809,10 @@ def phase_generate(
             else:
                 max_new = max(max_new, min(2048, int(orig_dur * FRAME_HZ * 2.5) + 100))
 
-            saved: dict[str, Any] = {"failed": True, "target_tokens": target}
+            retry_round = prior_failed.get(sid, 0)
+            saved: dict[str, Any] = {"failed": True, "target_tokens": target, "retry_round": retry_round}
             for attempt in range(3):  # 드물게 빈 소리가 나오면 결정적 화자 시드를 +1 올려 다시
-                seg_seed = compute_speaker_seed(spk, attempt=attempt + 1, base_seed=seed)
+                seg_seed = compute_speaker_seed(spk, attempt=retry_round * 3 + attempt + 1, base_seed=seed)
                 torch.manual_seed(seg_seed)
                 if DEV == "cuda" and torch.cuda.is_available():
                     torch.cuda.manual_seed_all(seg_seed)
@@ -724,10 +837,11 @@ def phase_generate(
                 start_length, gen_ids = out[0]
                 gen_cpu = gen_ids.detach().cpu() if hasattr(gen_ids, "detach") else gen_ids.cpu()
                 codes = gen_cpu[:, 1:]
+                gen_codes = codes[int(start_length):]
                 content_ok = True
                 if hasattr(processor, "_parse_text_codes"):
                     content_ok = processor._parse_text_codes(int(start_length), gen_cpu[:, 0]) != ""
-                non_pad = int((~codes.eq(pad_id).all(dim=1)).sum().item()) if codes.numel() > 0 else 0
+                non_pad = int((~gen_codes.eq(pad_id).all(dim=1)).sum().item()) if gen_codes.numel() > 0 else 0
                 if content_ok and non_pad > 0:
                     saved = {
                         "start_length": int(start_length),
@@ -735,6 +849,7 @@ def phase_generate(
                         "gen_ids": gen_cpu,
                         "target_tokens": target,
                         "seed": seg_seed,
+                        "retry_round": retry_round,
                     }
                     break
                 log(f"  문장 {sid}: 빈 결과, 다시 ({attempt + 1}/3)")
@@ -757,9 +872,14 @@ def _decode_entry(processor: Any, g: dict[str, Any]) -> np.ndarray:
                 decoded = list(processor.decode([(g["start_length"], g["gen_ids"].to(DEV))]))
             for item in decoded or []:
                 if item is not None and getattr(item, "audio_codes_list", None):
-                    tensor = item.audio_codes_list[0]
-                    wav_np = np.asarray(tensor.detach().cpu().float().numpy(), dtype=np.float32)
-                    break
+                    parts = [
+                        to_mono(t.detach().float().cpu().numpy())
+                        for t in item.audio_codes_list
+                        if t is not None and getattr(t, "numel", lambda: 0)() > 0
+                    ]
+                    if parts:
+                        wav_np = np.concatenate(parts, axis=0).astype(np.float32, copy=False)
+                        break
         except Exception as exc:  # noqa: BLE001
             log(f"  processor.decode 폴백(_parse_audio_codes): {type(exc).__name__}: {exc}")
 
@@ -793,6 +913,10 @@ def phase_decode(
         s
         for s in segs
         if (rec.rows.get(int(s["segment_id"])) or {}).get("gen") != gens[int(s["segment_id"])].name
+        or (
+            bool((rec.rows.get(int(s["segment_id"])) or {}).get("failed"))
+            and bool(str(s.get("translated_ko") or "").strip())
+        )
         or not (out_dir / name.format(int(s["segment_id"]))).is_file()
     ]
     if not todo:
@@ -817,6 +941,15 @@ def phase_decode(
                 if len(y) <= 1:
                     failed = True
                     y = np.zeros(int(0.2 * sr), dtype=np.float32)
+                    # 디코드 실패(빈/NaN 파형)도 생성 캐시에 failed 표기를 남겨 다음 재시도 시 새 시드로 재생성한다
+                    save_pt(
+                        {
+                            "failed": True,
+                            "target_tokens": g.get("target_tokens"),
+                            "retry_round": int(g.get("retry_round") or 0),
+                        },
+                        gens[sid],
+                    )
             wav = out_dir / name.format(sid)
             rec.drop(sid)
             write_wav_atomic(wav, y, sr)
@@ -849,6 +982,30 @@ def phase_decode(
         free_cuda()
 
 
+def _env_float(names: tuple[str, ...], default: float) -> float:
+    for n in names:
+        raw = (os.environ.get(n) or "").strip()
+        if raw:
+            try:
+                val = float(raw)
+                if math.isfinite(val):
+                    return val
+            except ValueError:
+                continue
+    return default
+
+
+def _env_int(names: tuple[str, ...], default: int) -> int:
+    for n in names:
+        raw = (os.environ.get(n) or "").strip()
+        if raw:
+            try:
+                return int(raw)
+            except ValueError:
+                continue
+    return default
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description="MOSS-TTS 4B 목소리 복제 합성")
     ap.add_argument("--work", required=True, type=Path, help="작업의 work 폴더(manifest_translate.json 이 있는 곳)")
@@ -862,37 +1019,45 @@ def main() -> int:
     ap.add_argument(
         "--ref-strategy",
         choices=("speaker_first", "segment_first"),
-        default=os.environ.get("DUBAPP_TTS_REF_STRATEGY")
-        or os.environ.get("MOSS_TTS_REF_STRATEGY")
+        default=(os.environ.get("DUBAPP_TTS_REF_STRATEGY") or "").strip()
+        or (os.environ.get("MOSS_TTS_REF_STRATEGY") or "").strip()
         or MOSS_DEFAULT_REF_STRATEGY,
         help="참고 음성 선택 전략(기본 speaker_first: 화자 음색 일관성 우선)",
     )
     ap.add_argument(
         "--temperature",
         type=float,
-        default=float(os.environ.get("DUBAPP_TTS_TEMPERATURE") or os.environ.get("MOSS_TTS_TEMPERATURE") or MOSS_DEFAULT_TEMPERATURE),
+        default=_env_float(("DUBAPP_TTS_TEMPERATURE", "MOSS_TTS_TEMPERATURE"), MOSS_DEFAULT_TEMPERATURE),
     )
     ap.add_argument(
         "--top-p",
         type=float,
-        default=float(os.environ.get("DUBAPP_TTS_TOP_P") or os.environ.get("MOSS_TTS_TOP_P") or MOSS_DEFAULT_TOP_P),
+        default=_env_float(("DUBAPP_TTS_TOP_P", "MOSS_TTS_TOP_P"), MOSS_DEFAULT_TOP_P),
     )
     ap.add_argument(
         "--top-k",
         type=int,
-        default=int(os.environ.get("DUBAPP_TTS_TOP_K") or os.environ.get("MOSS_TTS_TOP_K") or MOSS_DEFAULT_TOP_K),
+        default=_env_int(("DUBAPP_TTS_TOP_K", "MOSS_TTS_TOP_K"), MOSS_DEFAULT_TOP_K),
     )
     ap.add_argument(
         "--repetition-penalty",
         type=float,
-        default=float(
-            os.environ.get("DUBAPP_TTS_REPETITION_PENALTY")
-            or os.environ.get("MOSS_TTS_REPETITION_PENALTY")
-            or MOSS_DEFAULT_REPETITION_PENALTY
-        ),
+        default=_env_float(("DUBAPP_TTS_REPETITION_PENALTY", "MOSS_TTS_REPETITION_PENALTY"), MOSS_DEFAULT_REPETITION_PENALTY),
     )
     ap.add_argument("--seed", type=int, default=None, help="고정 기준 시드(미지정 시 화자 ID 기반 결정적 시드)")
     args = ap.parse_args()
+
+    # worker.py CLI 전달이나 잘못된 환경변수(NaN/Inf/오타)가 argparse 기본검사를 우회하지 않도록 정규화
+    if args.ref_strategy not in ("speaker_first", "segment_first"):
+        args.ref_strategy = MOSS_DEFAULT_REF_STRATEGY
+    if not math.isfinite(args.temperature) or args.temperature <= 0.0:
+        args.temperature = MOSS_DEFAULT_TEMPERATURE
+    if not math.isfinite(args.top_p) or not (0.0 < args.top_p <= 1.0):
+        args.top_p = MOSS_DEFAULT_TOP_P
+    if args.top_k < 1:
+        args.top_k = MOSS_DEFAULT_TOP_K
+    if not math.isfinite(args.repetition_penalty) or args.repetition_penalty <= 0.0:
+        args.repetition_penalty = MOSS_DEFAULT_REPETITION_PENALTY
 
     work = args.work.resolve()
     segs = json.loads((work / "manifest_translate.json").read_text(encoding="utf-8"))["segments"]

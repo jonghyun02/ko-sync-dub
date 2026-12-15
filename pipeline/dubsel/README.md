@@ -9,9 +9,10 @@
 python -X utf8 -m pipeline.dubsel_bridge prepare --work <작업 work 폴더>   # s2_asr·manifest_translate → work/s3b_dubsel/(01·refs·04)
 python -X utf8 -m pipeline.dubsel_bridge run --work <work> [--mock] [--python <dubsel 환경 파이썬>]   # run_dubsel.py → 05
 python -X utf8 -m pipeline.dubsel_bridge apply --work <work> [--allow-mock]  # 05 덩어리 → manifest_translate.json 한 줄씩
+python -X utf8 -m pipeline.dubsel_bridge all --work <work> [--mock] [--allow-mock]  # prepare → run → apply 한 번에
 ```
 
-- `prepare`: 줄 번호 `segment_id` n → `seg_id` `s000n`, 초 → ms, 낱말 시각은 `s2_asr/whisperx.json`. 화자는 main 과 같이 `SPEAKER_00` 하나.
+- `prepare`: 줄 번호 `segment_id` n → `seg_id` `s000n`, 초 → ms, 낱말 시각은 `s2_asr/whisperx.json`. 화자 ID 는 입력 매니페스트의 `speaker_id` 를 그대로 보존해 `refs.json` 의 `speaker_map` 에 반영한다(기본 `SPEAKER_00`).
   번역문의 숫자는 한글로 풀어 쓰고(11 → 십일), 그래도 영문 등 04 에 못 쓰는 글자가 남은 줄은 `04_translation_failed.json` 으로 빼서 원래 번역 그대로 합성한다.
 - `apply`: 05 의 덩어리 하나가 TTS 한 줄이 된다(`start_ms` → `start_sec`, `start_ms + target_ms` → `end_sec`, `target_ms` → `allowed_duration_sec`).
   dubsel 이 건너뛴 줄과 번역 실패로 뺀 줄은 원래 줄 그대로 둔다. 원래 대본은 `manifest_translate_seg.json` 에 남기고, 줄마다 `dubsel` 항목에 원래 줄 번호·`seg_id`·덩어리 번호를 적는다.

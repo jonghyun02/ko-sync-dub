@@ -1,4 +1,8 @@
 .env
+.env.*
+!.env.example
+*cookies*.txt
+.claude/
 videos/
 .venv/
 work/
@@ -18,3 +22,4 @@ server/local.cmd
 # dubsel 예시 클립의 소리(저작권·음성 보호, 입력단을 돌리면 생김)와 dubsel 실행 기록
 tests/sample/dubsel/**/*.wav
 /pipeline/dubsel/dubsel_service/runs/
+/pipeline/dubsel/dubsel_service/.cache/

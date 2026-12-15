@@ -13,17 +13,26 @@ import time
 from pathlib import Path
 
 
+def replace_file_retry(src: Path, dst: Path, attempts: int = 40, delay: float = 0.05) -> None:
+    """Windows 에서 다른 쪽이 파일을 잠깐 열어 둔 동안 os.replace 를 짧게 재시도한다."""
+    for _ in range(max(1, attempts)):
+        try:
+            os.replace(src, dst)
+            return
+        except PermissionError:
+            time.sleep(delay)
+    os.replace(src, dst)
+
+
 def write_json_atomic(path: Path, data: dict) -> None:
     # 같은 프로세스의 두 스레드가 같은 파일을 동시에 써도 임시 파일이 겹치지 않게
     tmp = path.with_suffix(path.suffix + f".{os.getpid()}.{threading.get_ident()}.tmp")
-    tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
-    for _ in range(40):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            time.sleep(0.05)
-    os.replace(tmp, path)
+    try:
+        tmp.write_text(json.dumps(data, ensure_ascii=False, indent=1), encoding="utf-8")
+        replace_file_retry(tmp, path)
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def read_json(path: Path) -> dict | None:
@@ -33,6 +42,8 @@ def read_json(path: Path) -> dict | None:
             return data if isinstance(data, dict) else None
         except FileNotFoundError:
             return None
-        except (json.JSONDecodeError, PermissionError):
+        except (json.JSONDecodeError, PermissionError, UnicodeDecodeError):
             time.sleep(0.05)
+        except OSError:
+            return None
     return None

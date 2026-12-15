@@ -27,9 +27,6 @@ ASR_MODEL = "large-v3-turbo"   # faster-whisper 가 mobiuslabsgmbh/faster-whispe
 ASR_LANGUAGE = "en"
 ASR_BATCH = 16
 
-MIN_SEG_REF_SEC = 1.5
-MIN_SEG_SNR_DB = 12.0
-
 # MOSS-TTS v1.5 기본 샘플링·음색 통일 설정 (moss-tts-service A/B 검증값)
 MOSS_DEFAULT_TEMPERATURE = 1.4
 MOSS_DEFAULT_TOP_P = 0.8
