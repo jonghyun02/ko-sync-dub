@@ -207,6 +207,67 @@ def measure(rows: list[dict], words, vocals_wav, key: str) -> dict:
     return {"lang": "zh" if zh else "en", "speaker_avg_sps": round(avg, 2), "lines": lines}
 
 
+# 음절 칸 정보(01_asr_slot.json 의 slot) 계산식. 그 파일 135구간 전부에서 같은 값이 나오는 것을 확인
+#   말하는 시간 = 첫 낱말 시작~끝 낱말 끝 − 낱말 사이 0.2초 이상 틈, 목표 = 말하는 시간 × 6.15, 최대 = × 7.6875
+SLOT_GAP, SLOT_RATE, SLOT_MAX = 0.20, 6.15, 7.6875
+SLOT_TOL = 0.6   # [설정] slot 파일 낱말이 번역 줄 시간 밖으로 이만큼(초)까지 벗어나도 그 줄 것으로 봄 (0.3~0.5초 어긋남 확인)
+
+
+def measure_slot(rows: list[dict], slot, key: str) -> dict:
+    """measure 와 같은 모양으로, 목표 음절·쉼·할 일을 01_asr_slot.json 계산식으로 잰다. API·오디오 없음.
+
+    slot 파일 구간과 번역 줄은 나뉜 자리가 다를 수 있어서, 낱말을 가장 가까운 번역 줄에 붙이고
+    줄마다 위 계산식을 다시 적용한다. 낱말이 없는 줄은 줄 시간 전체를 말하는 시간으로 본다(slot 파일 note 와 같음).
+    줄이기 = 1차 음절이 최대(syl_max)보다 많을 때. 이 계산식에는 화자 빠르기 조정이 없어서 빠르기는 '보통'으로 둔다."""
+    allw = [{"w": w["w"], "start": w["start_ms"] / 1000, "end": w["end_ms"] / 1000}
+            for s in _read(slot)["segments"] for w in s.get("words", [])]
+    zh = sum(zh_syl(r[key]) for r in rows) > sum(len(r[key].split()) for r in rows)
+    def near(x):   # 낱말 가운데 시각에서 가장 가까운 번역 줄 (줄 안이면 거리 0). 전사 시각이 조금 어긋나도 붙게
+        mid = (x["start"] + x["end"]) / 2
+        d, i = min((max(r["start_sec"] - mid, mid - r["end_sec"], 0), i) for i, r in enumerate(rows))
+        return i if d <= SLOT_TOL else None
+    owner = [near(x) for x in allw]
+    lines = []
+    for ri, r in enumerate(rows):
+        w = [x for x, o in zip(allw, owner) if o == ri]
+        gaps = {i: w[i + 1]["start"] - w[i]["end"] for i in range(len(w) - 1)}
+        marks = {i: round(g, 2) for i, g in gaps.items() if g >= SLOT_GAP}
+        span = (w[-1]["end"] - w[0]["start"]) if w else r["end_sec"] - r["start_sec"]
+        T = round(max(0.1, span - sum(marks.values())), 2)
+        pieces, st_i = [], 0
+        for k in (sorted(marks) + [len(w) - 1]) if marks else []:
+            pT = (w[k]["end"] - w[st_i]["start"]) - sum(g for i, g in marks.items() if st_i <= i < k)
+            pieces.append({"text": " ".join(x["w"] for x in w[st_i:k + 1]), "T": round(max(0.05, pT), 2),
+                           "target": max(1, round(SLOT_RATE * pT))})
+            st_i = k + 1
+        cur, tgt, mx = ko_syl(r["translation_ko"]), max(1, round(SLOT_RATE * T)), max(1, round(SLOT_MAX * T))
+        lines.append({"segment_id": r["segment_id"], "text": r[key],
+                      "src_marked": " ".join(x["w"] + (" /" if i in marks else "") for i, x in enumerate(w)) if w else r[key],
+                      "span": round(span, 2), "pauses": [], "keep_pauses": len(marks), "hesitation": [],
+                      "disfluent": any(g > DISFL for g in marks.values()), "T": T,
+                      "src_syl": (zh_syl if zh else en_syl)(r[key]), "pieces": pieces, "words_found": bool(w),
+                      "m": None, "speed": "보통", "ko_rate": SLOT_RATE, "target": tgt, "syl_max": mx,
+                      "ko_1st": r["translation_ko"], "cur": cur,
+                      "action": "줄이기" if cur > mx else ("쉼 맞추기" if pieces and T >= MIN_T else "그대로")})
+    return {"lang": "zh" if zh else "en", "speaker_avg_sps": None, "ruler": "slot", "lines": lines}
+
+
+def measure_mix(rows: list[dict], words, vocals_wav, slot, key: str) -> dict:
+    """길이(말한 시간·목표·최대·줄이기)는 slot 계산식(measure_slot), 쉼표 자리(/·머뭇거림 빼기)는 소리 분석(measure).
+    조각 목표 = 줄 목표를 쉼 조각들의 말한 시간 비율로 나눔 (조각 목표 합 ≈ 줄 목표)."""
+    yl, tg = measure(rows, words, vocals_wav, key), measure_slot(rows, slot, key)
+    for y, t in zip(yl["lines"], tg["lines"]):
+        pcs = [dict(pc) for pc in y["pieces"]]
+        tot = sum(pc["T"] for pc in pcs) or 1
+        for pc in pcs:
+            pc["target"] = max(1, round(t["target"] * pc["T"] / tot))
+        t.update({"src_marked": y["src_marked"], "pieces": pcs, "keep_pauses": y["keep_pauses"],
+                  "hesitation": y["hesitation"], "pauses": y["pauses"],
+                  "action": "줄이기" if t["cur"] > t["syl_max"] else ("쉼 맞추기" if pcs and t["T"] >= MIN_T else "그대로")})
+    tg["ruler"] = "slot_length+audio_pauses"
+    return tg
+
+
 # ── ② 고쳐 쓰기 프롬프트 ─────────────────────────────────────────────────────
 def build_prompt(lines: list[dict], context: str) -> str:
     todo = [x for x in lines if x["action"] != "그대로"]
@@ -348,7 +409,8 @@ def _qe_scores(items: list[tuple[str, str]]) -> list[float]:
 
 
 def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say: Say = print,
-               mock: bool = False, response: str | None = None) -> tuple[list[dict], dict]:
+               mock: bool = False, response: str | None = None, slot=None,
+               slot_pauses: str = "audio") -> tuple[list[dict], dict]:
     """1차 번역 줄 목록(translator.run 의 결과) → 2차 줄 목록, 기록.
 
     llm: translator.Claude 처럼 llm(prompt, max_tokens=...) → {"text", "stop_reason"} 인 것.
@@ -356,11 +418,18 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
     돌려주는 줄: translation_ko 는 TTS 에 넘길 최종 글(쉼표 포함), translation_ko_1st 는 1차, translation_ko_pauses 는
     쉼 표시(/) 글(바뀐 줄만), rhythm 은 이 줄의 빠르기·목표·선택 결과.
     mock=True 면 API·뜻 검사 없이 흐름만 확인한다(결과를 쓰지 말 것).
-    response 를 주면 Claude 를 부르지 않고 그 답(예전 기록의 response)으로 다시 고른다 (고르기 규칙만 바꿨을 때, 비용 0)."""
+    response 를 주면 Claude 를 부르지 않고 그 답(예전 기록의 response)으로 다시 고른다 (고르기 규칙만 바꿨을 때, 비용 0).
+    slot 에 01_asr_slot.json (경로나 내용)을 주면 목표 음절·줄이기 판단을 그 계산식으로 한다. 없으면 measure 그대로.
+    slot_pauses: "audio"(기본)면 쉼표 자리는 소리 분석(measure_mix), "slot" 이면 쉼표 자리도 slot 계산식(measure_slot)."""
     from pipeline.translate.translator import find_source_key   # 원문 칸 이름 찾기는 1차와 같게
 
     key = find_source_key(rows)
-    tg = measure(rows, words, vocals_wav, key)
+    if slot is None:
+        tg = measure(rows, words, vocals_wav, key)
+    elif slot_pauses == "audio":
+        tg = measure_mix(rows, words, vocals_wav, slot, key)
+    else:
+        tg = measure_slot(rows, slot, key)
     lines = tg["lines"]
     todo = [x for x in lines if x["action"] != "그대로"]
     miss = sum(not x["words_found"] for x in lines)
