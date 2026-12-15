@@ -1,0 +1,838 @@
+diff --git a/README.md b/README.md
+index 016c600..bd6872f 100644
+--- a/README.md
++++ b/README.md
+@@ -206,7 +206,17 @@ folds while wrapping the chin arc so more of the source cheeks and skin texture
+ stay untouched). You can also add `--detail-preserve` (`0.0`–`1.0`, default
+ `0.0`; try `0.5`–`0.75`) to restore fine source skin micro-texture on non-mouth
+ skin (e.g. `--composite-mask tight --feather 18 --luminance-field-strength 0.65
+---detail-preserve 0.65`). If the opening or closing frames show
++--detail-preserve 0.65`).
++
++For a visible cheek or chin seam, try `--composite-mask multiband` with the
++default color settings. This experimental mode uses the same generation mask
++and tracked contour as `tight`. It tapers the RGB edit over 44, 52 and 64 crop
++pixels for fine detail, intermediate structure and shading. A tracked lip
++region protects articulation. The final 16-pixel soft edge reduces resampling
++artifacts when color harmonization is active. If contour tracking fails, the
++existing box fallback applies. Check fast jaw motion and occlusions visually.
++
++If the opening or closing frames show
+ a brief transition blur, `--lead-in-seconds` and `--lead-out-seconds` (e.g.
+ `0.5`) prepend/append silence with held edge frames during inference and trim
+ them back out so the final video keeps the original length and audio sync.
+@@ -214,6 +224,36 @@ them back out so the final video keeps the original length and audio sync.
+ The released full-context model fixes inference to two denoising steps.
+ Incompatible architecture overrides are rejected.
+ 
++## Single-speaker videos with camera cuts
++
++For a single, known speaker, try the experimental shot-based entry point.
++Pass the timing-aligned isolated speech track. Keep the final background mix
++for the mux step. The original inference command and defaults are unchanged.
++
++~~~bash
++python scripts/infer_shots.py --video video25.mp4 --audio dub_vocals.wav --out shot.mp4 --single-speaker
++~~~
++
++Each detected hard cut starts a new tracker, reference selection, model
++mask and overlap schedule. Shots shorter than 81 frames are edge-padded
++with silent audio and trimmed to their exact duration. The final blend
++is restricted to the union of tracked lip contours plus a narrow transition
++within the face. Missing tracks and extreme profiles retain the source.
++Use `--keep-jaw` to retain the model's lower-face motion as well as the
++lips. This applies a soft edge along the face oval and allows a small
++margin beyond the jaw (up to 4.8% of face height) to accommodate speech.
++Check this margin on faces near collars, microphones or hands.
++When compositing an existing render, the optional Python call
++`paste_mouth(source, rendered, landmarks, keep_profile=True)` in
++`viddub.full_context.shot_composite` preserves a small region around the
++visible lips as the jaw fades on large turns. Check the lip silhouette and
++occlusions in side views. Missing landmarks still return the source frame.
++Use a constant frame rate. The optional --frames limit trims at the end,
++and --cut-threshold sets the minimum mean pixel difference on 128x72 RGB
++thumbnails (default 10). Fast motion, dissolves or small distant faces may
++need inspection. Omit --single-speaker to suppress edits with multiple face
++detections. This tool does not assign dialogue between multiple speakers.
++
+ ## OpenDub application
+ 
+ [OpenDub](https://github.com/LAW1223/OpenDub) is a separate, browser-based
+diff --git a/scripts/infer.py b/scripts/infer.py
+index 848ffcd..2dd01da 100644
+--- a/scripts/infer.py
++++ b/scripts/infer.py
+@@ -251,9 +251,9 @@ def infer_file(runtime, video, audio, output, seed=0, mode="auto", overlap=17,
+     video = str(video)
+     audio = str(audio)
+     output = Path(output)
+-    if composite_mask not in {"box", "contour", "tight"}:
++    if composite_mask not in {"box", "contour", "tight", "multiband"}:
+         raise ValueError(
+-            f"composite_mask must be 'box', 'contour', or 'tight'; got {composite_mask!r}"
++            f"composite_mask must be 'box', 'contour', 'tight', or 'multiband'; got {composite_mask!r}"
+         )
+     detail_preserve = float(detail_preserve)
+     if not np.isfinite(detail_preserve) or not 0.0 <= detail_preserve <= 1.0:
+@@ -410,10 +410,11 @@ def main():
+         "--luminance-field-strength", type=float, default=None,
+         help="spatial luminance strength for color harmonization in [0, 1] (default: 0.35; try 0.60-0.75 on bright/smiling cheeks)")
+     parser.add_argument(
+-        "--composite-mask", choices=("box", "contour", "tight"), default="box",
++        "--composite-mask", choices=("box", "contour", "tight", "multiband"), default="box",
+         help="compositing/harmonization mask shape: 'box' uses the rectangular generation mask (paper default); "
+              "'contour' composites within a per-frame lower-face contour; "
+-             "'tight' hugs inside the nasolabial smile folds while wrapping the chin arc so more of the source cheeks and texture come straight from the source video")
++             "'tight' hugs inside the nasolabial smile folds while wrapping the chin arc so more of the source cheeks and texture come straight from the source video; "
++             "'multiband' adds frequency-dependent blending and a soft final edge to the tight mask")
+     parser.add_argument(
+         "--detail-preserve", type=float, default=0.0,
+         help="optional [0, 1] strength for restoring fine source skin micro-texture on non-mouth regions (default: 0.0; try 0.5-0.75 on textured close-ups)")
+diff --git a/scripts/infer_shots.py b/scripts/infer_shots.py
+new file mode 100644
+index 0000000..60c0dea
+--- /dev/null
++++ b/scripts/infer_shots.py
+@@ -0,0 +1,137 @@
++"""Run VidDub on individual shots, preserving the original frame and audio timeline."""
++import argparse
++import json
++import sys
++from pathlib import Path
++
++import numpy as np
++
++ROOT = Path(__file__).resolve().parents[1]
++if str(ROOT) not in sys.path:
++    sys.path.insert(0, str(ROOT))
++from scripts import infer
++from viddub.full_context.shot_composite import shot_boundaries, paste_mouth
++
++
++class Shot:
++    """A subrange of a random-access reader. No decoding beyond this cut."""
++    def __init__(self, reader, start, stop):
++        self.reader, self.start = reader, start
++        self.num_frames = stop - start
++        self.height, self.width = self.get_frame(0).shape[:2]
++        self.chunk_size = 12
++
++    def get_frame(self, index):
++        if not 0 <= index < self.num_frames:
++            raise IndexError(index)
++        return self.reader[self.start + index].asnumpy()
++
++    def iter_chunks(self):
++        end = self.start + self.num_frames
++        for i in range(self.start, end, self.chunk_size):
++            yield self.reader.get_batch(list(range(i, min(end, i+self.chunk_size)))).asnumpy()
++
++    def __iter__(self):
++        for chunk in self.iter_chunks():
++            yield from chunk
++
++
++def pad_shot(source, audio, start, stop, fps):
++    """Replicate short shot end points, pad its isolated audio with silence."""
++    gap = max(0, 81 - source.num_frames)
++    before, after = gap // 2, gap - gap // 2
++    part = audio[round(start*16000/fps):round(stop*16000/fps)]
++    if gap:
++        source = infer.PaddedFrameSource(source, lead_in_frames=before, lead_out_frames=after)
++        part = np.pad(part, (round(before*16000/fps),round(after*16000/fps)))
++    return source, part, before
++
++
++class ProtectedWriter:
++    def __init__(self, writer, source, landmarks, keep_jaw=False):
++        self.writer, self.source, self.lm = writer, iter(source), landmarks
++        self.keep_jaw = keep_jaw
++        self.count = 0
++
++    def write(self, frames):
++        from viddub.full_context.inference import detect_landmarks
++        predicted = [None]*len(frames) if self.keep_jaw else detect_landmarks(frames)[0]
++        for k, frame in enumerate(frames):
++            frames[k] = paste_mouth(next(self.source),frame,self.lm[self.count],predicted[k],
++                                    keep_jaw=self.keep_jaw)
++            self.count += 1
++        self.writer.write(frames)
++
++
++def run(runtime, video, audio, output, *, limit=None, threshold=10., seed=0,
++        single_speaker=False, keep_jaw=False, log=print):
++    from viddub.full_context import inference as v
++    reader = infer.decord.VideoReader(str(video),num_threads=2)
++    fps = float(reader.get_avg_fps())
++    n = len(reader) if limit is None else int(limit)
++    if n < 1 or n > len(reader) or not np.isfinite(fps) or fps <= 0:
++        raise ValueError("invalid frame range or fps")
++    whole = Shot(reader,0,n)
++    cuts = shot_boundaries(whole,threshold)
++    length = round(n*16000/fps)
++    audio = np.pad(audio[:length],(0,max(0,length-len(audio))))
++    report = dict(frames=n,fps=fps,cuts=cuts,shots=[],keep_jaw=keep_jaw)
++    log(f"Shot boundaries {cuts}")
++    with infer.Mp4StreamWriter(output,whole.width,whole.height,audio=audio,fps=fps) as writer:
++        for start, stop in zip(cuts,cuts[1:]):
++            shot = Shot(reader,start,stop)
++            lm, count = v.detect_landmarks_iter(
++                shot.iter_chunks(),shot.num_frames,shot.height,shot.width)
++            lm, rejected = v.clean_landmark_track(lm,shot.height,shot.width)
++            # Conservative single-speaker path. Never paste on ambiguous frames.
++            if not single_speaker:
++                lm[count != 1] = np.nan
++            valid = np.isfinite(lm).all(axis=(1,2))
++            item = dict(start=start,stop=stop,valid=int(valid.sum()),rejected=int(rejected))
++            report['shots'].append(item)
++            if not valid.any():
++                item['mode']='passthrough'
++                for chunk in shot.iter_chunks():
++                    writer.write(chunk)
++                continue
++            part, samples, skip = pad_shot(shot,audio,start,stop,fps)
++            protected = ProtectedWriter(writer,shot,lm,keep_jaw)
++            trim = infer.TrimmingFrameWriter(protected,skip_start=skip,keep_frames=shot.num_frames)
++            item['mode']='render'
++            item['padding']=part.num_frames-shot.num_frames
++            v.dub_video_stream(runtime['models'],part,samples,trim,
++                steps=runtime['steps'],audio_cfg=runtime['audio_cfg'],seed=seed,
++                sample_fn=runtime['sample_fn'],fps=fps,mode='auto',overlap=17,
++                composite_mask='box' if keep_jaw else 'tight',harmonize=True,log=log)
++            if protected.count != shot.num_frames:
++                raise RuntimeError('shot duration mismatch')
++            log(f'Finished shot {start}..{stop}')
++    return report
++
++
++def main():
++    p = argparse.ArgumentParser(description=__doc__)
++    p.add_argument('--model',type=Path,default=ROOT/'weights/VidDub')
++    p.add_argument('--weight-root',type=Path,default=ROOT/'weights')
++    p.add_argument('--video',required=True,type=Path)
++    p.add_argument('--audio',required=True,type=Path)
++    p.add_argument('--out','--output',dest='output',required=True,type=Path)
++    p.add_argument('--frames',type=int)
++    p.add_argument('--cut-threshold',type=float,default=10.)
++    p.add_argument('--keep-jaw',action='store_true',
++                   help='Include generated jaw motion, with a soft margin around the chin')
++    p.add_argument('--single-speaker',action='store_true',
++                   help='Keep the primary track even when a second detection is present')
++    p.add_argument('--seed',type=int,default=0)
++    a=p.parse_args()
++    if a.output.resolve() in {a.video.resolve(),a.audio.resolve()}:
++        p.error('Use a separate output path')
++    rt=infer.load_inference_runtime(a.model,a.weight_root)
++    samples=infer.librosa.load(str(a.audio),sr=16000,mono=True)[0]
++    report=run(rt,a.video,samples,a.output,limit=a.frames,
++               threshold=a.cut_threshold,seed=a.seed,single_speaker=a.single_speaker,keep_jaw=a.keep_jaw)
++    a.output.with_suffix('.shots.json').write_text(json.dumps(report,indent=2))
++
++
++if __name__ == '__main__':
++    main()
+diff --git a/tests/test_full_context_rollout.py b/tests/test_full_context_rollout.py
+index 8b6b6a5..36b7f28 100644
+--- a/tests/test_full_context_rollout.py
++++ b/tests/test_full_context_rollout.py
+@@ -1174,7 +1174,7 @@ class StreamingInferenceEquivalenceTests(unittest.TestCase):
+             gen[:, max(0, mouth_cy - 28):mouth_cy + 28, max(0, cx - 36):cx + 36] = 20
+             return gen
+ 
+-        for detail_preserve in (0.0, 0.7):
++        for variant, detail_preserve in (("tight", 0.0), ("tight", 0.7), ("multiband", 0.0)):
+             with mock.patch.object(
+                 inference, "detect_landmarks", return_value=(lm.copy(), nfaces.copy())
+             ), mock.patch.object(
+@@ -1194,7 +1194,7 @@ class StreamingInferenceEquivalenceTests(unittest.TestCase):
+                     harmonization_config=HarmonizationConfig(
+                         feather_px=18.0, luminance_field_strength=0.65
+                     ),
+-                    composite_mask="tight",
++                    composite_mask=variant,
+                     detail_preserve=detail_preserve,
+                 )
+                 writer = _MemoryWriter()
+@@ -1213,7 +1213,7 @@ class StreamingInferenceEquivalenceTests(unittest.TestCase):
+                     harmonization_config=HarmonizationConfig(
+                         feather_px=18.0, luminance_field_strength=0.65
+                     ),
+-                    composite_mask="tight",
++                    composite_mask=variant,
+                     detail_preserve=detail_preserve,
+                 )
+             self.assertEqual(written, num_frames)
+@@ -1232,6 +1232,27 @@ class StreamingInferenceEquivalenceTests(unittest.TestCase):
+                 5.0,
+             )
+ 
++
++    def test_multiband_blend_protects_lips_and_source_and_handles_empty_mask(self):
++        source = np.full((2, 128, 128, 3), 120, np.uint8)
++        edit = np.full_like(source, 150)
++        mask = np.zeros(source.shape[:3], bool)
++        mask[0, 10:118, 10:118] = True
++        guard = np.zeros_like(mask, np.float32)
++        guard[0, 22:35, 50:80] = 1
++        edit[0, 22:35, 50:80] = [45, 20, 30]
++        out = inference.multiband_blend(edit, source, mask, guard)
++        np.testing.assert_array_equal(out[~mask], source[~mask])
++        np.testing.assert_array_equal(out[guard == 1], edit[guard == 1])
++        self.assertLess(float(out[0, 15, 65].mean()), 125.0)
++        np.testing.assert_array_equal(
++            inference.multiband_blend(source, source, mask, guard), source
++        )
++        alpha = inference._paste_alpha(mask, 0, None, True, 18, True)
++        self.assertTrue(0 < alpha[14, 65] < 1)
++        self.assertEqual(alpha[64, 65], 1)
++        self.assertEqual(alpha[0, 0], 0)
++
+     def test_restore_skin_detail_transfers_texture_and_excludes_mouth_and_shifted_regions(self):
+         H, W = 160, 160
+         yy, xx = np.mgrid[:H, :W]
+diff --git a/tests/test_shot_composite.py b/tests/test_shot_composite.py
+new file mode 100644
+index 0000000..5ba3ec8
+--- /dev/null
++++ b/tests/test_shot_composite.py
+@@ -0,0 +1,111 @@
++import unittest
++from unittest.mock import patch
++
++import numpy as np
++
++from scripts import infer_shots
++from viddub.full_context.shot_composite import (
++    LIPS, OVAL, mouth_alpha, paste_mouth, shot_boundaries,
++)
++
++
++def head():
++    points = np.full((468,2),128.,np.float32)
++    for ids,cx,cy,rx,ry in ((OVAL,128,128,80,100),(LIPS,128,163,32,10)):
++        angle=np.arange(len(ids))*2*np.pi/len(ids)
++        points[ids,0]=cx+rx*np.sin(angle)
++        points[ids,1]=cy-ry*np.cos(angle)
++    points[61]=[96,163]
++    points[291]=[160,163]
++    points[234]=[48,128]
++    points[454]=[208,128]
++    points[13]=[128,163]
++    return points
++
++
++class ShotTests(unittest.TestCase):
++    def test_profile_keeps_lip_core_without_reopening_neck(self):
++        lm = head()
++        src = np.zeros((300,256,3),np.uint8)
++        gen = np.full_like(src,200)
++        front = paste_mouth(src,gen,lm,keep_jaw=True)
++        np.testing.assert_array_equal(paste_mouth(src,gen,lm,keep_profile=True),front)
++        for x in (11,245):
++            lm[1,0] = x
++            out = paste_mouth(src,gen,lm,keep_profile=True)
++            np.testing.assert_array_equal(out[163,128],gen[163,128])
++            np.testing.assert_array_equal(out[215:],src[215:])
++            np.testing.assert_array_equal(out[:110],src[:110])
++            self.assertTrue(0 < out[185,128,0] < 200)
++        for pts in (None, np.full_like(lm,np.nan)):
++            np.testing.assert_array_equal(paste_mouth(src,gen,pts,keep_profile=True),src)
++
++    def test_profile_has_no_hard_edge_on_a_clipped_face(self):
++        lm = head()
++        lm[:,0] -= 111
++        lm[1,0] += 112
++        src = np.zeros((300,256,3),np.uint8)
++        gen = np.full_like(src,200)
++        out = paste_mouth(src,gen,lm,keep_profile=True)
++        np.testing.assert_array_equal(out[:,0],src[:,0])
++        np.testing.assert_array_equal(out[163,17],gen[163,17])
++
++    def test_jaw_motion_and_neck_limit(self):
++        lm=head()
++        src=np.zeros((300,256,3),np.uint8)
++        raw=np.full_like(src,255)
++        out=paste_mouth(src,raw,lm,keep_jaw=True)
++        self.assertEqual(out[163,128,0],255)
++        self.assertGreater(out[227,128,0],100)
++        self.assertTrue(0 < out[232,128,0] < 255)
++        np.testing.assert_array_equal(out[240:],src[240:])
++        np.testing.assert_array_equal(out[:122],src[:122])
++        np.testing.assert_array_equal(paste_mouth(src,raw,None,keep_jaw=True),src)
++        lm[1,0]=245
++        np.testing.assert_array_equal(paste_mouth(src,raw,lm,keep_jaw=True),src)
++
++    def test_tie_and_background_unchanged_before_encoding(self):
++        lm=head()
++        src=np.full((340,256,3),30,np.uint8)
++        raw=np.full_like(src,220)
++        out=paste_mouth(src,raw,lm)
++        np.testing.assert_array_equal(out[228:],src[228:])
++        np.testing.assert_array_equal(out[:100],src[:100])
++        np.testing.assert_array_equal(out[163,128],raw[163,128])
++        self.assertTrue(np.any((out>30)&(out<220)))
++        np.testing.assert_array_equal(paste_mouth(src,src,lm),src)
++
++    def test_suppress_missing_and_profile(self):
++        src=np.zeros((256,256,3),np.uint8)
++        gen=np.full_like(src,255)
++        lm=head()
++        lm[1,0]=245
++        for pts in (None,np.full((468,2),np.nan),lm):
++            np.testing.assert_array_equal(paste_mouth(src,gen,pts),src)
++
++    def test_rendered_lip_expansion_bounded(self):
++        lm=head()
++        rendered=lm.copy()
++        rendered[LIPS,1]+=18
++        rendered[13,1]+=18
++        roi,a=mouth_alpha((256,256),lm,rendered)
++        full=np.zeros((256,256))
++        full[roi]=a
++        self.assertEqual(full[189,128],1.)
++        self.assertEqual(full[228,128],0.)
++
++    def test_hard_cut_and_motion(self):
++        frames=[np.full((90,160,3),i,np.uint8) for i in [0,1,2,4,3,112,114,113,110,111]]
++        self.assertEqual(shot_boundaries(frames),[0,5,10])
++        self.assertEqual(shot_boundaries(frames[:4]),[0,4])
++
++    def test_padding_is_silent_no_cross_shot_audio(self):
++        src=type("Source",(),{"num_frames":74})()
++        y=np.arange(120*640,dtype='f')
++        with patch.object(infer_shots.infer,'PaddedFrameSource',create=True) as pad:
++            _,part,skip=infer_shots.pad_shot(src,y,21,95,25)
++        pad.assert_called_once_with(src,lead_in_frames=3,lead_out_frames=4)
++        self.assertEqual(skip,3)
++        self.assertEqual(len(part),81*640)
++        np.testing.assert_array_equal(part[3*640:-4*640],y[21*640:95*640])
++        self.assertFalse(part[:3*640].any() or part[-4*640:].any())
+diff --git a/viddub/full_context/color_harmonization.py b/viddub/full_context/color_harmonization.py
+index bcd8ed2..360bd4d 100644
+--- a/viddub/full_context/color_harmonization.py
++++ b/viddub/full_context/color_harmonization.py
+@@ -348,3 +348,47 @@ def restore_skin_detail(
+         delta_y = np.clip(src_hf - comp_hf, -max_delta, max_delta) * weight
+         output[index] = np.clip(np.rint(comp_f + delta_y[..., None]), 0, 255).astype(np.uint8)
+     return output
++
++def multiband_blend(
++    composited: np.ndarray,
++    source: np.ndarray,
++    contours: np.ndarray,
++    mouth_guard: np.ndarray,
++) -> np.ndarray:
++    """Blend three spatial bands of the RGB edit inside a tracked 512px contour.
++
++    Preserve the edited lip core. Surrounding skin returns to source over a
++    wider distance for shading than for detail. Do not average video frames.
++    """
++    shape = source.shape
++    if len(shape) != 4 or shape[-1] != 3 or composited.shape != shape:
++        raise ValueError("expected matching [T,H,W,3] frames")
++    if contours.shape != shape[:3] or mouth_guard.shape != shape[:3]:
++        raise ValueError("expected [T,H,W] contours and mouth guard")
++
++    def smooth(x):
++        x = np.clip(x, 0.0, 1.0)
++        return x * x * (3.0 - 2.0 * x)
++
++    result = source.copy()
++    for i, contour in enumerate(contours):
++        mask = contour.astype(np.uint8)
++        x, y, w, h = cv2.boundingRect(mask)
++        if not w or not h:
++            continue
++        roi = np.s_[y:y + h, x:x + w]
++        inside = mask[roi].astype(bool)
++        distance = cv2.distanceTransform(np.pad(mask[roi], 1), cv2.DIST_L2, 5)[1:-1, 1:-1]
++        guard = smooth((mouth_guard[i][roi].astype(np.float32) - 0.15) / 0.75)
++        src = source[i][roi].astype(np.float32)
++        edit = composited[i][roi].astype(np.float32) - src
++        edit[~inside] = 0
++        mid = cv2.GaussianBlur(edit, (0, 0), 2.0)
++        low = _lowfreq_gaussian_blur(edit, 12.0)
++        skin = ((edit - mid) * smooth(distance / 44.0)[..., None]
++                + (mid - low) * smooth(distance / 52.0)[..., None]
++                + low * smooth(distance / 64.0)[..., None])
++        delta = skin + (edit - skin) * guard[..., None]
++        pixels = np.clip(np.rint(src + delta), 0, 255).astype(np.uint8)
++        result[i][roi][inside] = pixels[inside]
++    return result
+diff --git a/viddub/full_context/inference.py b/viddub/full_context/inference.py
+index f01f585..1551a49 100644
+--- a/viddub/full_context/inference.py
++++ b/viddub/full_context/inference.py
+@@ -42,6 +42,7 @@ from .audio import DubAudioAdapter
+ from .color_harmonization import (
+     HarmonizationConfig,
+     feather_alpha,
++    multiband_blend,
+     harmonize_lower_face,
+     restore_skin_detail,
+     skin_anchor_mask,
+@@ -72,7 +73,7 @@ _OUTER_LIP_LANDMARKS = (
+ )
+ _EYE_R_LANDMARKS = (33, 133)
+ _EYE_L_LANDMARKS = (362, 263)
+-_COMPOSITE_MASK_MODES = ("box", "contour", "tight")
++_COMPOSITE_MASK_MODES = ("box", "contour", "tight", "multiband")
+ _NO_FACE_ERROR = (
+     "no face landmarks detected in any frame "
+     "(the face may be too small, too far, occluded, or off-axis; "
+@@ -397,7 +398,7 @@ def _lower_face_contour_masks(
+         ring_ids = _CONTOUR_LANDMARKS
+         if dilate_frac is None:
+             dilate_frac = 0.045
+-    elif variant == "tight":
++    elif variant in {"tight", "multiband"}:
+         ring_ids = _TIGHT_CONTOUR_LANDMARKS
+         if dilate_frac is None:
+             dilate_frac = 0.038
+@@ -541,6 +542,23 @@ def _mouth_exclusion_masks(lm, box_for, smooth_sigma=1.0):
+     return excl
+ 
+ 
++def _window_lip_guard(lm, box_for, start):
++    # Allocate dense float masks for one window only, even on long videos.
++    local_box = None if box_for is None else lambda i: box_for(start + i)
++    return _mouth_exclusion_masks(lm[start:start + NUM_FRAMES], local_box)
++
++
++def _paste_alpha(contours, index, fallback, harmonized, feather, multiband):
++    if contours is None:
++        return fallback
++    if not harmonized:
++        return feather_alpha(contours[index], float(feather))
++    if multiband:
++        # Even unedited crop pixels can differ after inverse rotation or scaling.
++        return feather_alpha(contours[index], 16.0)
++    return contours[index].astype(np.float32)
++
++
+ def _has_valid_anchors(mask, config):
+     if not mask.any():
+         return False
+@@ -631,6 +649,7 @@ def dub_video(
+         raise ValueError(
+             f"unknown composite_mask: {composite_mask!r}; expected one of {_COMPOSITE_MASK_MODES}"
+         )
++    multiband = composite_mask == "multiband"
+     detail_preserve = float(detail_preserve)
+     if not np.isfinite(detail_preserve) or not 0.0 <= detail_preserve <= 1.0:
+         raise ValueError(f"detail_preserve must be in [0, 1]; got {detail_preserve}")
+@@ -736,7 +755,7 @@ def dub_video(
+         box_for = lambda idx: box
+     contour_masks = None
+     mouth_excl_masks = None
+-    if not window_box and composite_mask in {"contour", "tight"}:
++    if not window_box and composite_mask != "box":
+         contour_masks = _lower_face_contour_masks(lm_for_masks, box_for, mask > 127, variant=composite_mask)
+         if contour_masks is None:
+             log(f"{composite_mask} composite mask unavailable for landmark track; falling back to box mask")
+@@ -790,11 +809,11 @@ def dub_video(
+                     crop(f, box) for f in frames_p[start:start + NUM_FRAMES]
+                 ])
+                 ref_crop = crop(frames_p[ref_idx], box)
+-                if composite_mask in {"contour", "tight"}:
++                if composite_mask != "box":
+                     window_contours = _lower_face_contour_masks(
+                         lm[start:start + NUM_FRAMES], lambda _: box, mask > 127, variant=composite_mask
+                     )
+-                if detail_preserve > 0.0:
++                if detail_preserve > 0.0 or multiband:
+                     window_mouth_excl = _mouth_exclusion_masks(
+                         lm[start:start + NUM_FRAMES], lambda _: box
+                     )
+@@ -805,6 +824,8 @@ def dub_video(
+                     window_contours = contour_masks[start:start + NUM_FRAMES]
+                 if mouth_excl_masks is not None:
+                     window_mouth_excl = mouth_excl_masks[start:start + NUM_FRAMES]
++                elif multiband:
++                    window_mouth_excl = _window_lip_guard(lm_for_masks, box_for, start)
+             if window_has_face:
+                 clip = {"frames": crops, "mask": mask > 127, "ref": ref_crop, "prompt": prompt}
+                 sample_start = round(start / t_fps * SR)
+@@ -844,20 +865,16 @@ def dub_video(
+                         strength=detail_preserve,
+                         feather_px=detail_feather,
+                     )
++                if multiband and window_contours is not None and window_mouth_excl is not None:
++                    gen = multiband_blend(gen, crops, window_contours, window_mouth_excl)
+             else:
+                 gen = crops
+             if window_box:
+                 paste_alpha = (mask > 127).astype(np.float32) if window_harmonized else alpha
+                 for i, g in enumerate(gen):
+                     if paste_frame[start + i]:
+-                        frame_alpha = (
+-                            window_contours[i].astype(np.float32)
+-                            if (window_contours is not None and window_harmonized)
+-                            else (
+-                                feather_alpha(window_contours[i], float(feather)).astype(np.float32)
+-                                if window_contours is not None
+-                                else paste_alpha
+-                            )
++                        frame_alpha = _paste_alpha(
++                            window_contours, i, paste_alpha, window_harmonized, feather, multiband
+                         )
+                         out[start + i] = paste_back(
+                             frames_p[start + i], g, box, frame_alpha)
+@@ -890,14 +907,8 @@ def dub_video(
+         paste_alpha = (mask > 127).astype(np.float32) if effective_harmonize else alpha
+         for index, generated in enumerate(crop_output):
+             if paste_frame[index]:
+-                frame_alpha = (
+-                    contour_masks[index].astype(np.float32)
+-                    if (contour_masks is not None and effective_harmonize)
+-                    else (
+-                        feather_alpha(contour_masks[index], float(feather)).astype(np.float32)
+-                        if contour_masks is not None
+-                        else paste_alpha
+-                    )
++                frame_alpha = _paste_alpha(
++                    contour_masks, index, paste_alpha, effective_harmonize, feather, multiband
+                 )
+                 if use_deroll:
+                     out[index] = paste_back_affine(
+@@ -1062,6 +1073,7 @@ def dub_video_stream(
+         raise ValueError(
+             f"unknown composite_mask: {composite_mask!r}; expected one of {_COMPOSITE_MASK_MODES}"
+         )
++    multiband = composite_mask == "multiband"
+     detail_preserve = float(detail_preserve)
+     if not np.isfinite(detail_preserve) or not 0.0 <= detail_preserve <= 1.0:
+         raise ValueError(f"detail_preserve must be in [0, 1]; got {detail_preserve}")
+@@ -1176,7 +1188,7 @@ def dub_video_stream(
+                 if pad > 1 else ref_raw
+             )
+             ref_crop = crop(ref_padded, box_for(ref_idx))
+-        if composite_mask in {"contour", "tight"}:
++        if composite_mask != "box":
+             contour_masks = _lower_face_contour_masks(lm_for_masks, box_for, mask > 127, variant=composite_mask)
+             if contour_masks is None:
+                 log(f"{composite_mask} composite mask unavailable for landmark track; falling back to box mask")
+@@ -1247,11 +1259,11 @@ def dub_video_stream(
+                 box, mask, alpha = region(lm[start:end])
+                 ref_crop = crop(ref_padded, box)
+                 crops = np.stack([crop(f, box) for f in window_frames])
+-                if composite_mask in {"contour", "tight"}:
++                if composite_mask != "box":
+                     window_contours = _lower_face_contour_masks(
+                         lm[start:end], lambda _: box, mask > 127, variant=composite_mask
+                     )
+-                if detail_preserve > 0.0:
++                if detail_preserve > 0.0 or multiband:
+                     window_mouth_excl = _mouth_exclusion_masks(
+                         lm[start:end], lambda _: box
+                     )
+@@ -1273,6 +1285,8 @@ def dub_video_stream(
+                     window_contours = contour_masks[start:end]
+                 if mouth_excl_masks is not None:
+                     window_mouth_excl = mouth_excl_masks[start:end]
++                elif multiband:
++                    window_mouth_excl = _window_lip_guard(lm_for_masks, box_for, start)
+             if window_has_face:
+                 clip = {
+                     "frames": crops,
+@@ -1318,6 +1332,8 @@ def dub_video_stream(
+                         strength=detail_preserve,
+                         feather_px=detail_feather,
+                     )
++                if multiband and window_contours is not None and window_mouth_excl is not None:
++                    gen = multiband_blend(gen, crops, window_contours, window_mouth_excl)
+             else:
+                 gen = crops
+             if window_box:
+@@ -1325,14 +1341,8 @@ def dub_video_stream(
+                 for offset, g in enumerate(gen):
+                     buf_offset = start - buf_start + offset
+                     if paste_frame[start + offset]:
+-                        frame_alpha = (
+-                            window_contours[offset].astype(np.float32)
+-                            if (window_contours is not None and window_harmonized)
+-                            else (
+-                                feather_alpha(window_contours[offset], float(feather)).astype(np.float32)
+-                                if window_contours is not None
+-                                else paste_alpha
+-                            )
++                        frame_alpha = _paste_alpha(
++                            window_contours, offset, paste_alpha, window_harmonized, feather, multiband
+                         )
+                         pasted = paste_back(src_buf[buf_offset], g, box, frame_alpha)
+                     else:
+@@ -1379,14 +1389,8 @@ def dub_video_stream(
+                 if window_box:
+                     pasted = pasted_buf[offset]
+                 elif paste_frame[frame_idx]:
+-                    frame_alpha = (
+-                        contour_masks[frame_idx].astype(np.float32)
+-                        if (contour_masks is not None and effective_harmonize)
+-                        else (
+-                            feather_alpha(contour_masks[frame_idx], float(feather)).astype(np.float32)
+-                            if contour_masks is not None
+-                            else paste_alpha
+-                        )
++                    frame_alpha = _paste_alpha(
++                        contour_masks, frame_idx, paste_alpha, effective_harmonize, feather, multiband
+                     )
+                     if use_deroll:
+                         pasted = paste_back_affine(
+diff --git a/viddub/full_context/shot_composite.py b/viddub/full_context/shot_composite.py
+new file mode 100644
+index 0000000..ef2fda2
+--- /dev/null
++++ b/viddub/full_context/shot_composite.py
+@@ -0,0 +1,152 @@
++"""Constrain a rendered mouth to the tracked face in the original video grid."""
++import cv2
++import numpy as np
++
++LIPS = [61,146,91,181,84,17,314,405,321,375,291,409,270,269,267,0,37,39,40,185]
++OVAL = [10,338,297,332,284,251,389,356,454,323,361,288,397,365,379,378,400,377,
++        152,148,176,149,150,136,172,58,132,93,234,127,162,21,54,103,67,109]
++
++
++def cut_points(scores, threshold=10.0):
++    """Keep abrupt changes far above adjacent motion. Index is first frame of new shot."""
++    scores = np.asarray(scores, dtype=float)
++    cuts = [0]
++    for t in np.flatnonzero(scores >= threshold):
++        if t == 0:
++            continue
++        local = scores[max(0,t-6):min(len(scores),t+7)]
++        if scores[t] >= 2.4 * np.median(local) and scores[t] >= local.max():
++            cuts.append(int(t))
++    return cuts + [len(scores)]
++
++
++def shot_boundaries(frames, threshold=10.0):
++    scores, prev = [], None
++    for frame in frames:
++        small = cv2.resize(frame, (128,72), interpolation=cv2.INTER_AREA)
++        scores.append(0. if prev is None else float(cv2.absdiff(prev,small).mean()))
++        prev = small
++    return cut_points(scores, threshold)
++
++
++def smooth(x):
++    u = np.clip(x, 0., 1.)
++    return u * u * (3. - 2. * u)
++
++
++def mouth_alpha(shape, lm, rendered=None):
++    """Return ROI and compact mask. No edits on missing tracks or outside the face."""
++    if lm is None or not np.isfinite(lm).all():
++        return None
++    height,width = shape[:2]
++    face_size = float(np.linalg.norm(lm[10] - lm[152]))
++    if face_size < 48 or face_size > max(height,width)*1.5:
++        return None
++    lips = lm[LIPS]
++    if np.linalg.norm(lm[61]-lm[291]) < .075*face_size:
++        return None
++    if rendered is not None and np.isfinite(rendered).all():
++        center_shift = np.linalg.norm(rendered[13]-lm[13])
++        if center_shift < .13*face_size and np.linalg.norm(rendered[1]-lm[1]) < .12*face_size:
++            lips = np.concatenate((lips,rendered[LIPS]))
++    pad = int(np.ceil(.21*face_size))
++    left,top = np.maximum(0,np.floor(lips.min(0)).astype(int)-pad)
++    right,bottom = np.minimum([width,height],np.ceil(lips.max(0)).astype(int)+pad+1)
++    if right<=left or bottom<=top:
++        return None
++    origin = np.array([left,top])
++    def hull(points):
++        binary=np.zeros((bottom-top,right-left),np.uint8)
++        cv2.fillConvexPoly(binary,cv2.convexHull(np.rint(points-origin).astype(np.int32)),1)
++        return binary
++    face = hull(lm[OVAL])
++    mouth = hull(lips)
++    dist = cv2.distanceTransform(1-mouth,cv2.DIST_L2,5) / face_size
++    rim = cv2.distanceTransform(face,cv2.DIST_L2,5) / face_size
++    # A full-weight lip core and a skin ramp scaled by the current face height.
++    core = 1.-smooth((dist-.025)/.12)
++    jaw = smooth((rim-.008)/.045)
++    # Frontal re-synthesis on a profile can create a second mouth or a split nose.
++    yaw = abs(lm[1,0] - .5*(lm[234,0]+lm[454,0])) / face_size
++    visibility = 1. - smooth((yaw-.425)/.085)
++    return np.s_[top:bottom,left:right], (core*jaw*visibility).astype(np.float32)
++
++
++def jaw_alpha(shape, lm):
++    """Allow the generated jaw to move while protecting the neck and clothes."""
++    if lm is None or not np.isfinite(lm).all():
++        return None
++    height, width = shape[:2]
++    h = float(np.linalg.norm(lm[10] - lm[152]))
++    if h < 48 or h > max(height, width)*1.5 or np.linalg.norm(lm[61]-lm[291]) < .075*h:
++        return None
++    face = lm[OVAL]
++    origin = np.maximum(0, np.floor(face.min(0)-.08*h).astype(int))
++    left, top = origin
++    right, bottom = np.minimum([width,height], np.ceil(face.max(0)+.08*h).astype(int))
++    if right <= left or bottom <= top:
++        return None
++    binary = np.zeros((bottom-top,right-left),np.uint8)
++    contour = cv2.convexHull(np.rint(face-origin).astype(np.int32))
++    cv2.fillConvexPoly(binary,contour,1)
++    inside = cv2.distanceTransform(binary,cv2.DIST_L2,5)
++    outside = cv2.distanceTransform(1-binary,cv2.DIST_L2,5)
++    edge = smooth(((inside-outside)/h+.048)/.062)
++    # Measure height along the face, so the top of the blend follows head roll.
++    axis = (lm[152]-lm[10])/h
++    y, x = np.ogrid[top:bottom,left:right]
++    down = ((x-lm[13,0])*axis[0]+(y-lm[13,1])*axis[1])/h
++    across = ((x-lm[13,0])*axis[1]-(y-lm[13,1])*axis[0])/h
++    upper = smooth((down+.19)/.105)
++    sides = 1.-smooth((np.abs(across)-.26)/.14)
++    yaw = abs(lm[1,0]-.5*(lm[234,0]+lm[454,0]))/h
++    visibility = 1.-smooth((yaw-.425)/.085)
++    return np.s_[top:bottom,left:right], (edge*upper*sides*visibility).astype(np.float32)
++
++
++def profile_alpha(shape, lm):
++    """Keep the visible lips moving even when the outer jaw fades in profile."""
++    base = jaw_alpha(shape, lm)
++    if base is None:
++        return None
++    roi, jaw = base
++    h = float(np.linalg.norm(lm[10] - lm[152]))
++    # Normalized nose offset is a visibility cue, not an angle in degrees.
++    offset = abs(lm[1, 0] - .5 * (lm[234, 0] + lm[454, 0])) / h
++    if offset <= .34:
++        return base
++    # The lips can form the outer silhouette. Intersecting with the original
++    # face hull would clip a generated open mouth to the closed source mouth.
++    pts = lm[LIPS] - [roi[1].start, roi[0].start]
++    lip = np.zeros(jaw.shape, np.uint8)
++    cv2.fillConvexPoly(lip, cv2.convexHull(np.rint(pts).astype(np.int32)), 1)
++    if not lip.any():
++        return base
++    distance = cv2.distanceTransform(1 - lip, cv2.DIST_L2, 5) / h
++    core = 1. - smooth((distance - .052) / .096)
++    # Fade out at the crop edge even when the face is partly off screen.
++    height, width = core.shape
++    y, x = np.ogrid[:height, :width]
++    border = np.minimum(np.minimum(y, height-1-y), np.minimum(x, width-1-x))
++    core *= smooth(border / (.03 * h))
++    weight = smooth((offset - .34) / .102)
++    return roi, np.maximum(jaw, core * weight)
++
++
++def paste_mouth(source, video, lm, rendered=None, *, keep_jaw=False, keep_profile=False):
++    if source.shape != video.shape:
++        raise ValueError("Source and rendered dimensions differ")
++    if keep_profile:
++        mask = profile_alpha(source.shape, lm)
++    elif keep_jaw:
++        mask = jaw_alpha(source.shape, lm)
++    else:
++        mask = mouth_alpha(source.shape, lm, rendered)
++    out=source.copy()
++    if mask is None:
++        return out
++    roi,alpha=mask
++    src=source[roi].astype(np.float32)
++    delta=video[roi].astype(np.float32)-src
++    out[roi]=np.clip(np.rint(src+alpha[...,None]*delta),0,255).astype(np.uint8)
++    return out

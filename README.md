@@ -81,6 +81,45 @@ docker compose down       # 끄기(결과 영상과 받은 모델은 남음)
 
 시험(저장소 루트에서): `python -X utf8 tests/test_platform.py`, `python -X utf8 tests/test_tts_mix.py`, `python -X utf8 tests/test_review_fixes.py`, (도커 `dub` 환경에서) `python -X utf8 tests/test_offline.py`
 
+### 단일 화자 더빙에 VidDub 립싱크 적용하기
+
+믹스까지 끝난 작업을 로컬에서 처리한다. 순수 더빙 보컬로 장면별 입 모양을 만들고
+최종 믹스를 붙여 출력 폴더의 `result_ls.mp4`에 저장한다. 여러 화자의 대사를 구분하지 않는다.
+[VidDub 라이선스](pipeline/lipsync/viddub/LICENSE)에 따라 개인·연구 용도로 사용한다.
+제3자에게 원격으로 추론 기능을 제공하려면 별도의 서면 허가가 필요하다.
+
+처음 설치할 때만 저장소 루트에서 아래 명령으로 [VidDub](https://github.com/LAW1223/VidDub)의
+지정 버전에 합성 코드와 테스트 변경분을 적용한다. 이미 적용한 작업 폴더는 그대로 쓴다.
+
+```powershell
+git clone https://github.com/LAW1223/VidDub.git ../VidDub
+git -C ../VidDub checkout 175ec80a7b02292c0d374f2c9cdc4374cc1efea8
+git -C ../VidDub apply (Resolve-Path pipeline/lipsync/viddub/ko-sync-dub.patch)
+```
+
+VidDub README에 따라 전용 `.venv`와 `weights`를 준비한다. FFmpeg와 ffprobe가 필요하다.
+서버 환경에서 다음 명령을 실행한다. 턱 움직임까지 합성하려면 `--keep-jaw`를 추가한다.
+`--prepare-only`로 25fps 영상과 보컬 경로, 프레임 수를 담은 `inputs.json`을 먼저 만들 수도 있다.
+
+```powershell
+python pipeline/lipsync/viddub_job.py --job server/jobs/JOB_ID --out-dir work/shot-run
+```
+
+#### 기존 VidDub 렌더로 측면 합성 비교하기
+
+한 명이 말하는 장면에서 기존 더빙 작업의 한국어 음성과 25fps VidDub 렌더를 재사용할 수 있다.
+아래 명령은 서버의 파이썬 환경에서 실행한다. VidDub 저장소와 그 가상환경이 옆 폴더에 있어야 한다.
+다른 위치라면 `--viddub-root`와 `--viddub-python`으로 경로를 지정한다.
+
+```powershell
+python pipeline/lipsync/viddub_job.py --job server/jobs/JOB_ID --rendered base.mp4 --protect-profile --out-dir work/profile-run
+```
+
+`--protect-profile`은 고개를 돌릴 때 입술 주변의 생성 영상을 유지하면서 턱 바깥을 원본으로 복원한다.
+기존 턱 보호 방식은 `--protect-jaw`로 선택한다. 얼굴 추적이 끊기면 원본 프레임을 사용한다.
+얼굴을 가리는 물체가 있거나 입 모양이 크게 어긋나는 장면은 결과를 직접 확인한다.
+출력 폴더는 실행마다 새로 지정한다. 기존 작업과 서버의 기본 립싱크 엔진은 그대로 유지된다.
+
 ## 구현 상태
 
 - 환경은 torch 판이 달라 넷으로 나뉜다: 서버·번역·섞기(dub), 분리·전사(front, torch 2.8, `docker/conda/front-requirements.txt`), 목소리(moss, `docker/conda/moss-requirements.txt`), 립싱크(latentsync). 실행기는 단계마다 그 환경의 파이썬을 따로 띄운다.
