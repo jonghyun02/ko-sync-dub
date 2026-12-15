@@ -1,5 +1,5 @@
 diff --git a/README.md b/README.md
-index 016c600..bd6872f 100644
+index 016c600..efdb864 100644
 --- a/README.md
 +++ b/README.md
 @@ -206,7 +206,17 @@ folds while wrapping the chin arc so more of the source cheeks and skin texture
@@ -21,7 +21,7 @@ index 016c600..bd6872f 100644
  a brief transition blur, `--lead-in-seconds` and `--lead-out-seconds` (e.g.
  `0.5`) prepend/append silence with held edge frames during inference and trim
  them back out so the final video keeps the original length and audio sync.
-@@ -214,6 +224,36 @@ them back out so the final video keeps the original length and audio sync.
+@@ -214,6 +224,41 @@ them back out so the final video keeps the original length and audio sync.
  The released full-context model fixes inference to two denoising steps.
  Incompatible architecture overrides are rejected.
  
@@ -35,15 +35,20 @@ index 016c600..bd6872f 100644
 +python scripts/infer_shots.py --video video25.mp4 --audio dub_vocals.wav --out shot.mp4 --single-speaker
 +~~~
 +
-+Each detected hard cut starts a new tracker, reference selection, model
-+mask and overlap schedule. Shots shorter than 81 frames are edge-padded
-+with silent audio and trimmed to their exact duration. The final blend
-+is restricted to the union of tracked lip contours plus a narrow transition
-+within the face. Missing tracks and extreme profiles retain the source.
-+Use `--keep-jaw` to retain the model's lower-face motion as well as the
-+lips. This applies a soft edge along the face oval and allows a small
-+margin beyond the jaw (up to 4.8% of face height) to accommodate speech.
-+Check this margin on faces near collars, microphones or hands.
++Each detected hard cut starts a new tracker. A cut needs an abrupt change that also
++alters the color layout or moves the face, so fast gestures do not split a shot.
++Shots shorter than 81 frames are edge-padded with silent audio and trimmed to their
++exact duration.
++
++The edit mask is rebuilt for every 81-frame window, as in training, instead of being
++shared by all frames. One close-up or one badly tracked cut therefore cannot open the
++mask onto clothes elsewhere in the video. The reference is the widest-open frame of the
++shot, or the widest-open frame with a similar head turn when that one faces the other way.
++
++The result is cut out along the path outside both the original and the generated jaw
++where the two pictures differ least (`viddub.full_context.seam_composite`). Frames without
++a face, and detections lasting under five frames, keep the source. `--keep-jaw` blends
++along the original jaw line instead. Check occlusions by hands or microphones in either mode.
 +When compositing an existing render, the optional Python call
 +`paste_mouth(source, rendered, landmarks, keep_profile=True)` in
 +`viddub.full_context.shot_composite` preserves a small region around the
@@ -90,10 +95,10 @@ index 848ffcd..2dd01da 100644
          help="optional [0, 1] strength for restoring fine source skin micro-texture on non-mouth regions (default: 0.0; try 0.5-0.75 on textured close-ups)")
 diff --git a/scripts/infer_shots.py b/scripts/infer_shots.py
 new file mode 100644
-index 0000000..60c0dea
+index 0000000..3d65db3
 --- /dev/null
 +++ b/scripts/infer_shots.py
-@@ -0,0 +1,137 @@
+@@ -0,0 +1,131 @@
 +"""Run VidDub on individual shots, preserving the original frame and audio timeline."""
 +import argparse
 +import json
@@ -107,6 +112,7 @@ index 0000000..60c0dea
 +    sys.path.insert(0, str(ROOT))
 +from scripts import infer
 +from viddub.full_context.shot_composite import shot_boundaries, paste_mouth
++from viddub.full_context.seam_composite import Seam
 +
 +
 +class Shot:
@@ -143,25 +149,19 @@ index 0000000..60c0dea
 +    return source, part, before
 +
 +
-+class ProtectedWriter:
-+    def __init__(self, writer, source, landmarks, keep_jaw=False):
-+        self.writer, self.source, self.lm = writer, iter(source), landmarks
-+        self.keep_jaw = keep_jaw
-+        self.count = 0
-+
-+    def write(self, frames):
-+        from viddub.full_context.inference import detect_landmarks
-+        predicted = [None]*len(frames) if self.keep_jaw else detect_landmarks(frames)[0]
-+        for k, frame in enumerate(frames):
-+            frames[k] = paste_mouth(next(self.source),frame,self.lm[self.count],predicted[k],
-+                                    keep_jaw=self.keep_jaw)
-+            self.count += 1
-+        self.writer.write(frames)
++def composite(source, rendered, lm, seam=None):
++    """Paste the rendered face of consecutive frames. Without a seam, keep the source jaw line."""
++    from viddub.full_context.inference import detect_landmarks
++    if seam is None:
++        return np.stack([paste_mouth(s,g,p,keep_jaw=True) for s,g,p in zip(source,rendered,lm)])
++    predicted = detect_landmarks(rendered)[0]
++    return np.stack([seam.paste(s,g,p,q) for s,g,p,q in zip(source,rendered,lm,predicted)])
 +
 +
 +def run(runtime, video, audio, output, *, limit=None, threshold=10., seed=0,
 +        single_speaker=False, keep_jaw=False, log=print):
 +    from viddub.full_context import inference as v
++    from viddub.full_context.shot_windows import drop_short_runs, render_shot
 +    reader = infer.decord.VideoReader(str(video),num_threads=2)
 +    fps = float(reader.get_avg_fps())
 +    n = len(reader) if limit is None else int(limit)
@@ -182,6 +182,7 @@ index 0000000..60c0dea
 +            # Conservative single-speaker path. Never paste on ambiguous frames.
 +            if not single_speaker:
 +                lm[count != 1] = np.nan
++            lm = drop_short_runs(lm)
 +            valid = np.isfinite(lm).all(axis=(1,2))
 +            item = dict(start=start,stop=stop,valid=int(valid.sum()),rejected=int(rejected))
 +            report['shots'].append(item)
@@ -190,16 +191,14 @@ index 0000000..60c0dea
 +                for chunk in shot.iter_chunks():
 +                    writer.write(chunk)
 +                continue
-+            part, samples, skip = pad_shot(shot,audio,start,stop,fps)
-+            protected = ProtectedWriter(writer,shot,lm,keep_jaw)
-+            trim = infer.TrimmingFrameWriter(protected,skip_start=skip,keep_frames=shot.num_frames)
 +            item['mode']='render'
-+            item['padding']=part.num_frames-shot.num_frames
-+            v.dub_video_stream(runtime['models'],part,samples,trim,
-+                steps=runtime['steps'],audio_cfg=runtime['audio_cfg'],seed=seed,
-+                sample_fn=runtime['sample_fn'],fps=fps,mode='auto',overlap=17,
-+                composite_mask='box' if keep_jaw else 'tight',harmonize=True,log=log)
-+            if protected.count != shot.num_frames:
++            part = audio[round(start*16000/fps):round(stop*16000/fps)]
++            seam, done = None if keep_jaw else Seam(), 0
++            for source, rendered, points in render_shot(runtime,shot,part,lm,fps=fps,seed=seed,
++                                                        log=log,report=item):
++                writer.write(composite(source,rendered,points,seam))
++                done += len(source)
++            if done != shot.num_frames:
 +                raise RuntimeError('shot duration mismatch')
 +            log(f'Finished shot {start}..{stop}')
 +    return report
@@ -215,7 +214,7 @@ index 0000000..60c0dea
 +    p.add_argument('--frames',type=int)
 +    p.add_argument('--cut-threshold',type=float,default=10.)
 +    p.add_argument('--keep-jaw',action='store_true',
-+                   help='Include generated jaw motion, with a soft margin around the chin')
++                   help='Blend along the source jaw line instead of cutting outside both jaws')
 +    p.add_argument('--single-speaker',action='store_true',
 +                   help='Keep the primary track even when a second detection is present')
 +    p.add_argument('--seed',type=int,default=0)
@@ -407,6 +406,150 @@ index 0000000..5ba3ec8
 +        self.assertEqual(len(part),81*640)
 +        np.testing.assert_array_equal(part[3*640:-4*640],y[21*640:95*640])
 +        self.assertFalse(part[:3*640].any() or part[-4*640:].any())
+diff --git a/tests/test_shot_windows.py b/tests/test_shot_windows.py
+new file mode 100644
+index 0000000..73d3fda
+--- /dev/null
++++ b/tests/test_shot_windows.py
+@@ -0,0 +1,138 @@
++import unittest
++from unittest.mock import patch
++
++import numpy as np
++
++from viddub.full_context import shot_windows as w
++from viddub.full_context.seam_composite import Seam
++from viddub.full_context.shot_composite import LIPS, OVAL, is_cut
++
++
++def head(size=200., center=(256, 230), chin=0.):
++    cx, cy = center
++    lm = np.tile(np.array(center, np.float32), (468, 1))
++    t = np.linspace(0, 2*np.pi, len(OVAL), endpoint=False)
++    lm[OVAL] = np.c_[cx+.36*size*np.sin(t), cy-.5*size*np.cos(t)]
++    t = np.linspace(0, 2*np.pi, len(LIPS), endpoint=False)
++    lm[LIPS] = np.c_[cx-.13*size*np.cos(t), cy+.25*size+.05*size*np.sin(t)]
++    lm[13], lm[14] = (cx, cy+.23*size), (cx, cy+.27*size)
++    lm[[33, 133]], lm[[362, 263]] = (cx-.15*size, cy-.1*size), (cx+.15*size, cy-.1*size)
++    lm[2] = cx, cy+.12*size
++    lm[lm[:, 1] > cy+.3*size, 1] += chin*size
++    return lm
++
++
++class Source:
++    height, width = 360, 480
++
++    def __init__(self, n):
++        self.num_frames = n
++        y, x = np.mgrid[:self.height, :self.width]
++        self.frames = [np.stack([(x//3+i) % 200+20, (y//2+2*i) % 200+20, (x+y)//5 % 200+20], -1).astype(np.uint8)
++                       for i in range(n)]
++
++    def get_frame(self, i):
++        return self.frames[i]
++
++    def iter_chunks(self):
++        for i in range(0, self.num_frames, 12):
++            yield np.stack(self.frames[i:i+12])
++
++
++def run(source, lm, sampler):
++    report = {}
++    runtime = dict(models=(), steps=2, audio_cfg=1., sample_fn=sampler)
++    audio = np.zeros(round(source.num_frames*640), np.float32)
++    with patch.object(w.v, 'harmonize_lower_face', side_effect=lambda g, s, m: (g, {})):
++        blocks = list(w.render_shot(runtime, source, audio, lm, fps=25, log=lambda *_: None, report=report))
++    return [np.concatenate(x) for x in zip(*blocks)], report
++
++
++class WindowTests(unittest.TestCase):
++    def test_every_frame_once_in_order(self):
++        for n in (7, 81, 82, 200):
++            source = Source(n)
++            lm = np.stack([head(120, (240+3*np.sin(i/9), 170)) for i in range(n)])
++            calls = []
++
++            def sampler(clip, audio, **kw):
++                self.assertEqual((len(clip['frames']), len(audio)), (81, 51840))
++                calls.append(kw['seed'])
++                return clip['frames'].copy()
++
++            (src, out, points), _ = run(source, lm, sampler)
++            np.testing.assert_array_equal(src, np.stack(source.frames))
++            self.assertEqual(out.shape, src.shape)
++            np.testing.assert_allclose(points, lm)
++            self.assertEqual(calls, list(range(len(calls))))
++
++    def test_one_closeup_does_not_widen_other_windows(self):
++        n = 81+64*3
++        size = np.where(np.arange(n) < 60, 190., 80.)
++        lm = np.stack([head(s, (240, 170)) for s in size])
++        _, report = run(Source(n), lm, lambda clip, audio, **kw: clip['frames'].copy())
++        track = w.Tracking(lm, 360, 480)
++        shared = float((track.mask(0, n)[0] > 127).mean())
++        self.assertLess(max(report['mask_area'][1:]), .75*shared)
++
++    def test_lost_face_returns_source(self):
++        source, n = Source(209), 209
++        lm = np.stack([head(120, (240, 170)) for _ in range(n)])
++        lm[70:] = np.nan
++        (src, out, _), report = run(source, lm, lambda clip, audio, **kw: 255-clip['frames'])
++        self.assertTrue((out[:70] != src[:70]).any((1, 2, 3)).all())
++        np.testing.assert_array_equal(out[70:], src[70:])
++        self.assertEqual(len(report['mask_area']), 2)
++
++    def test_flicker_is_dropped_and_small_gaps_bridged(self):
++        lm = np.stack([head(120, (200+i, 170)) for i in range(30)])
++        lm[[3, 4]] = np.nan
++        lm[12:20] = np.nan
++        lm[23:] = np.nan
++        kept = np.isfinite(w.drop_short_runs(lm)).all((1, 2))
++        self.assertEqual(np.flatnonzero(kept).tolist(), [0, 1, 2, *range(5, 12)])
++        np.testing.assert_allclose(w.bridge_gaps(lm)[3], head(120, (203, 170)), atol=1e-3)
++        self.assertTrue(np.isnan(w.bridge_gaps(lm)[15]).all())
++
++    def test_short_run_inside_a_steady_track_is_kept(self):
++        lm = np.stack([head(120, (200+i/9, 170)) for i in range(60)])
++        lm[[28, 29, 33, 34]] = np.nan
++        self.assertTrue(np.isfinite(w.bridge_gaps(w.drop_short_runs(lm))).all())
++
++    def test_reference_faces_the_same_way(self):
++        opening = np.r_[np.full(50, 9.), np.full(50, 5.), 7.]
++        turn = np.r_[np.full(50, -.35), np.full(50, .5), .45]
++        self.assertEqual(w.pick_reference(opening, turn, 0, 50), 0)
++        self.assertEqual(w.pick_reference(opening, turn, 50, 100), 100)
++
++    def test_gesture_is_not_a_cut(self):
++        self.assertFalse(is_cut(.17, .12))
++        self.assertTrue(is_cut(.18, .61))
++        self.assertTrue(is_cut(.21, .22))
++        self.assertTrue(is_cut(.55, None) and is_cut(.05, None))
++
++
++class SeamTests(unittest.TestCase):
++    def test_both_jaws_rendered_and_clothes_kept(self):
++        a, b = np.full((512, 512, 3), 40, np.uint8), np.full((512, 512, 3), 200, np.uint8)
++        closed, opened = head(), head(chin=.08)
++        for first, second in ((closed, opened), (opened, closed)):
++            out = Seam().paste(a, b, first, second)
++            for lm in (closed, opened):
++                x, y = np.rint(lm[OVAL]).astype(int).T
++                self.assertTrue((out[y, x] == 200).all())
++            self.assertTrue((out[int(230+.92*200):] == 40).all())
++
++    def test_source_kept_without_a_track_or_a_change(self):
++        a = np.random.default_rng(0).integers(0, 255, (512, 512, 3), np.uint8)
++        np.testing.assert_array_equal(Seam().paste(a, a, head()), a)
++        np.testing.assert_array_equal(Seam().paste(a, 255-a, np.full((468, 2), np.nan)), a)
++
++    def test_face_at_the_frame_edge(self):
++        a = np.zeros((200, 200, 3), np.uint8)
++        for size, center in ((180, (20, 120)), (30, (100, 100))):
++            self.assertEqual(Seam().paste(a, a+50, head(size, center)).shape, a.shape)
++
++
++if __name__ == '__main__':
++    unittest.main()
 diff --git a/viddub/full_context/color_harmonization.py b/viddub/full_context/color_harmonization.py
 index bcd8ed2..360bd4d 100644
 --- a/viddub/full_context/color_harmonization.py
@@ -678,12 +821,159 @@ index f01f585..1551a49 100644
                      )
                      if use_deroll:
                          pasted = paste_back_affine(
+diff --git a/viddub/full_context/seam_composite.py b/viddub/full_context/seam_composite.py
+new file mode 100644
+index 0000000..6677f85
+--- /dev/null
++++ b/viddub/full_context/seam_composite.py
+@@ -0,0 +1,141 @@
++"""Cut the rendered face out along the cheapest path OUTSIDE both jaws.
++
++A matte keyed to the source jaw alone crosses the rendered one whenever the mouth opens
++differently, which shows as a second chin line or erases the motion. Here the kept region
++covers both faces and the transition runs where source and render differ least.
++"""
++import cv2
++import numpy as np
++
++from .shot_composite import LIPS, OVAL
++
++NT, NO = 240, 22            # angles, radial offsets
++MARGIN, REACH, FEATHER = .012, .18, .03     # all in face heights
++RESIDUAL = .3                # weight of mismatch left outside the seam (an uncovered jaw)
++
++
++def _ok(lm):
++    return lm is not None and np.isfinite(lm).all()
++
++
++def _smoothstep(x):
++    u = np.clip(x, 0., 1.)
++    return u*u*(3.-2.*u)
++
++
++class Seam:
++    """Stateful over one shot. Call reset() at every cut."""
++    def __init__(self, reach=REACH, residual=RESIDUAL, feather=FEATHER, two_band=True):
++        self.reach, self.residual, self.feather, self.two_band = reach, residual, feather, two_band
++        self.reset()
++
++    def reset(self):
++        self.offset = None
++        self.radius = None
++
++    def alpha(self, src, gen, lm, lm_gen=None):
++        if not _ok(lm):
++            self.reset()
++            return None
++        H, W = src.shape[:2]
++        h = float(np.linalg.norm(lm[10]-lm[152]))
++        if h < 24 or h > 1.5*max(H, W):
++            self.reset()
++            return None
++        pts = lm[OVAL + LIPS]
++        if _ok(lm_gen) and np.linalg.norm(lm_gen[1]-lm[1]) < .12*h \
++                and .8 < np.linalg.norm(lm_gen[10]-lm_gen[152])/h < 1.25:
++            pts = np.concatenate((pts, lm_gen[OVAL + LIPS]))
++        else:                       # unknown rendered jaw: allow a typical opening
++            pts = np.concatenate((pts, lm[OVAL] + .06*(lm[152]-lm[10])))
++        hull = cv2.convexHull(pts.astype(np.float32))[:, 0]
++        c = lm[[13, 14]].mean(0)
++        # Ray / convex polygon intersection for every angle.
++        th = np.arange(NT)*2*np.pi/NT
++        d = np.stack((np.cos(th), np.sin(th)), 1)
++        a, e = hull - c, np.roll(hull, -1, 0) - hull
++        den = d[:, None, 0]*e[None, :, 1] - d[:, None, 1]*e[None, :, 0]
++        with np.errstate(divide='ignore', invalid='ignore'):
++            r = (a[None, :, 0]*e[None, :, 1] - a[None, :, 1]*e[None, :, 0])/den
++            s = (a[None, :, 0]*d[:, None, 1] - a[None, :, 1]*d[:, None, 0])/den
++        r[~((r > 0) & (s >= -1e-4) & (s <= 1.0001))] = -np.inf
++        keep = r.max(1)
++        if not np.isfinite(keep).all():
++            self.reset()
++            return None
++        keep = keep/h
++        # Damp landmark jitter, but never cut inside the current hull.
++        if self.radius is not None:
++            keep = np.maximum(keep, .5*keep + .5*self.radius)
++        self.radius = keep
++        off = np.linspace(0, self.reach, NO)
++        rad = (keep[:, None] + MARGIN + off[None])*h
++        mx = (c[0] + d[:, :1]*rad).astype(np.float32)
++        my = (c[1] + d[:, 1:]*rad).astype(np.float32)
++        x0, y0 = np.maximum(0, np.floor([mx.min(), my.min()]).astype(int) - int(.05*h) - 2)
++        x1, y1 = np.minimum([W, H], np.ceil([mx.max(), my.max()]).astype(int) + int(.05*h) + 3)
++        roi = np.s_[y0:y1, x0:x1]
++        diff = cv2.absdiff(src[roi], gen[roi]).astype(np.float32).max(2)
++        diff = cv2.GaussianBlur(diff, (0, 0), max(.6, .008*h))
++        cost = cv2.remap(diff, mx-x0, my-y0, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)/255.
++        # Landmarks can sit above the true chin. Skin-on-skin then looks like a cheap seam
++        # while the source chin survives below it, so charge for what stays outside.
++        tail = np.cumsum(cost[:, ::-1], 1)[:, ::-1] - cost
++        cost = cost + self.residual*tail/NO*3
++        cost = cost + .03*off[None]/self.reach     # ties: stay close to the face
++        if self.offset is not None:
++            cost = cost + .25*((off[None]-self.offset[:, None])/self.reach)**2
++        path = self._closed_path(cost)
++        o = off[path]
++        k = np.array([1, 4, 6, 4, 1.])/16
++        o = np.convolve(np.r_[o[-2:], o, o[:2]], k, 'valid')
++        self.offset = o
++        edge = keep + MARGIN + o
++        yy, xx = np.mgrid[y0:y1, x0:x1].astype(np.float32)
++        dx, dy = xx-c[0], yy-c[1]
++        ang = np.mod(np.arctan2(dy, dx), 2*np.pi)*NT/(2*np.pi)
++        i = np.floor(ang).astype(int) % NT
++        f = ang - np.floor(ang)
++        limit = edge[i]*(1-f) + edge[(i+1) % NT]*f
++        return roi, (1.-_smoothstep((np.hypot(dx, dy)/h-limit)/self.feather)).astype(np.float32)
++
++    @staticmethod
++    def _closed_path(cost, slope=.012):
++        # Two laps of dynamic programming; the second lap is effectively periodic.
++        c2 = np.concatenate((cost, cost))
++        n = cost.shape[1]
++        jump = slope*np.abs(np.arange(n)[:, None]-np.arange(n)[None])
++        total, back = c2[0].copy(), np.zeros(c2.shape, int)
++        for t in range(1, len(c2)):
++            q = total[None] + jump
++            back[t] = q.argmin(1)
++            total = q[np.arange(n), back[t]] + c2[t]
++        j = int(total.argmin())
++        path = np.empty(len(c2), int)
++        for t in range(len(c2)-1, -1, -1):
++            path[t] = j
++            j = back[t, j]
++        m = len(cost)
++        return np.r_[path[m:m+m//2], path[m//2:m]]
++
++    def paste(self, src, gen, lm, lm_gen=None):
++        if src.shape != gen.shape:
++            raise ValueError('Source and rendered dimensions differ')
++        m = self.alpha(src, gen, lm, lm_gen)
++        out = src.copy()
++        if m is None:
++            return out
++        roi, a = m
++        s = src[roi].astype(np.float32)
++        d = gen[roi].astype(np.float32) - s
++        if self.two_band:
++            # Shading changes fade over a wide ramp; texture and contours switch at the seam.
++            h = float(np.linalg.norm(lm[10]-lm[152])); sg = max(.8, .02*h)
++            low = cv2.GaussianBlur(d, (0, 0), sg)
++            # Outward only: the inner side, which holds both jaws, stays fully rendered.
++            wide = np.maximum(a, cv2.GaussianBlur(a, (0, 0), 1.5*sg))
++            mix = a[..., None]*(d-low) + wide[..., None]*low
++        else:
++            mix = a[..., None]*d
++        out[roi] = np.clip(np.rint(s + mix), 0, 255).astype(np.uint8)
++        return out
 diff --git a/viddub/full_context/shot_composite.py b/viddub/full_context/shot_composite.py
 new file mode 100644
-index 0000000..ef2fda2
+index 0000000..41a3470
 --- /dev/null
 +++ b/viddub/full_context/shot_composite.py
-@@ -0,0 +1,152 @@
+@@ -0,0 +1,192 @@
 +"""Constrain a rendered mouth to the tracked face in the original video grid."""
 +import cv2
 +import numpy as np
@@ -706,13 +996,53 @@ index 0000000..ef2fda2
 +    return cuts + [len(scores)]
 +
 +
++def _layout(small):
++    hist = cv2.calcHist([cv2.cvtColor(small, cv2.COLOR_RGB2HSV)], [0,1,2], None, [12,6,8],
++                        [0,180,0,256,0,256])
++    return cv2.normalize(hist, None, 1, 0, cv2.NORM_L1).ravel()
++
++
++def face_jump(before, after):
++    """Face displacement or scale change in face sizes, each frame detected from scratch."""
++    from .inference import detect_landmarks
++    boxes = []
++    for frame in (before, after):
++        lm = detect_landmarks(np.ascontiguousarray(frame)[None])[0][0]
++        if not np.isfinite(lm).all():
++            return None
++        boxes.append(((lm.min(0)+lm.max(0))/2, float(np.ptp(lm, axis=0).max())))
++    (a, size_a), (b, size_b) = boxes
++    return float(max(np.linalg.norm(b-a)/min(size_a, size_b), 2*abs(np.log(size_b/size_a))))
++
++
++def is_cut(layout, jump):
++    """Separate a camera change from a fast gesture, which barely moves the face.
++
++    Two cameras on one dark stage share their colors, so ``layout`` alone is not enough.
++    Without a face in both frames the cut stands: an extra split only costs a short window.
++    Tuned on one talk (24 cuts), one TED edit and 85 gestures from VidDub-Bench.
++    """
++    if layout >= .30 or jump is None:
++        return True
++    return jump >= .4 or (layout >= .17 and jump >= .2)
++
++
 +def shot_boundaries(frames, threshold=10.0):
-+    scores, prev = [], None
-+    for frame in frames:
++    scores, layouts, jumps, prev = [], [], {}, None
++    for t, frame in enumerate(frames):
 +        small = cv2.resize(frame, (128,72), interpolation=cv2.INTER_AREA)
-+        scores.append(0. if prev is None else float(cv2.absdiff(prev,small).mean()))
-+        prev = small
-+    return cut_points(scores, threshold)
++        layout = _layout(small)
++        if prev is None:
++            scores.append(0.)
++            layouts.append(0.)
++        else:
++            scores.append(float(cv2.absdiff(prev[1],small).mean()))
++            layouts.append(float(cv2.compareHist(prev[2],layout,cv2.HISTCMP_BHATTACHARYYA)))
++            if scores[-1] >= threshold and layouts[-1] < .30:
++                jumps[t] = face_jump(prev[0],frame)
++        prev = frame, small, layout
++    cuts = cut_points(scores, threshold)
++    return [0] + [t for t in cuts[1:-1] if is_cut(layouts[t], jumps.get(t))] + cuts[-1:]
 +
 +
 +def smooth(x):
@@ -836,3 +1166,186 @@ index 0000000..ef2fda2
 +    delta=video[roi].astype(np.float32)-src
 +    out[roi]=np.clip(np.rint(src+alpha[...,None]*delta),0,255).astype(np.uint8)
 +    return out
+diff --git a/viddub/full_context/shot_windows.py b/viddub/full_context/shot_windows.py
+new file mode 100644
+index 0000000..91b9c94
+--- /dev/null
++++ b/viddub/full_context/shot_windows.py
+@@ -0,0 +1,177 @@
++"""Render one shot with a mask and reference chosen for each 81-frame window.
++
++Training cuts a mask from every 81-frame clip. Long-video inference shared one mask over
++all frames, so a single close-up or a smoothed cut opened it onto clothes and background.
++Tracking, cropping, sampling and color correction are upstream's own functions.
++"""
++import cv2
++import numpy as np
++
++from . import inference as v
++
++MIN_RUN = 5
++
++
++def drop_short_runs(lm, minimum=MIN_RUN):
++    """Detections lasting a few frames in wide shots are flicker, not a speaker.
++
++    Gaps that will be bridged do not end a run, so a steady track keeps all its frames.
++    """
++    lm = lm.copy()
++    ok = v._face_paste_mask(lm)
++    edges = np.flatnonzero(np.diff(np.r_[0, ok.astype(int), 0]))
++    for a, b in zip(edges[::2], edges[1::2]):
++        if b - a < minimum:
++            lm[a:b] = np.nan
++    return lm
++
++
++def bridge_gaps(lm):
++    """Interpolate the one- and two-frame gaps that upstream also pastes over."""
++    ok = np.isfinite(lm).all((1, 2))
++    out = lm.copy()
++    for t in np.flatnonzero(v._face_paste_mask(lm) & ~ok):
++        a, b = np.flatnonzero(ok[:t])[-1], t + np.flatnonzero(ok[t:])[0]
++        out[t] = lm[a] + (lm[b] - lm[a]) * (t - a) / (b - a)
++    return out
++
++
++def head_turn(lm):
++    """Signed nose offset in face heights. A cue for yaw, not an angle."""
++    h = np.linalg.norm(lm[:, 10] - lm[:, 152], axis=1)
++    return (lm[:, 1, 0] - .5 * (lm[:, 234, 0] + lm[:, 454, 0])) / h
++
++
++def pick_reference(opening, turn, start, stop, tolerance=.25):
++    """Upstream's widest-open frame, unless it shows the other side of the head.
++
++    Such a reference paints one-sided details, such as a headset microphone, on the wrong cheek.
++    """
++    best = int(np.nanargmax(opening))
++    here = turn[start:stop]
++    here = here[np.isfinite(here)]
++    if not len(here) or abs(turn[best] - np.median(here)) <= tolerance:
++        return best
++    near = np.where(np.abs(turn - np.median(here)) <= .12, opening, np.nan)
++    return int(np.nanargmax(near)) if np.isfinite(near).any() else best
++
++
++class Tracking:
++    """Per-frame crops of one shot, in the same three modes as ``dub_video_stream``."""
++
++    def __init__(self, lm, height, width, feather=15):
++        self.feather, self.pad, self.boxes = feather, 0, None
++        if v._has_significant_roll(lm):
++            self.mode = 'roll'
++            self.mats, self.inverse, self.points, _ = v._stabilized_similarity_transforms(lm)
++            return
++        face = np.nanmedian(np.maximum(np.ptp(lm[:, :, 0], 1), np.ptp(lm[:, :, 1], 1)))
++        pad = max(0, int(np.ceil((face * v.CROP_SCALE - min(height, width)) / 2)) + 1)
++        pad = pad if pad > 1 else 0
++        size = height + 2 * pad, width + 2 * pad
++        moving = v._needs_stabilized_tracking(lm + pad, v.crop_box(lm + pad, *size))
++        if moving:
++            pad = max(pad, v._stabilized_edge_pad(lm, height, width))
++        self.mode = 'moving' if moving else 'static'
++        self.pad, self.points = pad, lm + pad
++        size = height + 2 * pad, width + 2 * pad
++        self.boxes = (v._stabilized_crop_boxes(self.points, *size) if moving
++                      else [v.crop_box(self.points, *size)] * len(lm))
++
++    def _padded(self, frame):
++        p = self.pad
++        return cv2.copyMakeBorder(frame, p, p, p, p, cv2.BORDER_REPLICATE) if p else frame
++
++    def crop(self, frame, t):
++        if self.boxes is None:
++            return cv2.warpAffine(frame, self.mats[t], (v.SIZE, v.SIZE), flags=cv2.INTER_AREA,
++                                  borderMode=cv2.BORDER_REPLICATE)
++        x, y, side = self.boxes[t]
++        return cv2.resize(self._padded(frame)[y:y+side, x:x+side], (v.SIZE, v.SIZE),
++                          interpolation=cv2.INTER_AREA)
++
++    def mask(self, start, stop):
++        """Edit mask and its feathered version for these frames only."""
++        points = self.points[start:stop]
++        if self.mode == 'roll':
++            return v._stabilized_affine_lower_face_mask(points, self.feather)
++        if self.mode == 'moving':
++            return v._stabilized_lower_face_mask(points, self.boxes[start:stop], self.feather)
++        mask = v.lower_face_mask(points, self.boxes[0])
++        return mask, cv2.GaussianBlur(mask, (0, 0), self.feather).astype(np.float32) / 255
++
++    def paste(self, frame, generated, t, weight):
++        if self.boxes is None:
++            return v.paste_back_affine(frame, generated, self.inverse[t], weight)
++        p = self.pad
++        out = v.paste_back(self._padded(frame), generated, self.boxes[t], weight)
++        return out[p:p+frame.shape[0], p:p+frame.shape[1]]
++
++
++def render_shot(runtime, source, audio, lm, *, fps, seed=0, overlap=v.PAPER_OVERLAP,
++                log=print, report=None):
++    """Yield (source, rendered, landmarks) blocks covering every source frame once.
++
++    ``audio`` is the 16 kHz track of this shot. Shots under 81 frames hold their end frames
++    and get silence, as in ``infer_shots.pad_shot``. At most one window is kept in memory.
++    """
++    n, size = source.num_frames, v.NUM_FRAMES
++    gap = max(0, size - n)
++    before = gap // 2
++    index = np.clip(np.arange(-before, n + gap - before), 0, n - 1)
++    if gap:
++        audio = np.pad(audio, (round(before*v.SR/fps), round((gap-before)*v.SR/fps)))
++    track = Tracking(lm[index], source.height, source.width)
++    valid = np.isfinite(lm[index]).all((1, 2))
++    paste, points = v._face_paste_mask(lm[index]), bridge_gaps(lm)
++    opening = track.points[:, v.LM_LIP_LOW, 1] - track.points[:, v.LM_LIP_UP, 1]
++    turn = head_turn(lm[index])
++    starts = [0] if len(index) == size else v.windows(len(index), overlap, require_stride_multiple=True)
++    info = report if report is not None else {}
++    info.update(tracking=track.mode, mask_area=[], references=[])
++
++    chunks, held, base = iter(source.iter_chunks()), [], 0
++    tail, tail_weight = None, []
++    for w, a in enumerate(starts):
++        b = a + size
++        while base + len(held) <= index[b-1]:
++            held.extend(next(chunks))
++        frames = [held[i-base] for i in index[a:b]]
++        crops = np.stack([track.crop(f, a+k) for k, f in enumerate(frames)])
++        generated, weight, detail = crops.copy(), np.zeros((v.SIZE, v.SIZE), np.float32), ', skipped (no face)'
++        if valid[a:b].any():
++            mask, alpha = track.mask(a, b)
++            hard = mask > 127
++            ref = pick_reference(opening, turn, a, b)
++            info['mask_area'].append(round(float(hard.mean()), 4))
++            info['references'].append(int(index[ref]))
++            at, count = round(a/fps*v.SR), round(size/fps*v.SR)
++            part = audio[at:at+count]
++            clip = dict(frames=crops, mask=hard, ref=track.crop(source.get_frame(int(index[ref])), ref), prompt='')
++            generated = runtime['sample_fn'](
++                *runtime['models'], clip, np.pad(part, (0, count-len(part))), steps=runtime['steps'],
++                audio_cfg=runtime['audio_cfg'], seed=seed+w, fps=fps)
++            detail = f', mask {100*hard.mean():.1f}%'
++            try:
++                generated, _ = v.harmonize_lower_face(generated, crops, hard)
++                weight = hard.astype(np.float32)
++            except ValueError as exc:
++                weight = alpha
++                detail += f', color correction skipped: {exc}'
++        log(f'window {w}: {a}-{b}, seed {seed+w}{detail}')
++        weights = [weight] * size
++        if tail is not None and len(tail):
++            k = len(tail)
++            mix = (np.arange(1, k+1, dtype=np.float32) / (k+1))[:, None, None, None]
++            generated[:k] = np.rint(tail.astype(np.float32)*(1-mix) + generated[:k].astype(np.float32)*mix)
++            weights[:k] = [np.maximum(x, weight) for x in tail_weight]
++        keep = (starts[w+1] if w+1 < len(starts) else b) - a
++        tail, tail_weight = generated[keep:].copy(), weights[keep:]
++        out = [k for k in range(keep) if before <= a+k < before+n]
++        yield (np.stack([frames[k] for k in out]),
++               np.stack([track.paste(frames[k], generated[k], a+k, weights[k]) if paste[a+k] else frames[k]
++                         for k in out]),
++               points[[a+k-before for k in out]])
++        if w+1 < len(starts):
++            drop = index[starts[w+1]] - base
++            held, base = held[drop:], base + drop

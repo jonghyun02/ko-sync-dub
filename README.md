@@ -13,7 +13,7 @@
 4. **대본 보기**(`server/chat_log.py`): 번역이 끝나면 만드는 동안에도 사이드 패널에 대본이 표시된다(줄을 누르면 해당 위치로 이동). 보기만 하며, 더빙은 멈추지 않고 이어진다.
 5. **목소리**(`pipeline/tts.py`): MOSS-TTS 4B 로 원래 화자 목소리를 복제해 확정 대본을 합성한다. 줄마다 허용 길이를 합성 길이로 준다.
 6. **섞기**(`pipeline/mix.py`): 48kHz 타임라인 배치·비대칭 헤드룸 정렬·라우드니스 정규화·배경음 사이드체인 더킹으로 섞는다.
-7. **립싱크**(`pipeline/lipsync/`): VidDub 2스텝. 장면마다 나눠 배경음을 뺀 더빙 목소리로 입모양을 만든다. 얼굴이 잡히지 않은 프레임은 원본 그대로 둔다.
+7. **립싱크**(`pipeline/lipsync/`): VidDub 2스텝. 장면마다 나누고 81프레임마다 마스크를 새로 잡아, 배경음을 뺀 더빙 목소리로 입모양을 만든다. 얼굴이 잡히지 않은 프레임은 원본 그대로 둔다.
 
 전 과정은 작업 하나당 LangGraph 상태 그래프(`server/job_graph.py`)로 돈다. 멈추지 않고 끝까지 진행하고, 실패하거나 취소한 작업을 다시 시작하면 끝난 단계는 건너뛴다.
 
@@ -92,8 +92,8 @@ git -C ../VidDub checkout 175ec80a7b02292c0d374f2c9cdc4374cc1efea8
 git -C ../VidDub apply (Resolve-Path pipeline/lipsync/viddub/ko-sync-dub.patch)
 ```
 
-믹스까지 끝난 작업에 설정을 바꿔 따로 적용할 때는 서버 환경에서 다음 명령을 실행한다. 턱 움직임까지 합성하려면 `--keep-jaw`를
-추가한다. `--prepare-only`로 25fps 영상과 보컬 경로, 프레임 수를 담은 `inputs.json`만 만들 수도 있다.
+믹스까지 끝난 작업에 설정을 바꿔 따로 적용할 때는 서버 환경에서 다음 명령을 실행한다. 생성한 턱을 원본 턱선에서 자르려면 `--keep-jaw`를
+추가한다(기본은 원본 턱과 생성한 턱을 모두 감싼 바깥에서 자름). `--prepare-only`로 25fps 영상과 보컬 경로, 프레임 수를 담은 `inputs.json`만 만들 수도 있다.
 
 ```powershell
 python pipeline/lipsync/viddub_job.py --job server/jobs/JOB_ID --out-dir work/shot-run

@@ -159,7 +159,7 @@ def main():
     p.add_argument('--viddub-root',type=Path,default=worker.VIDDUB_DIR)
     p.add_argument('--viddub-python',type=Path)
     p.add_argument('--keep-jaw',action='store_true',
-                   help='Keep generated jaw motion in local shot-by-shot inference')
+                   help='Cut along the original jaw line instead of outside both jaws in local shot-by-shot inference')
     protect=p.add_mutually_exclusive_group()
     protect.add_argument('--protect-jaw',action='store_true',
                          help='Use one VidDub render and limit edits near the jaw before the final mix')
