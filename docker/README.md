@@ -42,10 +42,6 @@
 ```bash
 docker compose exec dub bash                 # 들어가면 dub 환경이 켜져 있다(비-root dubapp)
 conda env list                               # dub, front, moss, latentsync
-python -X utf8 tests/test_offline.py         # LLM·GPU 없이 도는 시험
-python -X utf8 tests/test_platform.py        # 프로세스 끄기·잠금·접근 검사(리눅스)
-python -X utf8 tests/test_tts_mix.py         # MOSS-TTS·리믹싱 시험
-python -X utf8 tests/test_review_fixes.py    # dubsel 브리지·번역·자막·확장 회귀 시험
 conda activate latentsync                    # 입모양 쪽 환경(GPU 실행 시 /usr/local/bin/latentsync-python 권장)
 ```
 

@@ -55,7 +55,6 @@ LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키�
 - **얼굴 전처리**: 대본 확인 대기(`--until translate`)에서는 받아쓰기 직후 LatentSync 가상환경으로 `pipeline/lipsync/prep_faces.py` 를 미리 띄워 캐시(`work/s6_lipsync/face_cache/`)를 만들고, 원클릭 실행에서는 MOSS-TTS 4B 와 GPU VRAM 이 겹치지 않도록 `tts` 뒤 CPU 섞기(`mix`) 단계와 병렬로 띄운다. 대본 대기 중 띄운 전처리가 아직 끝나지 않았다면 `stage_tts` 시작 전 기다린 뒤 합성한다. 취소하면 전처리도 끈다.
 - **분리·받아쓰기(앞단 환경)**: `pipeline/separate.py`(Mel-Band RoFormer, audio-separator)와 `pipeline/transcribe.py`(WhisperX large-v3-turbo float16, 이어서 wav2vec2 낱말 정렬)를 앞단 환경 파이썬(`DUBAPP_FRONT_PY`, torch 2.8)으로 띄운다. 받아쓰기는 분리 전 원본 소리로 한다(공식 자막 기준 측정을 원본 소리로 했음). 정렬된 문장 시각으로 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과 목표 음절 수(x 4.9)를 정하고, 분리한 목소리에서 SNR 이 가장 높은 문장을 참고 목소리로 자른다.
 - **목소리(MOSS-TTS 4B)**: `pipeline/tts.py` 를 MOSS 환경 파이썬으로 띄운다. 12GB 카드에 언어 모델(bf16 약 7.8GiB)과 소리 코덱을 같이 올리지 않도록 세 번에 나눈다(코덱으로 화자 대표 참고 음성 코드 만들기 → 언어 모델로 대사 생성 → 코덱으로 소리 복원). 기본 참고 전략은 `speaker_first`(화자별 최적 발화 구간 ≤10초로 음색 통일, SHA-256 중복 인코딩 방지)이며 `segment_first` 도 지원한다. 줄 길이는 허용 시간(`allowed_duration_sec`)을 자연 발화 가드와 함께 토큰(초 x 12.5)으로 준다. 생성 캐시(`work/s4_moss/`)는 원본·모델 지문이 바뀌면 통째로 비우고, 세 번 다 빈 소리가 나온 줄은 짧은 무음으로 채운다.
-- **시험**: `docker compose exec dub python -X utf8 tests/test_offline.py`, `tests/test_platform.py`, `tests/test_tts_mix.py`, `tests/test_review_fixes.py`.
 
 ## 처음 한 번
 

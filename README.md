@@ -30,7 +30,6 @@
 | `pipeline/translate/` | 번역단 + 검사단 코드(`translator.py`)와 프롬프트(영어·중국어) |
 | `pipeline/dubsel/` | 번역 → TTS 사이 발화 덩어리 분할 모듈과 계약 검사기 |
 | `pipeline/lipsync/` | LatentSync 1.5 얼굴 전처리와 립싱크 실행 도구 |
-| `tests/` | LLM·GPU 없이 도는 시험(가짜 모델·가짜 합성기·가짜 실행기, 견본 대본) |
 | `docker/`, `Dockerfile`, `compose.yaml` | 실행 환경(conda 환경 넷: dub, front, moss, latentsync) |
 | `docs/` | 구조도(`pipeline.puml`, `pipeline.png`) |
 
@@ -78,8 +77,6 @@ docker compose down       # 끄기(결과 영상과 받은 모델은 남음)
 막힐 때와 그 밖의 명령은 [docker/README.md](docker/README.md).
 
 쓰는 법과 에이전트 구조는 [server/README.md](server/README.md), 확장은 [extension/README.md](extension/README.md).
-
-시험(저장소 루트에서): `python -X utf8 tests/test_platform.py`, `python -X utf8 tests/test_tts_mix.py`, `python -X utf8 tests/test_review_fixes.py`, (도커 `dub` 환경에서) `python -X utf8 tests/test_offline.py`
 
 ### 단일 화자 더빙에 VidDub 립싱크 적용하기
 

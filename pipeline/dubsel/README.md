@@ -19,7 +19,6 @@ python -X utf8 -m pipeline.dubsel_bridge all --work <work> [--mock] [--allow-moc
   `--mock` 결과(배관 시험)는 `--allow-mock` 을 줘야만 넣는다.
 - 키는 저장소 맨 위 `.env` 한 곳에 둔다: `GEMINI_API_KEY`(dubsel 이 직접 찾음), `HF_TOKEN`(`run` 이 읽어 dubsel 에 환경변수로 넘김, 이미 환경변수가 있으면 그 값). `--mock` 이면 둘 다 필요 없다.
 - 아직 실행기(`server/worker.py`)의 단계로는 넣지 않았다. dubsel 환경(Python 3.10)은 따로 만들어 `--python` 이나 `DUBSEL_PY` 로 알려 준다.
-- 예시 클립은 `tests/sample/dubsel/linnet4-interview/` 로 옮겼다.
 
 # 통합 담당 전달 안내 (2026-12-14, 팀원 원문)
 
@@ -29,7 +28,6 @@ python -X utf8 -m pipeline.dubsel_bridge all --work <work> [--mock] [--allow-moc
 - `CONTRACT.md`, `dubsel_service/integration/contracts/` : 연결 규격(필드·단위 ms·규칙), 파일별 생산자·소비자(`README.md`), 경계 파일 스키마 10개, 검사기 `check.py`
 - `dubsel_service/` : dubsel 실행 일체 — `dubsel/`, `config/`, `requirements/`, `pyproject.toml`, `integration/`(`run_dubsel.py`, `run_e2e.py`, `pack_a.py`, `pack_b.py`, `readmes.py`, `_util.py`, `config/service.yaml`)
 - `dubsel_frontend_v2/` : 입력단 — `frontend/`, `configs/frontend.yaml`, `schemas/`, `notebooks/frontend_v2.ipynb`, `requirements_frontend.txt`
-- `example/linnet4-interview/`(→ 저장소의 `tests/sample/dubsel/linnet4-interview/` 로 옮김) : 동작 확인용 1세트(입력단 출력 + 04 번역 + 기대 05)
 
 ## 실행 순서
 1. **입력단** (영상 1개 → 클립 폴더). 노트북 없이 CLI 로:
@@ -50,14 +48,6 @@ python -X utf8 -m pipeline.dubsel_bridge all --work <work> [--mock] [--allow-moc
 ## --mock
 `--mock` 이면 LLM·CometKiwi 없이 배관만 시험함(비용 0). 이 결과의 05 는 K05-b 가 "제외"로 표시되는 배관 시험용이라 B 에게 넘기지 않음.
 (예시로 K04→D1→D2→K05 가 끝까지 도는 것, 05 의 필드 구조가 기대 출력과 같은 것을 확인함. LLM 실행이면 문장은 달라질 수 있어 구조·필드만 비교할 것.)
-
-## 예시 사용법
-`tests/sample/dubsel/linnet4-interview/` 를 통째로 다른 곳에 복사해 `--clip-dir` 로 지정하면 됨. 복사하지 않고 그대로 돌리면 `dubsel/05_script_final.json`(기대 출력)을 덮어씀.
-- `01_asr.json`, `refs/`, `refs.json`, `media_info.json`, `vocals_16k.wav`(01 의 `vocals_path` 가 클립 폴더 바로 아래를 가리킴), `audio/bgm_48k.wav` : 입력단 출력(`PACK_B` 단계까지 쓰려면 `audio/enhanced_48k.wav` 도 필요한데 예시에는 없음)
-- wav(vocals_16k, bgm_48k, refs)는 저작권·음성 보호로 저장소에서 제외, 입력단 실행 시 생성됨
-- `a_return/04_translation.json`, `04_translation_failed.json` : 번역 쪽 형식 예시(K04 가 둘 다 읽음)
-- `dubsel/05_script_final.json` : 기대 출력
-- `frozen_01_sha256.json` : 이 클립의 01 sha256 등(입력 동일성 확인)
 
 ## 수정 금지
 `dubsel_service/dubsel/**`, `dubsel_service/config/`, `dubsel_service/integration/config/service.yaml` — 바꾸면 05 결과가 달라짐.

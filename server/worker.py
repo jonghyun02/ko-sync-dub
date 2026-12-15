@@ -44,7 +44,7 @@ from config import (  # noqa: E402
 )
 
 from jsonio import read_json, replace_file_retry, write_json_atomic  # noqa: E402
-from winproc import clear_owner, gpu_used_mib, process_start_time, write_owner  # noqa: E402  (시험용 실행기 tests/fake_worker.py 가 worker.gpu_used_mib 를 바꿔 끼움)
+from winproc import clear_owner, gpu_used_mib, process_start_time, write_owner  # noqa: E402
 
 
 # 실행기가 띄우는 다른 환경(앞단·MOSS·LatentSync, 저마다 다른 torch·CUDA)에는 이 프로세스가 도중에 바꾼 환경변수

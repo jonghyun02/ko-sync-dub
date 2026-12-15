@@ -135,7 +135,6 @@ COPY --from=latentsync-src /opt/LatentSync /opt/LatentSync
 COPY server /app/server
 COPY pipeline /app/pipeline
 COPY extension /app/extension
-COPY tests /app/tests
 COPY docker /app/docker
 # 윈도에서 받은 저장소(줄 끝 CRLF)로 빌드해도 셸 스크립트가 돌게 줄 끝을 고친다
 RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/latentsync-python /app/docker/moss-python /app/docker/front-python \
