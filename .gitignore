@@ -10,8 +10,8 @@ __pycache__/
 *.mp4
 server/jobs/
 server/local.cmd
-# 도커 없이 윈도에서 직접 돌리는 설치·실행 파일(저장소 밖 ko-sync-dub-extra 로 옮김). 다시 넣어 써도 올라가지 않게
-/windows-local/
+# 시연 서버(windows-local)는 올리고, PC 마다 다른 local.cmd 만 뺀다
+/windows-local/local.cmd
 /musetalk-colab/
 # 그 설치가 받는 외부 프로그램과 앞단·MOSS 가상환경(LatentSync, ffmpeg, front, MOSS-TTS)
 /third_party/
