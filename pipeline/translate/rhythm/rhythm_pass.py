@@ -265,22 +265,52 @@ def _score(x: dict, text: str, syl_: int) -> float:
     return tot + 0.5 * sum(max(0, abs(q - pc["target"]) - 2) for q, pc in zip(parts, pcs))
 
 
-def choose(x: dict, cands: dict[str, str], qe: dict[str, float]) -> tuple[str, str, dict]:
-    """(최종 글, 쉼 표시 글, 기록). 조건: 뜻 점수 ≥ 1차-QE_DROP, 1차보다 길지 않음(쉼 맞추기는 +1), 말투 같음."""
-    rec = {"qe_1st": qe["1차"], "cands": {}}
+_NUM = re.compile(r"(?<![가-힣])[영일이삼사오육칠팔구십백천만억]{2,}\s?"
+                  r"(?:호|년|살|세|명|시|분|초|개|번|층|월|일|원|달러|퍼센트|도|킬로|미터|위|등|대|권|장|편|회|주|억)")
+
+
+def key_terms(context: str) -> list[str]:
+    """1차 번역가가 맥락 분석의 이름·용어 목록에 적어 둔 한국어 표기 (예: "Apollo 11 → 아폴로 십일 호", "Korean: 설샤오루")."""
+    terms = []
+    for line in context.splitlines():
+        m = re.search(r"(?:→|Korean:)\s*([^(;\n]+)", line)
+        if m:
+            for t in m.group(1).split("/"):
+                t = re.sub(r"\s+", " ", re.sub(r"[^가-힣\s]", "", t)).strip()
+                if len(t.replace(" ", "")) >= 2 and not t.endswith("체"):     # 말투 이름(해요체 등)은 빼기
+                    terms.append(t)
+    return terms
+
+
+def must_keep(ko_1st: str, terms: list[str]) -> list[str]:
+    """1차 줄에 있는 핵심어 (이름·용어 목록의 표기 + 숫자 표현). 후보에서 하나라도 빠지면 탈락시킨다.
+    [실험] 아폴로 4편에서 2차 후보가 "아폴로 십일 호" 를 통째로 지웠는데 뜻 점수(COMET-QE)는 이를 못 거름."""
+    flat = re.sub(r"\s", "", ko_1st)
+    found = [t for t in terms if re.sub(r"\s", "", t) in flat]
+    found += [m.group(0) for m in _NUM.finditer(ko_1st)]
+    return list(dict.fromkeys(found))
+
+
+def choose(x: dict, cands: dict[str, str], qe: dict[str, float], must: list[str] = ()) -> tuple[str, str, dict]:
+    """(최종 글, 쉼 표시 글, 기록). 조건: 뜻 점수 ≥ 1차-QE_DROP, 1차보다 길지 않음(쉼 맞추기는 +1), 말투 같음,
+    1차의 핵심어(이름·용어·숫자, must)를 모두 지킴."""
+    rec = {"qe_1st": qe["1차"], "cands": {}, "must_keep": list(must)}
     nslash, lv = x["src_marked"].count(" /"), level(x["ko_1st"])
     for k, t in cands.items():
         if t.count("/") != nslash:          # 쉼 표시 수가 원문과 다르면 표시만 버리고 문장은 씀
             t = clean(t)
-        c = {"text": t, "syl": ko_syl(clean(t)), "qe": qe[k], "level_ok": level(t) == lv}
+        flat = re.sub(r"\s", "", t)
+        lost = [m for m in must if re.sub(r"\s", "", m) not in flat]
+        c = {"text": t, "syl": ko_syl(clean(t)), "qe": qe[k], "level_ok": level(t) == lv, "lost": lost}
         c["score"] = round(_score(x, t, c["syl"]), 2)
         if x["pieces"] and t.count("/") == len(x["pieces"]) and min(ko_syl(s) for s in t.split("/")) <= 1:
             c["text"] = clean(t)            # 이상한 끊김("나 / 는")은 표시만 지움
         rec["cands"][k] = c
     limit = x["cur"] + (1 if x["action"] == "쉼 맞추기" else 0)
-    ok = [(k, c) for k, c in rec["cands"].items() if c["qe"] >= qe["1차"] - QE_DROP and c["syl"] <= limit and c["level_ok"]]
+    ok = [(k, c) for k, c in rec["cands"].items() if c["qe"] >= qe["1차"] - QE_DROP and c["syl"] <= limit and c["level_ok"]
+          and not c["lost"]]
     if not ok:
-        rec["chosen"] = "1차 그대로 (후보 탈락: 뜻 점수·길이·말투)"
+        rec["chosen"] = "1차 그대로 (후보 탈락: 뜻 점수·길이·말투·핵심어)"
         return x["ko_1st"], "", rec
     k, c = min(ok, key=lambda kc: kc[1]["score"])
     if c["score"] >= _score(x, x["ko_1st"], x["cur"]):
@@ -317,14 +347,15 @@ def _qe_scores(items: list[tuple[str, str]]) -> list[float]:
 
 
 def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say: Say = print,
-               mock: bool = False) -> tuple[list[dict], dict]:
+               mock: bool = False, response: str | None = None) -> tuple[list[dict], dict]:
     """1차 번역 줄 목록(translator.run 의 결과) → 2차 줄 목록, 기록.
 
     llm: translator.Claude 처럼 llm(prompt, max_tokens=...) → {"text", "stop_reason"} 인 것.
     words: 낱말 시각 (work/s2_asr/whisperx.json 경로나 그 내용). vocals_wav: 분리된 목소리.
     돌려주는 줄: translation_ko 는 TTS 에 넘길 최종 글(쉼표 포함), translation_ko_1st 는 1차, translation_ko_pauses 는
     쉼 표시(/) 글(바뀐 줄만), rhythm 은 이 줄의 빠르기·목표·선택 결과.
-    mock=True 면 API·뜻 검사 없이 흐름만 확인한다(결과를 쓰지 말 것)."""
+    mock=True 면 API·뜻 검사 없이 흐름만 확인한다(결과를 쓰지 말 것).
+    response 를 주면 Claude 를 부르지 않고 그 답(예전 기록의 response)으로 다시 고른다 (고르기 규칙만 바꿨을 때, 비용 0)."""
     from pipeline.translate.translator import find_source_key   # 원문 칸 이름 찾기는 1차와 같게
 
     key = find_source_key(rows)
@@ -342,7 +373,11 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
     final = {sid: (x["ko_1st"], "", {"chosen": "대상 아님"}) for sid, x in by_id.items()}
     if todo:
         prompt = build_prompt(lines, context)
-        if mock:
+        terms = key_terms(context)
+        if response is not None:
+            text = response
+            cands = last_json_array(text) or []
+        elif mock:
             cands = [{"segment_id": x["segment_id"], "short": x["ko_1st"][:-4], "fit": x["ko_1st"][:-2]} for x in todo]
             text = json.dumps(cands, ensure_ascii=False)
         else:
@@ -370,7 +405,7 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
             if k != "1차":
                 per[sid]["cands"][k] = t
         for sid, p in per.items():
-            final[sid] = choose(by_id[sid], p["cands"], p["qe"])
+            final[sid] = choose(by_id[sid], p["cands"], p["qe"], must_keep(by_id[sid]["ko_1st"], terms))
     out = []
     for r in rows:
         sid = str(r["segment_id"])
