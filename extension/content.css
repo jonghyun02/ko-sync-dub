@@ -40,10 +40,9 @@
   0% { box-shadow: 0 0 0 0 rgba(62, 166, 255, 0.6), 0 2px 8px rgba(0, 0, 0, 0.4); }
   100% { box-shadow: 0 0 0 12px rgba(62, 166, 255, 0), 0 2px 8px rgba(0, 0, 0, 0.4); }
 }
-.ksd-btn.is-script { background: rgba(0, 121, 107, 0.92); }
 .ksd-btn.is-done { background: rgba(204, 0, 0, 0.92); }
 .ksd-btn.is-error { background: rgba(110, 40, 40, 0.95); }
-.ytp-autohide .ksd-btn:not(.is-busy):not(.is-done):not(.is-script) { opacity: 0.35; }
+.ytp-autohide .ksd-btn:not(.is-busy):not(.is-done) { opacity: 0.35; }
 .ytp-autohide .ksd-btn:hover { opacity: 1; }
 
 /* 사이드 패널을 열지 못했을 때 버튼 위에 잠깐 뜨는 안내 */

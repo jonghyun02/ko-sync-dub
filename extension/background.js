@@ -224,7 +224,7 @@ async function addWatch(jobId, lipsync, reset = false) {
   if (!(await chrome.alarms.get(WATCH_ALARM))) await chrome.alarms.create(WATCH_ALARM, { periodInMinutes: 0.5 });
 }
 
-// 지켜보던 작업이 진행 중이 아니게 됨: 완료면 새 탭, 아니면(대본 대기·멈춤·취소) 지켜보기만 끝낸다
+// 지켜보던 작업이 진행 중이 아니게 됨: 완료면 새 탭, 아니면(멈춤·취소) 지켜보기만 끝낸다
 async function settleWatch(st, nearTab, expectedGen = null) {
   const { watch = {} } = await chrome.storage.session.get('watch');
   const key = watchKey(st.job_id, st.lipsync);

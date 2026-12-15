@@ -10,11 +10,10 @@ import cv2
 import numpy as np
 
 
-def generate(root, info, output):
+def generate(weights, info, output):
     """Mirror the unsegmented VidDub baseline while respecting the mix duration."""
     from scripts import infer, infer_shots
 
-    weights = root / 'weights'
     runtime = infer.load_inference_runtime(weights / 'VidDub', weights)
     reader = infer.decord.VideoReader(info['video'], num_threads=2)
     source = infer_shots.Shot(reader, 0, info['frames'])
@@ -85,6 +84,7 @@ def protect(info, rendered, output, *, keep_profile=False):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--root', type=Path, required=True)
+    p.add_argument('--weight-root', type=Path, help='Defaults to weights/ inside --root')
     p.add_argument('--inputs', type=Path, required=True)
     p.add_argument('--rendered', type=Path)
     p.add_argument('--protect-profile', action='store_true')
@@ -97,7 +97,7 @@ def main():
     if args.out.exists() or (args.rendered is None and raw.exists()):
         p.error('Choose an empty run directory')
     if args.rendered is None:
-        generate(args.root, info, raw)
+        generate(args.weight_root or args.root / 'weights', info, raw)
     protect(info, raw, args.out, keep_profile=args.protect_profile)
 
 

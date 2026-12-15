@@ -4,10 +4,10 @@
 #   dub         파이썬 3.11, torch 2.11 cu128: 받기·번역·섞기, 서버와 에이전트
 #   front       파이썬 3.11, torch 2.8 cu128: 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo + 낱말 정렬)
 #   moss        파이썬 3.12, torch 2.9.1 cu128, transformers 5.0: 목소리 합성(MOSS-TTS 4B)
-#   latentsync  파이썬 3.10, torch 2.5.1 cu121: 입모양 합성(LatentSync 1.5)
+#   viddub      파이썬 3.11, torch 2.7.1 cu126: 입모양 합성(VidDub 2스텝)
 # 대상(target) full: GPU 로 더빙 전체(compose 의 dub 서비스)
 # 레이어 순서: 오래 걸리고 잘 안 바뀌는 것(시스템 패키지, conda 환경) 먼저, 자주 바뀌는 것은 뒤에.
-#   deno·LatentSync 코드는 따로 단계(tools, latentsync-src)에서 받아 두고 conda 환경 뒤에 복사한다.
+#   deno·VidDub 코드는 따로 단계(tools, viddub-src)에서 받아 두고 conda 환경 뒤에 복사한다.
 #   그래서 이 판들을 올려도 conda 환경은 다시 만들지 않고, 코드만 고치면 마지막 COPY 만 다시 한다.
 
 ARG MINIFORGE_TAG=26.9.4-2
@@ -42,34 +42,32 @@ RUN curl -fsSL -o /tmp/deno.zip \
  && echo "${DENO_SHA256}  /tmp/deno.zip" | sha256sum -c - \
  && unzip -q /tmp/deno.zip -d /usr/local/bin && rm /tmp/deno.zip && deno --version
 
-# ---------------------------------------------------------------- LatentSync 원본 코드(고치지 않음)
-FROM base AS latentsync-src
-ARG LATENTSYNC_COMMIT=a229c3948406bc2cf6eaf4873e662e70c6a04746
-# 가중치는 볼륨 checkpoints 에 받는다. checkpoints_v15 는 볼륨 안 v15 를 가리키게 해서 가중치가 한 볼륨에 모이게 한다.
-RUN mkdir -p /opt/LatentSync \
- && curl -fsSL "https://github.com/bytedance/LatentSync/archive/${LATENTSYNC_COMMIT}.tar.gz" \
-    | tar xz --strip-components=1 -C /opt/LatentSync \
- && mkdir -p /opt/LatentSync/checkpoints/v15 \
- && ln -s checkpoints/v15 /opt/LatentSync/checkpoints_v15
+# ---------------------------------------------------------------- VidDub 코드(고정 커밋 + 장면별 합성 패치)
+FROM base AS viddub-src
+ARG VIDDUB_COMMIT=175ec80a7b02292c0d374f2c9cdc4374cc1efea8
+COPY pipeline/lipsync/viddub/ko-sync-dub.patch /tmp/ko-sync-dub.patch
+# 가중치는 여기 두지 않고 볼륨 cache 의 /data/cache/viddub 에 받는다
+RUN mkdir -p /opt/VidDub \
+ && curl -fsSL "https://github.com/LAW1223/VidDub/archive/${VIDDUB_COMMIT}.tar.gz" \
+    | tar xz --strip-components=1 -C /opt/VidDub \
+ && cd /opt/VidDub \
+ && git apply /tmp/ko-sync-dub.patch \
+ && test -f scripts/infer_shots.py
 
 # ---------------------------------------------------------------- GPU 더빙 전체
 FROM base AS full
 
-# opencv 는 libGL 이 있어야 뜬다. build-essential 은 C/C++ 확장을 컴파일하는 층(latentsync·front)에서만 설치·제거한다.
+# opencv 는 libGL 이 있어야 뜬다. build-essential 은 C/C++ 확장을 컴파일하는 층(front)에서만 설치·제거한다.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
  && rm -rf /var/lib/apt/lists/*
 
-# 1) latentsync 환경(가장 덜 바뀜 — insightface 0.7.3 C++ 빌드를 위해 같은 층에서 build-essential 설치 후 즉시 제거)
-COPY docker/conda/latentsync.yml docker/conda/latentsync-requirements.txt /build/docker/conda/
+# 1) viddub 환경(입모양 합성)
+COPY docker/conda/viddub.yml docker/conda/viddub-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
     --mount=type=cache,target=/opt/conda/pkgs \
-    apt-get update \
- && apt-get install -y --no-install-recommends build-essential \
- && conda env create -f /build/docker/conda/latentsync.yml \
- && conda clean -y --index-cache --tempfiles \
- && apt-get purge -y --auto-remove build-essential \
- && rm -rf /var/lib/apt/lists/*
+    conda env create -f /build/docker/conda/viddub.yml \
+ && conda clean -y --index-cache --tempfiles
 
 # 2) moss 환경(목소리 합성)
 COPY docker/conda/moss.yml docker/conda/moss-requirements.txt /build/docker/conda/
@@ -97,7 +95,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
  && conda clean -y --index-cache --tempfiles \
  && rm -rf /build
 
-# 기본 파이썬은 dub 환경. latentsync·front·moss 환경은 docker/latentsync-python·front-python·moss-python 이
+# 기본 파이썬은 dub 환경. viddub·front·moss 환경은 docker/viddub-python·front-python·moss-python 이
 # 자기 CUDA 라이브러리 경로(LD_LIBRARY_PATH)를 맞춰 끼운 뒤 실행한다(전역 LD_LIBRARY_PATH 는 두지 않아
 # 대화형 conda activate 시 다른 CUDA 판과 충돌하지 않는다).
 # 모델 캐시(HF·torch·RoFormer·WhisperX nltk punkt_tab·models)는 비-root 도 접근 가능한 /data/cache 볼륨에 둔다.
@@ -106,8 +104,9 @@ ENV PATH=/opt/conda/envs/dub/bin:$PATH \
     DUBAPP_CONTAINER=1 \
     DUBAPP_JOBS_DIR=/data/jobs \
     DUBAPP_MODELS_DIR=/data/cache/models \
-    DUBAPP_LATENTSYNC_DIR=/opt/LatentSync \
-    DUBAPP_LATENTSYNC_PY=/usr/local/bin/latentsync-python \
+    DUBAPP_VIDDUB_DIR=/opt/VidDub \
+    DUBAPP_VIDDUB_PY=/usr/local/bin/viddub-python \
+    DUBAPP_VIDDUB_WEIGHTS=/data/cache/viddub \
     DUBAPP_MOSS_PY=/usr/local/bin/moss-python \
     DUBAPP_FRONT_PY=/usr/local/bin/front-python \
     XDG_CACHE_HOME=/data/cache \
@@ -132,9 +131,9 @@ RUN if old_user=$(getent passwd 1000 | cut -d: -f1) && [ -n "$old_user" ] && [ "
  && su - dubapp -c "/opt/conda/bin/conda init bash > /dev/null" \
  && echo "conda activate dub" >> /home/dubapp/.bashrc
 
-# 5) 받아 둔 도구와 LatentSync 코드
+# 5) 받아 둔 도구와 VidDub 코드
 COPY --from=tools /usr/local/bin/deno /usr/local/bin/deno
-COPY --from=latentsync-src /opt/LatentSync /opt/LatentSync
+COPY --from=viddub-src /opt/VidDub /opt/VidDub
 
 # 6) 코드(가장 자주 바뀜). 필요한 폴더만 넣는다(.dockerignore 가 그 안의 비밀·작업 폴더를 한 번 더 뺀다)
 COPY server /app/server
@@ -142,13 +141,13 @@ COPY pipeline /app/pipeline
 COPY extension /app/extension
 COPY docker /app/docker
 # 윈도에서 받은 저장소(줄 끝 CRLF)로 빌드해도 셸 스크립트가 돌게 줄 끝을 고친다
-RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/latentsync-python /app/docker/moss-python /app/docker/front-python \
- && install -m 755 /app/docker/latentsync-python /usr/local/bin/latentsync-python \
+RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/viddub-python /app/docker/moss-python /app/docker/front-python \
+ && install -m 755 /app/docker/viddub-python /usr/local/bin/viddub-python \
  && install -m 755 /app/docker/moss-python /usr/local/bin/moss-python \
  && install -m 755 /app/docker/front-python /usr/local/bin/front-python \
  && chmod 755 /app/docker/entrypoint.sh \
- && mkdir -p /data/jobs /data/cache/models /opt/LatentSync/checkpoints \
- && chown -R dubapp:dubapp /data /opt/LatentSync/checkpoints
+ && mkdir -p /data/jobs /data/cache/models \
+ && chown -R dubapp:dubapp /data
 
 USER dubapp
 EXPOSE 8765

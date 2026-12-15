@@ -1,4 +1,4 @@
-"""worker 와 얼굴 전처리 프로세스 다루기(Windows, 그리고 도커 컨테이너 안의 리눅스).
+"""worker 프로세스 다루기(Windows, 그리고 도커 컨테이너 안의 리눅스).
 
 프로세스 번호(pid)는 금방 다시 쓰이므로 번호만 믿고 종료하면 엉뚱한 프로세스를 죽일 수 있다.
 worker 는 owner.json 에 pid 와 프로세스 생성 시각을 적고, 서버는 둘 다 같을 때만 같은 worker 로 본다.
@@ -110,27 +110,6 @@ def kill_tree(pid: int) -> None:
         pass
 
 
-_DETACHED_PROCESS = 0x00000008
-_CREATE_NEW_PROCESS_GROUP = 0x00000200
-_CREATE_BREAKAWAY_FROM_JOB = 0x01000000
-_CREATE_NO_WINDOW = 0x08000000
-
-
-def spawn_detached(cmd: list[str], log_path: Path, env: dict) -> subprocess.Popen:
-    """실행기·서버와 따로 사는 하위 프로세스(얼굴 전처리). 출력은 log_path 에 덧붙인다.
-    리눅스(컨테이너)는 새 세션으로 띄워 kill_tree 가 그룹째 끄고, 윈도는 창 없이 작업 개체 밖으로 띄운다."""
-    log = open(log_path, "ab")
-    try:
-        common = dict(stdout=log, stderr=subprocess.STDOUT, stdin=subprocess.DEVNULL, env=env, close_fds=True)
-        if not WINDOWS:
-            return subprocess.Popen(cmd, **common, **new_group_kwargs())
-        flags = _DETACHED_PROCESS | _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW
-        try:
-            return subprocess.Popen(cmd, **common, creationflags=flags | _CREATE_BREAKAWAY_FROM_JOB)
-        except OSError:  # 부모가 작업 개체 밖으로 나가는 것을 막아 두었으면 그냥 띄운다
-            return subprocess.Popen(cmd, **common, creationflags=flags)
-    finally:
-        log.close()
 
 
 def gpu_used_mib() -> int | None:

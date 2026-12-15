@@ -1,0 +1,11 @@
+# 'viddub' conda 환경: 입모양 합성(VidDub 2스텝). torch·CUDA 판이 달라 dub 과 환경을 나눈다.
+# 판은 viddub-requirements.txt 에 고정했다(VidDub requirements.txt 기준).
+#   conda env create -f docker/conda/viddub.yml
+name: viddub
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - -r viddub-requirements.txt

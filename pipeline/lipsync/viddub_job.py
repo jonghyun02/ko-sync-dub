@@ -98,38 +98,7 @@ def prepare(job, out):
             fn = f"seg_{int(seg['segment_id']):04d}_synced.wav"
             shutil.copyfile(work / 's5_post_mix' / fn, stage / 's5_post_mix' / fn)
     vocals = worker.build_dub_vocals(stage, st)
-    cache = work / 's6_lipsync/face_cache'
-    done = cache / 'done.json'
-    meta = {}
-    if done.is_file():
-        try:
-            meta = json.loads(done.read_text(encoding='utf-8'))
-        except (OSError, json.JSONDecodeError):
-            meta = {}
-    cached_video = cache / 'video25.mp4'
-    video = stage / 'video25.mp4'
-    src_stat = source.stat()
-    meta_video = str(meta.get('video') or '')
-    same_video = (
-        not meta_video
-        or os.path.normcase(meta_video) == os.path.normcase(str(source.resolve()))
-        or Path(meta_video).name == source.name
-    )
-    if (
-        cached_video.is_file()
-        and same_video
-        and meta.get('video_size') == src_stat.st_size
-        and meta.get('video_mtime_ns') == src_stat.st_mtime_ns
-        and meta.get('video25_bytes') == cached_video.stat().st_size
-        and not meta.get('start')
-        and not meta.get('duration')
-    ):
-        shutil.copyfile(cached_video, video)
-    else:
-        subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', str(source),
-                        '-an', '-r', '25', '-vf', 'scale=trunc(iw/2)*2:trunc(ih/2)*2',
-                        '-c:v', 'libx264', '-crf', '16',
-                        '-pix_fmt', 'yuv420p', str(video)], check=True)
+    video = worker.make_video25(source, stage / 'video25.mp4')
     width, height, count = probe(video)
     target = round(sf.info(mix).duration * 25)
     if abs(sf.info(vocals).duration - sf.info(mix).duration) > .04:
@@ -147,7 +116,7 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--job',required=True,type=Path)
     p.add_argument('--out-dir',required=True,type=Path)
-    p.add_argument('--viddub-root',type=Path,default=ROOT.parent/'VidDub')
+    p.add_argument('--viddub-root',type=Path,default=worker.VIDDUB_DIR)
     p.add_argument('--viddub-python',type=Path)
     p.add_argument('--keep-jaw',action='store_true',
                    help='Keep generated jaw motion in local shot-by-shot inference')
@@ -170,7 +139,10 @@ def main():
         p.error('Output exists. Choose a new directory.')
     raw=args.rendered
     root=args.viddub_root.resolve()
-    exe=args.viddub_python or root/('.venv/Scripts/python.exe' if os.name=='nt' else '.venv/bin/python')
+    bundled = root == worker.VIDDUB_DIR.resolve()
+    exe=args.viddub_python or (worker.VIDDUB_PY if bundled else
+                               root/('.venv/Scripts/python.exe' if os.name=='nt' else '.venv/bin/python'))
+    weights = worker.VIDDUB_WEIGHTS if bundled else root/'weights'
     if raw is not None and not raw.is_file():
         p.error(f'Rendered video not found: {raw}')
     needs_viddub = not args.prepare_only and (args.protect_jaw or args.protect_profile or raw is None)
@@ -186,7 +158,7 @@ def main():
     if args.protect_jaw or args.protect_profile:
         protected=out/'protected.mp4'
         subprocess.run([str(exe),str(Path(__file__).with_name('viddub_protect.py')),
-                        '--root',str(root),'--inputs',str(out/'inputs.json'),
+                        '--root',str(root),'--weight-root',str(weights),'--inputs',str(out/'inputs.json'),
                         '--out',str(protected),
                         *(['--protect-profile'] if args.protect_profile else []),
                         *(['--rendered',str(raw)] if raw else [])],check=True,env=sub_env)
@@ -194,6 +166,7 @@ def main():
     elif raw is None:
         raw=out/'lipsync_raw.mp4'
         subprocess.run([str(exe), str(root/'scripts/infer_shots.py'),
+                        '--model',str(weights/'VidDub'),'--weight-root',str(weights),
                         '--video',info['video'],'--audio',info['vocals'],
                         '--frames',str(info['frames']),'--single-speaker','--out',str(raw),
                         *(['--keep-jaw'] if args.keep_jaw else [])],

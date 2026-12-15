@@ -7,7 +7,7 @@
     audio_utils.py  참고 음성 최적 구간 탐색, 길이 토큰 가드, 활성 발화 라우드니스 정규화
     tts.py          MOSS-TTS 4B 화자 음색 통일·길이 제어 복제 합성
     mix.py          비대칭 헤드룸 1.0x 정렬, 48kHz 타임라인 배치·사이드체인 BGM 더킹·리먹싱
-    lipsync/        LatentSync 1.5 얼굴 전처리·립싱크 (LatentSync 환경에서 실행)
+    lipsync/        VidDub 2스텝 립싱크 패치와 측면 합성 도구 (VidDub 환경에서 실행)
 """
 
 import os

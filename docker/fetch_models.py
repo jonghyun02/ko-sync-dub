@@ -1,11 +1,11 @@
 """컨테이너 첫 실행 때 모델 가중치 받기. 이미 있으면 건너뛰고, 받은 것은 볼륨에 남는다.
 
-    python docker/fetch_models.py --what lipsync   립싱크: LatentSync 1.5 UNet·whisper tiny, VAE, 얼굴 검출(buffalo_l)
+    python docker/fetch_models.py --what lipsync   립싱크: VidDub 2스텝, Wan2.1-VACE 1.3B, whisper-small
     python docker/fetch_models.py --what all       위 + 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo, 정렬 wav2vec2)·
                                                    목소리(MOSS-TTS 4B)·자막 검색(e5)
 
-LatentSync·앞단(분리·받아쓰기) 모델은 그 환경의 파이썬(DUBAPP_LATENTSYNC_PY·DUBAPP_FRONT_PY)으로 받아서,
-실제로 쓰는 라이브러리와 같은 방식·같은 캐시에 둔다.
+VidDub 가중치는 DUBAPP_VIDDUB_WEIGHTS 아래에 VidDub 이 찾는 폴더 이름 그대로 둔다. 앞단(분리·받아쓰기) 모델은 그 환경의
+파이썬(DUBAPP_FRONT_PY)으로 받아서, 실제로 쓰는 라이브러리와 같은 방식·같은 캐시에 둔다.
 """
 
 from __future__ import annotations
@@ -24,14 +24,25 @@ def _env_or(name: str, default: str) -> str:
 
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
-LS_DIR = Path(_env_or("DUBAPP_LATENTSYNC_DIR", "/opt/LatentSync"))
-LS_PY = _env_or("DUBAPP_LATENTSYNC_PY", "/usr/local/bin/latentsync-python")
-LS_REPO = "ByteDance/LatentSync-1.5"
+VIDDUB_WEIGHTS = Path(_env_or("DUBAPP_VIDDUB_WEIGHTS", "/data/cache/viddub"))
+# (폴더, HF 이름, 고정한 커밋, {받을 파일: 바이트 크기}, 함께 받을 작은 파일). 크기는 받다 끊긴 파일을 알아보는 데 쓴다
+VIDDUB_MODELS = (
+    ("VidDub", "AIPeanutman/VidDub", "1d0209596ba8babc185246b5067126ff687316f0",
+     {"dit/diffusion_pytorch_model.safetensors": 2_838_077_384,
+      "vace/diffusion_pytorch_model.safetensors": 1_469_996_840,
+      "audio_adapter/model.safetensors": 1_147_967_620,
+      "config.json": 1_050}, ["*.json", "LICENSE"]),
+    ("Wan2.1-VACE-1.3B", "Wan-AI/Wan2.1-VACE-1.3B", "574e6a744642ce3bee319afc31496b88bde8aac4",
+     {"diffusion_pytorch_model.safetensors": 7_146_067_848,
+      "models_t5_umt5-xxl-enc-bf16.pth": 11_361_920_418,
+      "Wan2.1_VAE.pth": 507_609_880,
+      "google/umt5-xxl/spiece.model": 4_548_313,
+      "google/umt5-xxl/tokenizer.json": 16_837_417}, ["google/umt5-xxl/*", "config.json", "LICENSE.txt"]),
+    ("whisper-small", "openai/whisper-small", "973afd24965f72e36ca33b3055d56a652f456b4d",
+     {"model.safetensors": 966_995_080, "config.json": 1_967}, ["*.json", "merges.txt"]),
+)
 FRONT_PY = _env_or("DUBAPP_FRONT_PY", "/usr/local/bin/front-python")
 SEPARATOR_MODELS = _env_or("DUBAPP_SEPARATOR_MODELS", "/data/cache/audio-separator")
-UNET_BYTES = 5_072_348_184       # latentsync_unet.pt (1.5 기본) 크기
-UNET_MIN_BYTES = 4_000_000_000   # 리비전 변경·손상 감지 하한
-TINY_MIN_BYTES = 70_000_000      # whisper/tiny.pt (~75MB) 손상·빈 파일 감지 하한
 _STRIP_SECRETS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "LANGSMITH_API_KEY")
 
 
@@ -66,75 +77,27 @@ def _snapshot_cached(repo_id: str, *, revision: str | None = None, allow_pattern
         snapshot_download(**kw)
 
 
-def ls_python(code: str) -> None:
-    """latentsync 환경 파이썬으로 짧은 코드를 돌린다(작업 폴더는 LatentSync 저장소: 원본이 상대 경로를 씀)."""
-    subprocess.run([LS_PY, "-c", code], cwd=str(LS_DIR), env=_sub_env(), check=True)
+def _size_mismatch(folder: Path, files: dict[str, int]) -> list[str]:
+    return [name for name, size in files.items()
+            if not (folder / name).is_file() or (folder / name).stat().st_size != size]
 
 
-def fetch_latentsync() -> None:
-    ck = LS_DIR / "checkpoints"  # 볼륨. checkpoints_v15 는 이미지 안에서 checkpoints/v15 를 가리키는 링크
-    unet = ck / "v15" / "latentsync_unet.pt"
-    tiny = ck / "whisper" / "tiny.pt"
-    rev_marker = ck / "v15" / ".revision"
-    rev = _opt_rev("DUBAPP_LATENTSYNC_REVISION")
-    saved_rev = rev_marker.read_text(encoding="utf-8").strip() if rev_marker.is_file() else ""
-    rev_ok = saved_rev == (rev or "")
-    unet_ok = (
-        unet.is_file()
-        and (unet.stat().st_size >= UNET_MIN_BYTES if rev else unet.stat().st_size == UNET_BYTES)
-    )
-    if rev_ok and unet_ok and tiny.is_file() and tiny.stat().st_size >= TINY_MIN_BYTES:
-        log("LatentSync 1.5 가중치 있음")
-        return
-    log("LatentSync 1.5 가중치 받는 중(약 5GB, 처음 한 번)")
-    t = time.time()
-    ls_python(
-        "from huggingface_hub import hf_hub_download as d\n"
-        f"kw = {{'revision': {rev!r}}} if {rev!r} else {{}}\n"
-        f"d({LS_REPO!r}, 'latentsync_unet.pt', local_dir='checkpoints/v15', **kw)\n"
-        f"d({LS_REPO!r}, 'whisper/tiny.pt', local_dir='checkpoints', **kw)\n")
-    if not (unet.is_file() and (unet.stat().st_size >= UNET_MIN_BYTES if rev else unet.stat().st_size == UNET_BYTES)):
-        raise RuntimeError(f"v15/latentsync_unet.pt 크기가 비정상입니다: {unet}")
-    if not (tiny.is_file() and tiny.stat().st_size >= TINY_MIN_BYTES):
-        raise RuntimeError(f"whisper/tiny.pt 크기가 비정상입니다: {tiny}")
-    tmp_rev = rev_marker.with_name(f"{rev_marker.name}.{os.getpid()}.tmp")
-    try:
-        tmp_rev.write_text(rev or "", encoding="utf-8")
-        os.replace(tmp_rev, rev_marker)
-    except BaseException:
-        tmp_rev.unlink(missing_ok=True)
-        raise
-    log(f"LatentSync 1.5 가중치 받음({time.time() - t:.0f}초)")
+def fetch_viddub() -> None:
+    """립싱크(VidDub 2스텝) 가중치. 다 있으면 네트워크에 묻지 않고, 끊겼으면 빠진 파일만 이어 받는다."""
+    from huggingface_hub import snapshot_download
 
-
-def fetch_vae() -> None:
-    """입모양 합성이 쓰는 VAE. diffusers 가 HF 캐시(/data/cache/huggingface, 볼륨)에서 찾는다.
-    캐시에 있으면 네트워크에 묻지 않는다(오프라인으로 켜도 바로 지나감)."""
-    rev = _opt_rev("DUBAPP_VAE_REVISION")
-    ls_python(
-        "from huggingface_hub import snapshot_download as s\n"
-        "kw = dict(repo_id='stabilityai/sd-vae-ft-mse', allow_patterns=['config.json', 'diffusion_pytorch_model.safetensors'])\n"
-        f"if {rev!r}: kw['revision'] = {rev!r}\n"
-        "try:\n"
-        "    s(local_files_only=True, **kw)\n"
-        "except Exception:\n"
-        "    print('[모델] VAE(sd-vae-ft-mse) 받는 중', flush=True)\n"
-        "    s(**kw)\n")
-    log("VAE(sd-vae-ft-mse) 있음")
-
-
-def fetch_buffalo() -> None:
-    buffalo = LS_DIR / "checkpoints" / "auxiliary" / "models" / "buffalo_l"
-    det = buffalo / "det_10g.onnx"
-    lmk = buffalo / "2d106det.onnx"
-    if det.is_file() and det.stat().st_size > 0 and lmk.is_file() and lmk.stat().st_size > 0:
-        log("얼굴 검출(buffalo_l) 있음")
-        return
-    log("얼굴 검출 모델(buffalo_l) 받는 중")
-    ls_python("from insightface.utils import ensure_available as e\n"
-              "e('models', 'buffalo_l', root='checkpoints/auxiliary')\n")
-    if not (det.is_file() and det.stat().st_size > 0 and lmk.is_file() and lmk.stat().st_size > 0):
-        raise RuntimeError(f"buffalo_l 모델 파일이 없거나 비어 있습니다: {buffalo}")
+    for sub, repo, revision, files, extra in VIDDUB_MODELS:
+        folder = VIDDUB_WEIGHTS / sub
+        if not _size_mismatch(folder, files):
+            log(f"{sub} 가중치 있음")
+            continue
+        log(f"{sub} 가중치 받는 중(약 {sum(files.values()) / 1e9:.1f}GB, 처음 한 번)")
+        t = time.time()
+        snapshot_download(repo, revision=revision, local_dir=folder, allow_patterns=[*files, *extra])
+        bad = _size_mismatch(folder, files)
+        if bad:
+            raise RuntimeError(f"{folder} 의 파일이 없거나 크기가 다릅니다: {', '.join(bad)}")
+        log(f"{sub} 가중치 받음({time.time() - t:.0f}초)")
 
 
 def fetch_moss() -> None:
@@ -221,11 +184,7 @@ def main() -> int:
     ap = argparse.ArgumentParser()
     ap.add_argument("--what", choices=["lipsync", "all"], default="lipsync")
     args = ap.parse_args()
-    steps = []
-    if LS_DIR.is_dir():
-        steps += [fetch_latentsync, fetch_vae, fetch_buffalo]
-    else:
-        log(f"LatentSync 가 없는 이미지라 립싱크 모델은 건너뜁니다({LS_DIR}).")
+    steps = [fetch_viddub]
     if args.what == "all":
         steps += [fetch_moss, fetch_embedder, fetch_front_asr, fetch_front_separator]
     ok = True

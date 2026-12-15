@@ -5,7 +5,7 @@
 단계마다 결과를 state.json 에 적어 두고, 다시 돌리면 끝난 단계는 건너뛴다.
 `--from <단계>` 를 주면 그 단계부터 다시 한다(예: 번역 스타일만 바꿔 translate 부터).
 진행 상황은 progress.json 에 쓰고, 서버와 확장이 이 파일을 읽는다.
-단계의 순서·병렬 가지·대본 확인 멈춤은 LangGraph 그래프(job_graph.py)가 정한다.
+단계의 순서·병렬 가지는 LangGraph 그래프(job_graph.py)가 정한다.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -29,25 +30,25 @@ from config import (  # noqa: E402
     MODELS_DIR,
     GPU_BUSY_MIB,
     JOBS_DIR,
-    LATENTSYNC_CKPT,
-    LATENTSYNC_CONFIG,
-    LATENTSYNC_PY,
-    LATENTSYNC_RUNNER,
     STAGE_KEYS,
     STAGES,
+    VIDDUB_DIR,
+    VIDDUB_PY,
+    VIDDUB_SCRIPT,
+    VIDDUB_WEIGHTS,
     YTDLP_CMD,
     YTDLP_FORMAT,
     YTDLP_SORT,
-    latentsync_missing,
     progress_name,
     result_name,
+    viddub_missing,
 )
 
 from jsonio import read_json, replace_file_retry, write_json_atomic  # noqa: E402
 from winproc import clear_owner, gpu_used_mib, process_start_time, write_owner  # noqa: E402
 
 
-# 실행기가 띄우는 다른 환경(앞단·MOSS·LatentSync, 저마다 다른 torch·CUDA)에는 이 프로세스가 도중에 바꾼 환경변수
+# 실행기가 띄우는 다른 환경(앞단·MOSS·VidDub, 저마다 다른 torch·CUDA)에는 이 프로세스가 도중에 바꾼 환경변수
 # (DLL 폴더를 붙인 PATH 등)를 물려주지 않으려고 시작할 때의 환경을 따로 둔다.
 BASE_ENV = dict(os.environ)
 GPU_STAGES = {"separate", "asr", "tts", "lipsync"}
@@ -103,16 +104,13 @@ def lock_job_dir(job_dir: Path):
 # ---------------------------------------------------------------- 진행 상황
 
 class Progress:
-    def __init__(self, job_dir: Path, lipsync: bool, until: str | None = None):
+    def __init__(self, job_dir: Path, lipsync: bool):
         self.path = job_dir / progress_name(lipsync)
         self.stages = [
             {"key": k, "label": label, "weight": w, "status": "pending"}
             for k, label, w in STAGES
             if lipsync or k != "lipsync"
         ]
-        keys = [s["key"] for s in self.stages]
-        # 대본까지만 하는 실행은 그 단계까지를 100% 로 보여 준다
-        self.counted = keys[: keys.index(until) + 1] if until in keys else keys
         self.state = "running"
         self.current: str | None = None
         self.frac = 0.0
@@ -130,9 +128,8 @@ class Progress:
         return self._stage(key)["label"]
 
     def percent(self) -> float:
-        counted = [s for s in self.stages if s["key"] in self.counted]
-        total = sum(s["weight"] for s in counted) or 1
-        acc = sum(s["weight"] for s in counted if s["status"] in ("done", "skipped"))
+        total = sum(s["weight"] for s in self.stages) or 1
+        acc = sum(s["weight"] for s in self.stages if s["status"] in ("done", "skipped"))
         if self.current and self._stage(self.current)["status"] == "running":
             acc += self._stage(self.current)["weight"] * max(0.0, min(1.0, self.frac))
         return round(100.0 * acc / total, 1)
@@ -186,12 +183,6 @@ class Progress:
     def finish(self, result_name: str) -> None:
         with self._lock:
             self.state, self.result, self.current, self.detail = "done", result_name, None, ""
-            self.write()
-
-    def pause(self) -> None:
-        """대본이 나온 뒤 멈춤: 사용자가 대화로 대본을 다듬고 '이어서'를 누르면 이어서 한다."""
-        with self._lock:
-            self.state, self.current, self.detail = "script", None, "대본 확인 대기"
             self.write()
 
 
@@ -325,11 +316,8 @@ def fetch_full_video(job: dict, prog: Progress, *, force: bool = False) -> Path:
 
 
 def stage_download(job: dict, work: Path, st: dict, prog: Progress, *, force: bool = False) -> None:
-    import face_prep
     from pipeline.utils import run_ffmpeg
 
-    # 전체 영상·구간 영상 모두 --from download 로 원본을 다시 받기 전 기존 얼굴 전처리를 먼저 정리한다
-    face_prep.kill(work)
     full = fetch_full_video(job, prog, force=force)
     info_path = full.with_name("source.info.json")
     info = read_json(info_path) if info_path.is_file() else None
@@ -489,7 +477,7 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
         f"→ 고친 줄 {len(log.get('before_fix', {}))}개, 비용 약 ${llm.cost():.4f}")
 
 
-def stage_tts(work: Path, st: dict, device: str, prog: Progress, *, lipsync: bool = True) -> None:
+def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
     """MOSS-TTS 4B 로 대본 전체를 합성한다(pipeline/tts.py 를 MOSS 가상환경에서 띄움).
 
     합성 캐시(work/s4_moss)가 있으면 같은 줄은 다시 생성하지 않는다. device 는 다른 단계와 맞춘 자리(MOSS 는 GPU 만)."""
@@ -509,19 +497,6 @@ def stage_tts(work: Path, st: dict, device: str, prog: Progress, *, lipsync: boo
     lack = moss_missing()
     if lack:
         raise StageError("목소리 합성(MOSS-TTS)이 준비되지 않았습니다. 없음: " + "; ".join(lack))
-    # 대본 확인 동안 띄워 둔 얼굴 전처리가 아직 GPU 를 쓰고 있으면:
-    # lipsync=False 면 불필요하므로 즉시 끄고, lipsync=True 면 끝나길 기다리거나(running) 오래된 전처리(stale)를 끈다.
-    if st.get("input_video"):
-        import face_prep
-
-        if not lipsync:
-            face_prep.kill(work)
-        else:
-            fp = face_prep.state(work, st["input_video"])
-            if fp.get("status") == "running":
-                st["face_prep"] = face_prep_wait(work, st, prog)
-            elif fp.get("status") == "stale" and fp.get("pid"):
-                face_prep.kill(work)
     manifest = load_manifest(work, "translate")
     out = work / "s4_tts"
     out.mkdir(parents=True, exist_ok=True)
@@ -588,29 +563,6 @@ def stage_tts(work: Path, st: dict, device: str, prog: Progress, *, lipsync: boo
     save_manifest(work, "tts", manifest)
 
 
-def face_prep_launch(work: Path, st: dict) -> dict:
-    """얼굴 전처리를 따로 띄운다(face_prep.py, 이미 됐거나 돌고 있으면 그대로). 그래프의 face_prep_start·face_prep 가 부른다."""
-    import face_prep
-
-    env = _non_llm_env(HF_HUB_DISABLE_SYMLINKS_WARNING="1")
-    return face_prep.launch(work, st, env)
-
-
-def face_prep_wait(work: Path, st: dict, prog: Progress | None = None) -> dict:
-    """립싱크 직전: 전처리가 돌고 있으면 끝나기를 기다린다(안 돌았으면 기다리지 않고 립싱크가 직접 계산)."""
-    import face_prep
-
-    if not st.get("input_video"):
-        return {"status": "off"}
-    timeout = max(900.0, 4.0 * float(st.get("duration") or 0))
-
-    def tick(s: dict) -> None:
-        if prog is not None and s.get("frames_total"):
-            prog.update(0.0, f"얼굴 전처리 마무리 기다리는 중 {s.get('frames_done') or 0}/{s['frames_total']}")
-
-    return face_prep.wait(work, st["input_video"], timeout, on_tick=tick)
-
-
 def stage_mix(work: Path, st: dict, prog: Progress) -> None:
     from pipeline.mix import stage5_postprocess_and_mux
 
@@ -661,70 +613,74 @@ def build_dub_vocals(work: Path, st: dict) -> Path:
     return out
 
 
+def make_video25(src: Path, dst: Path) -> Path:
+    """입모양 합성에 넣을 25fps 무음 영상."""
+    from pipeline.utils import run_ffmpeg
+
+    run_ffmpeg(["-i", str(src), "-map", "0:v:0", "-an", "-r", "25", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
+                "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", str(dst)],
+               error_context="25fps 영상 만들기", timeout=None)
+    return dst
+
+
+class ShotProgress:
+    """VidDub infer_shots.py 의 출력에서 지금까지 만든 프레임 수를 읽는다(창 번호는 장면마다 0 부터 다시 센다)."""
+
+    def __init__(self) -> None:
+        self.cuts: list[int] = []
+        self.base = self.done = 0
+
+    def feed(self, line: str) -> bool:
+        if m := re.match(r"Shot boundaries \[([\d, ]+)\]", line):
+            self.cuts = [int(x) for x in m.group(1).split(",")]
+        elif m := re.match(r"Finished shot \d+\.\.(\d+)", line):
+            self.base = self.done = int(m.group(1))
+        elif (m := re.match(r"window \d+: \d+-(\d+)", line)) and self.cuts:
+            # 얼굴이 없는 장면은 출력 없이 넘어가므로 실제보다 적게 잡힐 수 있다. 다음 장면이 끝나면 맞춰진다
+            stop = next((c for c in self.cuts if c > self.base), self.cuts[-1])
+            self.done = max(self.done, min(self.base + int(m.group(1)), stop))
+        else:
+            return False
+        return bool(self.cuts)
+
+
 def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
-    lack = latentsync_missing() + ([] if LATENTSYNC_RUNNER.is_file() else [f"립싱크 실행 도구: {LATENTSYNC_RUNNER}"])
+    """VidDub 2스텝으로 장면마다 입모양을 만든다(VidDub 환경에서 scripts/infer_shots.py 를 띄움).
+
+    얼굴이 잡히지 않은 프레임은 원본 그대로 둔다. 전사가 화자를 나누지 않으므로 한 사람이 말한다고 본다(--single-speaker)."""
+    lack = viddub_missing()
     if lack:
-        raise StageError("입모양(LatentSync) 준비가 안 됐습니다(가중치를 받거나 입모양을 끄고 만드세요. "
+        raise StageError("입모양(VidDub) 준비가 안 됐습니다(가중치를 받거나 입모양을 끄고 만드세요. "
                          "도커는 docker compose logs dub 에서 모델 받기 오류를 봅니다). "
                          "없음: " + "; ".join(lack))
-    # 대본 확인 동안(또는 목소리 합성과 나란히) 따로 돌던 얼굴 전처리가 아직이면 끝나기를 기다린다
-    st["face_prep"] = face_prep_wait(work, st, prog)
-    print(f"[얼굴 전처리] {st['face_prep']}", flush=True)
     prog.update(0.0, "더빙 목소리 트랙 만드는 중")
     vocals = build_dub_vocals(work, st)
-    ls_work = work / "s6_lipsync" / "latentsync"
-    if ls_work.exists():
-        shutil.rmtree(ls_work)
-    ls_work.mkdir(parents=True)
-    ls_out = work / "s6_lipsync" / "lipsync_raw.mp4"
-    import face_prep
+    out_dir = work / "s6_lipsync"
+    prog.update(0.01, "25fps 영상 만드는 중")
+    video = make_video25(Path(st["input_video"]), out_dir / "video25.mp4")
+    ls_out = out_dir / "lipsync_raw.mp4"
+    ls_out.unlink(missing_ok=True)  # 실패했을 때 지난번 결과를 이번 것으로 여기지 않게
+    cmd = [str(VIDDUB_PY), "-X", "utf8", "-u", str(VIDDUB_SCRIPT),
+           "--model", str(VIDDUB_WEIGHTS / "VidDub"), "--weight-root", str(VIDDUB_WEIGHTS),
+           "--video", str(video.resolve()), "--audio", str(vocals.resolve()),
+           "--out", str(ls_out.resolve()), "--single-speaker"]
+    env = _non_llm_env(strip_hf=True, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    shots = ShotProgress()
 
-    # 얼굴 전처리 캐시가 있으면 --face-cache 로 넘긴다(맞지 않으면 실행기가 그 자리에서 계산한다)
-    cache = face_prep.cache_dir(work)
-    use_cache = (cache / "done.json").is_file()
-    cmd = [str(LATENTSYNC_PY), "-u", str(LATENTSYNC_RUNNER),
-           "--video", str(Path(st["input_video"]).resolve()), "--audio", str(vocals.resolve()),
-           "--out", str(ls_out.resolve()), "--work", str(ls_work.resolve()),
-           "--config", LATENTSYNC_CONFIG, "--ckpt", LATENTSYNC_CKPT]
-    if use_cache:
-        cmd += ["--face-cache", str(cache.resolve())]
-    # 작은 화면은 얼굴도 작아서 기준을 낮춘다(360p 강연에서 38%→78%). 세로 영상(쇼츠)은 가로 폭이 짧은 변
-    cmd += face_prep.min_face_args(st)
-    env = _non_llm_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
+    def on_line(line: str) -> None:
+        if shots.feed(line):
+            total = shots.cuts[-1]
+            prog.update(0.05 + 0.95 * shots.done / total, f"프레임 {shots.done}/{total}")
 
-    stop = threading.Event()
-
-    def watch() -> None:
-        p = ls_work / "progress.json"
-        while not stop.wait(2.0):
-            try:
-                d = json.loads(p.read_text(encoding="utf-8"))
-            except Exception:
-                continue
-            tot, done = d.get("frames_total") or 0, d.get("frames_done") or 0
-            if tot:
-                eta = d.get("eta_s")
-                left = f", 남은 시간 약 {max(1, round(eta / 60))}분" if eta else ""
-                prog.update(0.05 + 0.95 * done / tot, f"프레임 {done}/{tot}{left}")
-
-    t = threading.Thread(target=watch, daemon=True)
-    t.start()
-    prog.update(0.02, "LatentSync 1.5 불러오는 중")
-    try:
-        rc = run_streaming(cmd, env=env)
-    finally:
-        stop.set()
-        t.join(timeout=5)
+    prog.update(0.02, "VidDub 불러오는 중")
+    rc = run_streaming(cmd, on_line=on_line, cwd=str(VIDDUB_DIR), env=env)
     if rc != 0 or not ls_out.is_file():
-        raise StageError(f"LatentSync 가 실패했습니다(exit {rc}). 로그를 확인하세요.")
-    try:
-        d = json.loads((ls_work / "progress.json").read_text(encoding="utf-8"))
-        st["lipsync_stats"] = {k: d.get(k) for k in ("frames_total", "frames_synced", "frames_passthrough",
-                                                      "face_cache")}
-    except Exception:
-        pass
+        raise StageError(f"VidDub 이 실패했습니다(exit {rc}). 로그를 확인하세요.")
+    report = read_json(ls_out.with_suffix(".shots.json")) or {}
+    st["lipsync_stats"] = {"frames_total": report.get("frames"), "shots": len(report.get("shots") or []),
+                           "frames_with_face": sum(s.get("valid") or 0 for s in report.get("shots") or [])}
     st["lipsync_video"] = str(ls_out)
-    shutil.rmtree(ls_work, ignore_errors=True)
+    video.unlink(missing_ok=True)
 
 
 def stage_finish(job_dir: Path, st: dict, lipsync: bool) -> str:
@@ -767,8 +723,6 @@ def main() -> int:
     ap.add_argument("--job-dir", required=True, type=Path)
     ap.add_argument("--lipsync", action="store_true")
     ap.add_argument("--from", dest="from_stage", choices=STAGE_KEYS, default=None)
-    ap.add_argument("--until", dest="until_stage", choices=["translate"], default=None,
-                    help="이 단계까지 하고 멈춤(대본 확인용, translate 만 지원)")
     args = ap.parse_args()
 
     from pipeline.utils import configure_windows_console
@@ -816,7 +770,7 @@ def run_job(args, job_dir: Path) -> int:
         write_json_atomic(state_path, st)
     gen = int(st.get("translate_gen", 0))
 
-    prog = Progress(job_dir, args.lipsync, args.until_stage)
+    prog = Progress(job_dir, args.lipsync)
     print(f"작업 {job_dir.name} 시작 | {job['url']} | 구간 {job.get('start')}~{job.get('end')} | "
           f"립싱크 {args.lipsync} | 이미 끝난 단계 {done}", flush=True)
 
@@ -826,29 +780,18 @@ def run_job(args, job_dir: Path) -> int:
     tracing.set_sink(work / "trace.jsonl")
     ctx = job_graph.JobCtx(ns=sys.modules[__name__], job=job, job_dir=job_dir, st=st, prog=prog, gen=gen)
     try:
-        keys = [s["key"] for s in prog.stages]
-        if args.until_stage in keys:  # 멈출 단계까지만 할 일로 본다(대본까지는 GPU 를 짧게만 씀)
-            keys = keys[: keys.index(args.until_stage) + 1]
-        todo = {k for k in keys if k not in done}
+        todo = {s["key"] for s in prog.stages if s["key"] not in done}
         used = gpu_used_mib() if todo & GPU_STAGES else None
         if used is not None and used > GPU_BUSY_MIB:
             raise StageError(f"다른 작업이 GPU 를 쓰고 있습니다(사용 중 {used / 1024:.1f}GB). 끝난 뒤 다시 눌러 주세요.")
 
-        out = job_graph.run(ctx, lipsync=args.lipsync, until=args.until_stage, from_stage=args.from_stage)
+        out = job_graph.run(ctx, lipsync=args.lipsync, from_stage=args.from_stage)
         print(f"[그래프] 지나간 노드: {' → '.join(out['log'])}", flush=True)
-        if out["paused"]:
-            return 0
         prog.finish(st["result"])
         print(f"\n끝: {job_dir / st['result']} ({time.time() - prog.started:.0f}초)", flush=True)
         return 0
     except Exception as e:  # 사용자에게는 한 줄, 로그에는 전체
         traceback.print_exc()
-        try:
-            import face_prep
-
-            face_prep.kill(work)  # 실패 시 분리 실행된 얼굴 전처리가 GPU/CPU 를 붙잡지 않게 정리
-        except Exception:
-            pass
         msg = str(e) if isinstance(e, StageError) else f"{type(e).__name__}: {e}"
         key = ctx.current
         label = prog.label(key) if key else "준비"

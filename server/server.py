@@ -11,11 +11,10 @@ GPU 가 하나라 작업은 한 번에 하나씩 차례로 돌린다. 작업 하
 
 API (POST 는 머리글 X-Dubapp: 1 이 있어야 받는다. 다른 사이트가 몰래 부르는 것을 막음)
   GET  /api/health
-  POST /api/jobs                 {url, start, end, lipsync, force, from, until}
+  POST /api/jobs                 {url, start, end, lipsync, force, from}
   GET  /api/jobs/<id>?lipsync=1
   POST /api/jobs/<id>/cancel     {lipsync}
   GET  /api/jobs/<id>/chat?lipsync=1   대본·대화·상태(사이드 패널, 대본은 보기만)
-  POST /api/jobs/<id>/render     {lipsync}   대본까지 이어서 / 목소리부터 만들기
   GET  /api/videos/<영상id>        이 영상으로 돌린 작업 목록
   GET  /api/videos/<영상id>/chat   시작 전 대화(요구사항 받기)
   POST /api/videos/<영상id>/chat   {message, title, current_time, duration, is_live, platform}
@@ -54,12 +53,11 @@ sys.path.insert(0, str(APP_DIR))
 
 from config import (  # noqa: E402
     BIND, CONTAINER, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, WORKER_SCRIPT, YTDLP_CMD,
-    latentsync_missing, progress_name, result_name)
+    progress_name, result_name, viddub_missing)
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import kill_tree, live_owner, new_group_kwargs, process_start_time  # noqa: E402
 from access import DockerGate, LocalGate  # noqa: E402
 import chat_log  # noqa: E402
-import face_prep  # noqa: E402
 import intake_agent  # noqa: E402
 import llm  # noqa: E402
 import memory  # noqa: E402
@@ -273,7 +271,7 @@ class JobRunner:
         return d
 
     # ------------------------------------------------ 요청
-    def submit(self, body: dict, *, before_wake=None, require_job_idle: bool = False) -> tuple[int, dict]:
+    def submit(self, body: dict, *, before_wake=None) -> tuple[int, dict]:
         vid = youtube_id(str(body.get("url", "")))
         if not vid:
             return 400, {"error": "유튜브(쇼츠 포함) 주소가 아닙니다."}
@@ -310,11 +308,6 @@ class JobRunner:
         if force_val is None:
             return 400, {"error": "force 값이 불리언이 아닙니다."}
         force = force_val or from_stage is not None
-        until = body.get("until")
-        if until not in (None, "translate"):
-            return 400, {"error": "멈출 단계는 translate 만 쓸 수 있습니다."}
-        if from_stage is not None and until is not None and STAGE_KEYS.index(from_stage) > STAGE_KEYS.index(until):
-            return 400, {"error": f"시작 단계({from_stage})가 멈출 단계({until})보다 뒤입니다."}
         job_id = job_id_for(vid, start, end)
         job_dir = JOBS_DIR / job_id
         res_path = job_dir / result_name(lipsync)
@@ -323,15 +316,11 @@ class JobRunner:
         for attempt in range(11):
             retry_sleep = False
             with self.lock:  # 상태 판정·파일 삭제·차례 넣기를 한 번에(두 번 눌러도 한 번만, 중간 끼어들기 차단)
-                if require_job_idle and self.job_in_use(job_id):
-                    return 409, {"error": "이 구간의 더빙을 이미 만드는 중입니다."}
                 st = self.status(job_id, lipsync)
                 if st["state"] in ("running", "queued"):
                     st["note"] = "이미 돌고 있어서 요청을 새로 넣지 않았습니다."
                     return 200, st
                 if st["state"] == "done" and not force:
-                    return 200, st
-                if st["state"] == "script" and until and not force:  # 대본이 이미 나와 기다리는 중
                     return 200, st
                 if force and self.job_in_use(job_id):
                     return 409, {"error": "같은 구간의 이전 작업이 아직 돌고 있습니다. 끝난 뒤 다시 시도하세요."}
@@ -356,7 +345,7 @@ class JobRunner:
                         before_wake(job_dir)
                     key = (job_id, lipsync)
                     self._gen[key] = self._gen.get(key, 0) + 1
-                    self.queue.append((job_id, lipsync, from_stage, until))
+                    self.queue.append((job_id, lipsync, from_stage))
                     st = self.status(job_id, lipsync)
             if not retry_sleep:
                 self.wake.set()
@@ -374,7 +363,6 @@ class JobRunner:
         with self.lock:
             gen_key = self._gen.get(key, 0) + 1
             self._gen[key] = gen_key
-            ls_gen = self._gen.get((job_id, True), 0)
             before = len(self.queue)
             self.queue = deque(q for q in self.queue if (q[0], q[1]) != key)
             mark = len(self.queue) != before
@@ -397,13 +385,6 @@ class JobRunner:
             )
             if still_target:
                 kill_tree(pid_to_kill)
-        if lipsync:
-            # kill_tree 대기 중 새 lipsync=True 세대가 들어오지 않았을 때만 얼굴 전처리를 끈다(ABA 방지)
-            with self.lock:
-                ls_unchanged = self._gen.get((job_id, True), 0) == ls_gen
-            if ls_unchanged and face_prep.kill(job_dir / "work"):
-                print(f"[취소] {job_id} 얼굴 전처리도 껐습니다.", flush=True)
-                mark = True
         if mark:
             with self.lock:
                 # 같은 변형에 새 세대(재요청 등)가 들어오지 않았을 때만 progress 를 canceled 로 기록
@@ -456,31 +437,10 @@ class JobRunner:
 
     def chat_view(self, job_id: str, lipsync: bool) -> dict:
         job_dir = JOBS_DIR / job_id
-        d = chat_log.view(job_dir, (job_dir / result_name(lipsync)).is_file())
+        d = chat_log.view(job_dir)
         d.update(job_id=job_id, lipsync=lipsync, in_use=self.variant_in_use(job_id, lipsync),
                  job=self.status(job_id, lipsync))
         return d
-
-    def render(self, job_id: str, lipsync: bool) -> tuple[int, dict]:
-        """확인한 대본으로 소리·입모양을 만든다. 대본이 바뀌었으면(다시 번역함) 목소리 합성부터, 아니면 남은 단계만 이어서."""
-        job_dir = JOBS_DIR / job_id
-        job = read_json(job_dir / "job.json")
-        if not job:
-            return 404, {"error": "작업이 없습니다."}
-        with self.lock:
-            if self.job_in_use(job_id):
-                return 409, {"error": "이 구간의 더빙을 이미 만드는 중입니다."}
-            url = job.get("url")
-            if not url:
-                return 400, {"error": "작업 메타데이터(job.json)에 영상 주소가 없습니다."}
-            st = read_json(job_dir / "state.json") or {}
-            body = {"url": url, "start": job.get("start", 0), "end": job.get("end"), "lipsync": lipsync}
-            if not chat_log.script_ready(job_dir):
-                body["until"] = "translate"  # 대본이 아직 없으면(앞 단계 실패 등) 대본까지 이어서 하고 다시 멈춘다
-            elif chat_log.script_changed_since_tts(job_dir) or "tts" not in (st.get("done") or []):
-                body["from"] = "tts"
-        # self.lock 을 푼 뒤 submit(require_job_idle=True) 호출: 잠금 중 파일 해제 대기가 다른 요청을 막지 않는다
-        return self.submit(body, require_job_idle=True)
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -497,12 +457,12 @@ class JobRunner:
             with self.lock:
                 if self.current or not self.queue:
                     continue
-                job_id, lipsync, from_stage, until = self.queue.popleft()
+                job_id, lipsync, from_stage = self.queue.popleft()
                 self._run_id += 1
                 run_id = self._run_id
                 self.current, self.canceled = (job_id, lipsync), False
             try:
-                self._run(job_id, lipsync, from_stage, until, run_id)
+                self._run(job_id, lipsync, from_stage, run_id)
             except Exception as e:  # 이 스레드가 죽으면 이후 작업이 영영 대기라서 여기서 막는다
                 traceback.print_exc()
                 try:
@@ -517,8 +477,7 @@ class JobRunner:
                     self.current, self.proc, self._proc_start = None, None, None
                 self.wake.set()
 
-    def _run(self, job_id: str, lipsync: bool, from_stage: str | None, until: str | None = None,
-             run_id: int = 0) -> None:
+    def _run(self, job_id: str, lipsync: bool, from_stage: str | None, run_id: int = 0) -> None:
         job_dir = JOBS_DIR / job_id
         prog = job_dir / progress_name(lipsync)
         busy_msg = "같은 구간의 이전 작업이 아직 돌고 있습니다(서버를 다시 켜기 전부터). 끝난 뒤 다시 눌러 주세요."
@@ -542,8 +501,6 @@ class JobRunner:
             cmd.append("--lipsync")
         if from_stage:
             cmd += ["--from", from_stage]
-        if until:
-            cmd += ["--until", until]
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
         env.pop("CLAUDECODE", None)
         log_path = job_dir / "log.txt"
@@ -600,14 +557,10 @@ class JobRunner:
         self._announce(job_id, lipsync, d)
 
     def _announce(self, job_id: str, lipsync: bool, d: dict) -> None:
-        """작업이 멈추거나 끝나면 대화창에 알린다(사이드 패널이 처음부터 끝까지 대화로 이어지게)."""
+        """작업이 끝나거나 멈추면 대화창에 알린다(사이드 패널이 처음부터 끝까지 대화로 이어지게)."""
         job_dir = JOBS_DIR / job_id
         state = d.get("state")
-        if state == "script":
-            n = len(chat_log.load_script(job_dir) or [])
-            text = (f"대본이 나왔어요({n}줄). 줄을 누르면 그 위치를 들어 볼 수 있어요. "
-                    "확인하셨으면 '이어서'를 눌러 목소리 합성을 시작하세요.")
-        elif state == "done":
+        if state == "done":
             text = f"더빙을 다 만들었어요(입모양 {'O' if lipsync else 'X'}). 아래 '결과 보기'로 볼 수 있어요."
             failed = (read_json(job_dir / "state.json") or {}).get("tts_failed") or []
             if failed:  # MOSS-TTS 가 세 번 다 빈 소리를 낸 줄(짧은 무음으로 채움)
@@ -667,9 +620,8 @@ class JobRunner:
             if out["action"] != "start":
                 chat_log.append_message(d, msg)
                 return
-            job_id = job_id_for(vid, out["start"], out["end"])
             body = {"url": video_url(vid), "start": out["start"], "end": out["end"],
-                    "lipsync": out["lipsync"], "until": "translate"}
+                    "lipsync": out["lipsync"]}
             msg["request"] = {k: out[k] for k in ("start", "end", "lipsync")}
             moved = False
 
@@ -696,8 +648,6 @@ class JobRunner:
             except Exception as e:  # noqa: BLE001  기억 실패로 시작을 막지 않는다
                 print(f"[기억] 저장 실패: {e}", flush=True)
             if not moved:
-                if st.get("state") == "script":
-                    msg["note"] = "이 구간은 대본이 이미 있어서 그 대본으로 이어 가요."
                 chat_log.append_message(d, msg)
                 intake_agent.move_to_job(vid, JOBS_DIR / st["job_id"], {"job_id": st["job_id"], "lipsync": out["lipsync"]})
             print(f"[시작 대화] {vid} → {st['job_id']} 립싱크={out['lipsync']}", flush=True)
@@ -991,12 +941,6 @@ class Handler(BaseHTTPRequestHandler):
             if ls is None:
                 return self._send_json(400, {"error": "lipsync 값이 불리언이 아닙니다."})
             return self._send_json(200, RUNNER.cancel(parts[2], ls))
-        if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "render" and JOB_ID_RE.match(parts[2]):
-            ls = _parse_bool(body.get("lipsync", True))
-            if ls is None:
-                return self._send_json(400, {"error": "lipsync 값이 불리언이 아닙니다."})
-            code, data = RUNNER.render(parts[2], ls)
-            return self._send_json(code, data)
         self._send_json(404, {"error": "없는 주소"})
 
     def _send_file(self, path: Path, head: bool, download_name: str | None = None,
@@ -1085,10 +1029,10 @@ def main() -> None:
     if missing:
         print(f"[경고] PATH 에서 찾지 못한 도구: {', '.join(missing)}"
               + ("" if CONTAINER else " (ffmpeg·yt-dlp 를 설치하거나 도커로 실행하세요)"))
-    ls_missing = latentsync_missing()
+    ls_missing = viddub_missing()
     if ls_missing:
-        print("[경고] 입모양(LatentSync) 준비가 안 됐습니다. 입모양 없는 더빙은 됩니다."
-              + ("" if CONTAINER else " 입모양까지 하려면 도커로 실행하거나 DUBAPP_LATENTSYNC_DIR 에 LatentSync 1.5 를 지정하세요."))
+        print("[경고] 입모양(VidDub) 준비가 안 됐습니다. 입모양 없는 더빙은 됩니다."
+              + ("" if CONTAINER else " 입모양까지 하려면 도커로 실행하거나 DUBAPP_VIDDUB_DIR 에 VidDub 을 지정하세요."))
         for m in ls_missing:
             print(f"    없음: {m}")
     RUNNER = JobRunner()

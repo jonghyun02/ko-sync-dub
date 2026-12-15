@@ -1,6 +1,6 @@
 """립싱크 전에 얼굴 전처리(InsightFace 검출·랜드마크·정렬 잘라내기)만 미리 해 두는 도구.
 
-더빙 대본을 사람이 보는 동안 뒤에서 돌려 두면, 나중에 run_long.py --face-cache 가
+소리를 섞는 동안 뒤에서 돌려 두면, 나중에 run_long.py --face-cache 가
 얼굴을 다시 찾지 않고 이 결과를 그대로 쓴다. UNet·VAE·Whisper 는 올리지 않는다.
 
 쓰는 법(LatentSync 가상환경 파이썬으로. 저장소 위치는 환경변수 LATENTSYNC_DIR(서버가 넘겨 줌), 없으면 이 저장소의 third_party\\LatentSync. 도구가 그 폴더로 옮겨 가서 돌므로 파일 경로는 절대 경로로 준다)

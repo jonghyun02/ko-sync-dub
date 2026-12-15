@@ -119,7 +119,7 @@
   }
 
   function setBtn(st) {
-    ui.btn.classList.remove('is-busy', 'is-done', 'is-error', 'is-script');
+    ui.btn.classList.remove('is-busy', 'is-done', 'is-error');
     const state = st?.state;
     let tip = OPEN_TIP;
     if (state === 'running' || state === 'queued') {
@@ -127,9 +127,6 @@
       const pct = state === 'queued' ? null : Math.round(st.percent || 0);
       const making = (st.stages || []).some((s) => s.key === 'tts' && s.status !== 'pending');
       tip = pct == null ? '더빙 대기 중' : `${making ? '더빙 만드는 중' : '대본 만드는 중'} ${pct}%`;
-    } else if (state === 'script') {
-      ui.btn.classList.add('is-script');
-      tip = '대본까지 만들고 멈춤';
     } else if (state === 'done') {
       ui.btn.classList.add('is-done');
       tip = '더빙 완료';
@@ -379,7 +376,7 @@
     const r = await api('GET', `/api/videos/${vid}`);
     if (!r.ok || S.navSeq !== navSeq || S.vid !== vid || S.kind !== kind || S.job) return;
     const jobs = r.data.jobs || [];
-    const live = jobs.find((j) => j.state === 'running' || j.state === 'queued') || jobs.find((j) => j.state === 'script');
+    const live = jobs.find((j) => j.state === 'running' || j.state === 'queued');
     if (live) attach(live);
   }
 

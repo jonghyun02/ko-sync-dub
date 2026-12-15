@@ -1,6 +1,6 @@
 // 사이드 패널(더빙 창). 대본 보여 주기와 결과 버튼 셋만 한다(요구사항 대화·입력칸 없음).
 // 1) 시작 전: 가운데 마이크와 선택(구간: 영상 전체 또는 일부분의 시작·끝, 입모양 맞추기)이 있다.
-//    마이크를 누르면 고른 대로 지금 영상을 더빙한다. 대본 확인에서 멈추지 않고 끝까지 간다.
+//    마이크를 누르면 고른 대로 지금 영상을 더빙한다. 멈추지 않고 끝까지 간다.
 // 2) 진행: 받기·분리·받아쓰기·번역 진행률을 보여 주다가 번역이 끝나면 대본을 보여 준다(보기만, 줄을 누르면 영상이 그 위치로).
 // 3) 끝: 아래 버튼(영상 위, 새 탭, 자막)이 켜진다. 다 만들기 전에는 꺼져 있다.
 // 서버는 이 PC 의 더빙 서버(settings.js). 끝나면 결과 재생 화면을 새 탭으로도 연다(설정 화면에서 끌 수 있음).
@@ -245,7 +245,7 @@ function renderJob() {
   const cancelingHere = isCancelingHere();
   const active = isActive(v) || startingHere;
   const done = !!v && !active && st.state === 'done';
-  const stopped = !!v && !active && !done;  // 멈춤·취소, 또는 예전 방식으로 대본에서 멈춘 작업
+  const stopped = !!v && !active && !done;  // 멈춤·취소
   $('head').hidden = false;
   $('opts').hidden = true;
   $('title').textContent = v?.title || P.job.title || P.job.id;
@@ -260,7 +260,6 @@ function renderJob() {
   else if (!v) text = '불러오는 중…';
   else if (active) ({ text, pct } = progressOf(v));
   else if (done) text = '더빙을 다 만들었어요.';
-  else if (st.state === 'script') [text, cls] = ['대본까지 만들고 멈춘 작업이에요. 이어서 만들 수 있어요.', 'warn'];
   else if (st.state === 'canceled') [text, cls] = [st.error || '취소했습니다.', 'warn'];
   else if (st.state === 'new') [text, cls] = ['저장된 작업 기록이 없어요. 다시 시작할 수 있어요.', 'warn'];
   else [text, cls] = [st.error || '만들다 멈췄어요.', 'err'];

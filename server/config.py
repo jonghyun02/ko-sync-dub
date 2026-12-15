@@ -112,21 +112,14 @@ YTDLP_SORT = "res:1080"
 THIRD_PARTY_DIR = REPO_DIR / "third_party"
 FFMPEG_DIR = THIRD_PARTY_DIR / "ffmpeg" / "bin"
 
-# 립싱크: LatentSync 1.5 (팀 비교 보고서에서 채택, VRAM 약 3.6GB)
-# 도커 이미지는 /opt/LatentSync 와 conda 환경 latentsync 를 DUBAPP_LATENTSYNC_DIR·DUBAPP_LATENTSYNC_PY 로 준다.
-# 아래 기본값은 도커 없이 직접 돌릴 때 third_party\LatentSync 에 두는 자리.
-LATENTSYNC_DIR = _repo_path(_env_str("DUBAPP_LATENTSYNC_DIR", str(THIRD_PARTY_DIR / "LatentSync")))
-LATENTSYNC_PY = _repo_path(_env_str("DUBAPP_LATENTSYNC_PY", str(LATENTSYNC_DIR / ".venv" / "Scripts" / "python.exe")))
-LIPSYNC_TOOLS = PIPELINE_DIR / "lipsync"
-LATENTSYNC_RUNNER = _repo_path(_env_str("DUBAPP_LATENTSYNC_RUNNER", str(LIPSYNC_TOOLS / "run_long.py")))
-# 얼굴 전처리만 따로(대본 확인 동안 미리) 하는 도구. 그 캐시는 run_long.py --face-cache 가 받아 쓴다
-LATENTSYNC_PREP = _repo_path(_env_str("DUBAPP_LATENTSYNC_PREP", str(LIPSYNC_TOOLS / "prep_faces.py")))
-LATENTSYNC_CONFIG = "configs/unet/stage2.yaml"
-LATENTSYNC_CKPT = "checkpoints_v15/latentsync_unet.pt"
-# 립싱크 실행 도구(pipeline/lipsync)는 LatentSync 폴더로 옮겨 가서 도는데, 그 위치를 이 환경변수로 받는다.
-# worker·face_prep 가 띄우는 하위 프로세스가 물려받도록 여기서 정해 둔다(밖에서 준 LATENTSYNC_DIR 은 이 값으로 덮어씀,
-# 위치는 DUBAPP_LATENTSYNC_DIR 로만 바꾼다).
-os.environ["LATENTSYNC_DIR"] = str(LATENTSYNC_DIR)
+# 립싱크: VidDub 2스텝(공개 모델의 스텝 수가 2로 고정돼 있어 따로 정하지 않는다). 장면별로 도는 scripts/infer_shots.py 는
+# pipeline/lipsync/viddub/ko-sync-dub.patch 로 더한 것이다. 도커 이미지는 /opt/VidDub, conda 환경 viddub, 볼륨의 가중치 폴더를
+# DUBAPP_VIDDUB_* 로 준다. 아래 기본값은 도커 없이 직접 돌릴 때 저장소 옆 폴더(../VidDub)에 둔 것을 찾는다.
+VIDDUB_DIR = _repo_path(_env_str("DUBAPP_VIDDUB_DIR", str(REPO_DIR.parent / "VidDub")))
+VIDDUB_PY = _repo_path(_env_str("DUBAPP_VIDDUB_PY", str(
+    VIDDUB_DIR / ".venv" / ("Scripts/python.exe" if os.name == "nt" else "bin/python"))))
+VIDDUB_WEIGHTS = _repo_path(_env_str("DUBAPP_VIDDUB_WEIGHTS", str(VIDDUB_DIR / "weights")))
+VIDDUB_SCRIPT = VIDDUB_DIR / "scripts" / "infer_shots.py"
 
 
 # 앞단(분리·받아쓰기): Mel-Band RoFormer(audio-separator) + WhisperX large-v3-turbo·낱말 정렬. whisperx 가 torch 2.8 을
@@ -177,13 +170,17 @@ def moss_missing() -> list[str]:
     return [f"{name}: {path}" for name, path in need.items() if not Path(path).exists()]
 
 
-def latentsync_missing() -> list[str]:
+def viddub_missing() -> list[str]:
     """립싱크에 필요한데 없는 것(없으면 입모양 단계에서 멈춤). 도커는 컨테이너 시작 때 가중치를 받는다."""
+    vace = VIDDUB_WEIGHTS / "Wan2.1-VACE-1.3B"
     need = {
-        "LatentSync 가상환경 파이썬": LATENTSYNC_PY,
-        "LatentSync 코드": LATENTSYNC_DIR / "latentsync",
-        "LatentSync 1.5 가중치": LATENTSYNC_DIR / LATENTSYNC_CKPT,
-        "Whisper tiny 가중치": LATENTSYNC_DIR / "checkpoints" / "whisper" / "tiny.pt",
+        "VidDub 가상환경 파이썬": VIDDUB_PY,
+        "VidDub 코드(패치 적용)": VIDDUB_SCRIPT,
+        "VidDub 가중치": VIDDUB_WEIGHTS / "VidDub" / "dit" / "diffusion_pytorch_model.safetensors",
+        "Wan2.1-VACE 가중치": vace / "diffusion_pytorch_model.safetensors",
+        "Wan2.1 VAE 가중치": vace / "Wan2.1_VAE.pth",
+        "umt5-xxl 가중치": vace / "models_t5_umt5-xxl-enc-bf16.pth",
+        "Whisper small 가중치": VIDDUB_WEIGHTS / "whisper-small" / "model.safetensors",
     }
     return [f"{name}: {path}" for name, path in need.items() if not path.exists()]
 
