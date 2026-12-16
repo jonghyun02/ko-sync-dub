@@ -3,15 +3,14 @@ dubapp 설치(윈도 + NVIDIA GPU). 저장소를 받은 그대로 한 번 실행
 이미 된 것은 확인만 하고 건너뛰므로 중간에 끊겨도 다시 실행하면 이어서 한다. 다 끝나면 third_party\.setup_ok 를 쓴다.
 
   1. 파이썬 3.11 64비트(없으면 winget 으로 설치)
-  2. 저장소 가상환경(.venv): torch cu128, 서버·번역·섞기 패키지 (pipeline\requirements.txt,
-     constraints-dubpipe.txt 의 검증한 판으로 고정)
-  3. 에이전트 패키지(LangChain, LangGraph, MCP, BM25, sentence-transformers), uv, deno, 최신 yt-dlp
+  2. 저장소 가상환경(.venv): torch cu128, 서버·번역·섞기 패키지 (docker\conda\dub-requirements.txt)
+  3. uv, deno, 최신 yt-dlp
   4. ffmpeg(PATH 에 없으면 third_party\ffmpeg 에 받음)
   5. LatentSync 1.5(third_party\LatentSync): 코드(고정 커밋), 파이썬 3.10 가상환경, torch cu121, 패키지, 가중치
   6. 앞단 가상환경(third_party\front\.venv): torch 2.8.0 cu128, WhisperX 3.8.6, audio-separator(Mel-Band RoFormer)
-     (docker\conda\front-requirements.txt)
+     (docker\conda\front-requirements.txt + constraints-front.txt)
   7. MOSS-TTS 4B 가상환경(third_party\MOSS-TTS\.venv): torch 2.9.1 cu128, transformers 5.0.0 (docker\conda\moss-requirements.txt)
-  8. claude CLI 확인(설치·로그인은 사람이 함)
+  8. Claude API 키(ANTHROPIC_API_KEY) 확인
 
 받는 양은 처음에 약 25GB 이상(가상환경 넷의 파이썬 패키지, 그중 앞단 환경이 설치 뒤 약 8GB, LatentSync 가중치 약 5GB, ffmpeg 약 0.2GB).
 pip·uv 내려받기 캐시도 third_party 아래(.pip-cache, .uv-cache)에 두어 C: 가 아닌 저장소 드라이브를 쓴다.
@@ -36,14 +35,11 @@ $SetupVersion = 5   # 설치 단계가 바뀌면 올린다(2_run_dub_server.cmd 
 $Here = $PSScriptRoot                  # windows-local\scripts: 이 설치에만 쓰는 고정 목록·휠·마무리 스크립트
 $Win = Split-Path -Parent $Here       # windows-local: 실행 파일(.cmd)
 $Repo = Split-Path -Parent $Win
-$App = Join-Path $Repo 'server'
 $Third = Join-Path $Repo 'third_party'
 $SetupOk = Join-Path $Third '.setup_ok'
 $Venv = Join-Path $Repo '.venv'
 $DubPy = Join-Path $Venv 'Scripts\python.exe'
 $DubScripts = Join-Path $Venv 'Scripts'
-$TorchCu128 = 'https://download.pytorch.org/whl/cu128'
-$DubConstraints = Join-Path $Here 'constraints-dubpipe.txt'
 $LsCommit = 'a229c3948406bc2cf6eaf4873e662e70c6a04746'   # bytedance/LatentSync, 2026-12-01 에 설치해 검증한 판
 $TorchCu121 = 'https://download.pytorch.org/whl/cu121'
 $UvVersion = '0.13.13'
@@ -218,10 +214,6 @@ try {
     if ($encoders -notmatch '\slibx264\s') {
         Fail "PATH 의 ffmpeg 에 libx264 인코더가 없습니다(립싱크·결과 영상에 필요): $ff  이 ffmpeg 를 PATH 에서 빼고 setup 을 다시 실행하면 libx264 가 든 빌드를 third_party\ffmpeg 에 받습니다."
     }
-    $filters = & $ff -hide_banner -filters 2>$null | Out-String
-    if ($filters -notmatch '\srubberband\s') {
-        Warn "이 ffmpeg 에는 rubberband 필터가 없어 길이 맞추기가 atempo 로 대신합니다(음질이 조금 다름): $ff"
-    }
 
     # ------------------------------------------------------------------ LatentSync 1.5
     Step 'LatentSync 1.5(입모양)'
@@ -350,9 +342,9 @@ try {
     }
 
     # ------------------------------------------------------------------ API 키
-    Step 'LLM API 키(번역·대화 에이전트)'
-    if ($env:ANTHROPIC_API_KEY -or $env:OPENAI_API_KEY) { Ok '키 있음' } else {
-        Warn 'ANTHROPIC_API_KEY 나 OPENAI_API_KEY 가 없습니다. 저장소 루트 .env 에 넣으세요(local.cmd 가 읽음).'
+    Step 'Claude API 키(번역·대화 에이전트)'
+    if ($env:ANTHROPIC_API_KEY) { Ok 'ANTHROPIC_API_KEY 있음' } else {
+        Warn 'ANTHROPIC_API_KEY 가 없습니다. windows-local\local.cmd 에 set "ANTHROPIC_API_KEY=..." 를 적거나 환경변수에 넣으세요.'
     }
 
     # ------------------------------------------------------------------ 끝

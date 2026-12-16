@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
-# 파이프라인 폴더(pipeline/)
-BASE_DIR = Path(__file__).resolve().parent
-
 WORKSPACE_SUBDIRS = [
     "input",
     "s0_media",
@@ -26,9 +21,6 @@ SEPARATOR_MODEL = "vocals_mel_band_roformer.ckpt"   # Kimberley Jensen 의 보�
 ASR_MODEL = "large-v3-turbo"   # faster-whisper 가 mobiuslabsgmbh/faster-whisper-large-v3-turbo 로 받음
 ASR_LANGUAGE = "en"
 ASR_BATCH = 16
-
-MIN_SEG_REF_SEC = 1.5
-MIN_SEG_SNR_DB = 12.0
 
 # MOSS-TTS v1.5 기본 샘플링·음색 통일 설정 (moss-tts-service A/B 검증값)
 MOSS_DEFAULT_TEMPERATURE = 1.4

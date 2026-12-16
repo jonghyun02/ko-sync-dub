@@ -4,6 +4,9 @@ rem 1_install_dubapp.cmd and 2_run_dub_server.cmd read it before anything else.
 rem cmd reads this file in the console code page, not UTF-8: keep paths in plain ASCII, or save the file
 rem as ANSI in Notepad if a path has Korean letters (a UTF-8 file turns them into broken characters).
 
+rem Claude API key (required for translation and intake agent; Windows local does not read .env):
+rem set "ANTHROPIC_API_KEY=sk-ant-..."
+
 rem LatentSync already installed somewhere else (setup then only fills in what is missing there):
 rem set "DUBAPP_LATENTSYNC_DIR=D:\path\to\LatentSync"
 

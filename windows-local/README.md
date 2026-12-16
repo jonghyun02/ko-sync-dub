@@ -14,7 +14,7 @@
 | `scripts\setup.ps1` | 설치 본체(1번이 부름) |
 | `scripts\tailscale_firewall.ps1` | 방화벽 규칙 본체 |
 | `scripts\setup_latentsync.py` | LatentSync 가중치 받기·불러오기 점검(setup.ps1 이 부름) |
-| `scripts\constraints-dubpipe.txt` | dubpipe 가상환경 판 고정(pip `PIP_CONSTRAINT`) |
+| `scripts\constraints-front.txt` | 앞단 가상환경 판 고정(`uv pip --constraint`) |
 | `scripts\constraints-torch.txt`, `scripts\requirements-latentsync.txt` | LatentSync 가상환경 판 고정 |
 | `scripts\insightface-0.7.3-cp310-cp310-win_amd64.whl` | 윈도용 insightface 휠(C++ 빌드 도구 없이 설치) |
 
@@ -26,16 +26,16 @@
 
 0. **받을 자리**: `C:\dub` 처럼 짧은 로컬 경로에 저장소를 둔다. 설치물이 30GB 가 넘어서 OneDrive 폴더(바탕 화면·문서)는 피하고, LatentSync 가상환경 안 경로가 길어서 저장소 경로는 90자 안쪽이 안전하다. 경로에 한글·공백·`( )` 는 되지만 `[ ]` 는 안 된다(GPU 라이브러리 cuDNN 9 가 DLL 을 불러오지 못해 목소리 분리에서 멈춤, 1번·2번이 처음에 알려 주고 멈춘다).
 1. **설치**: `1_install_dubapp.cmd` 를 더블클릭한다(처음 25GB 넘게 받음, 첫 더빙 때 MOSS 모델 16GB·WhisperX 약 3GB·RoFormer 약 0.9GB 더). 모든 단계가 끝나야 `third_party\.setup_ok` 에 설치 판 번호가 적히고, `2_run_dub_server.cmd` 는 이 표시가 없거나 판 번호가 옛것이면 설치부터 부른다. pip·uv 내려받기 캐시도 `third_party\.pip-cache`·`.uv-cache` 에 두어 저장소가 있는 드라이브를 쓴다(설치 뒤 지워도 됨).
-   - 파이썬 3.11 64비트(없으면 winget 으로 설치), 저장소 가상환경 `.venv`(torch cu128, 서버·번역·섞기). `pipeline\requirements.txt` 는 버전이 열려 있어서 이 PC 에서 끝까지 돈 판을 `scripts\constraints-dubpipe.txt` 로 묶어 설치한다
-   - 앞단(분리·받아쓰기): `third_party\front\.venv` 에 파이썬 3.11 가상환경(uv)과 `pipeline\requirements-front.txt`(torch 2.8.0 cu128, WhisperX 3.8.6, audio-separator 0.49.1). WhisperX large-v3(약 3GB)는 첫 받아쓰기 때 HF 캐시로, RoFormer 모델(약 0.9GB)은 첫 분리 때 `models\audio-separator` 에 받는다. 이미 만든 환경이 있으면 `local.cmd` 에 `DUBAPP_FRONT_PY` 를 적는다
-   - MOSS-TTS 4B(목소리 합성): `third_party\MOSS-TTS\.venv` 에 파이썬 3.12 가상환경(uv)과 `pipeline\requirements-moss.txt`(torch 2.9.1 cu128, transformers 5.0.0). 모델(약 16GB)은 첫 합성 때 HF 캐시로 받는다. 이미 받아 둔 가중치·가상환경이 있으면 `local.cmd` 에 `DUBAPP_MOSS_MODEL`·`DUBAPP_MOSS_CODEC`(폴더)·`DUBAPP_MOSS_PY` 를 적는다
-   - 에이전트 패키지(`server\requirements-agent.txt`, sentence-transformers), uv, deno(yt-dlp 가 유튜브를 풀 때 쓰는 JS 런타임), 최신 yt-dlp(dubapp 은 PATH 의 yt-dlp 보다 이것을 `python -m yt_dlp` 로 먼저 씀)
+   - 파이썬 3.11 64비트(없으면 winget 으로 설치), 저장소 가상환경 `.venv`(torch cu128, 서버·번역·섞기, `docker\conda\dub-requirements.txt`)
+   - 앞단(분리·받아쓰기): `third_party\front\.venv` 에 파이썬 3.11 가상환경(uv)과 `docker\conda\front-requirements.txt` + `scripts\constraints-front.txt`(torch 2.8.0 cu128, WhisperX 3.8.6, audio-separator 0.49.1). WhisperX large-v3-turbo 는 첫 받아쓰기 때 HF 캐시로, RoFormer 모델(약 0.9GB)은 첫 분리 때 `models\audio-separator` 에 받는다. 이미 만든 환경이 있으면 `local.cmd` 에 `DUBAPP_FRONT_PY` 를 적는다
+   - MOSS-TTS 4B(목소리 합성): `third_party\MOSS-TTS\.venv` 에 파이썬 3.12 가상환경(uv)과 `docker\conda\moss-requirements.txt`(torch 2.9.1 cu128, transformers 5.0.0). 모델(약 16GB)은 첫 합성 때 HF 캐시로 받는다. 이미 받아 둔 가중치·가상환경이 있으면 `local.cmd` 에 `DUBAPP_MOSS_MODEL`·`DUBAPP_MOSS_CODEC`(폴더)·`DUBAPP_MOSS_PY` 를 적는다
+   - 도구: uv, deno(yt-dlp 가 유튜브를 풀 때 쓰는 JS 런타임), 최신 yt-dlp(dubapp 은 PATH 의 yt-dlp 보다 이것을 `python -m yt_dlp` 로 먼저 씀)
    - ffmpeg: PATH 에 없으면 `third_party\ffmpeg` 에 받는다(FFmpeg-Builds 의 n8.1 GPL 빌드, rubberband·libx264 포함). PATH 의 ffmpeg 에 libx264 가 없으면 PATH 에서 빼라는 안내와 함께 멈춘다
    - LatentSync 1.5: `third_party\LatentSync` 에 코드(bytedance/LatentSync 고정 커밋 a229c39), 파이썬 3.10 가상환경(uv), torch 2.5.1 cu121(`scripts\constraints-torch.txt`), `scripts\requirements-latentsync.txt`, insightface, 가중치(HF `ByteDance/LatentSync-1.5`, VAE `stabilityai/sd-vae-ft-mse`, 둘 다 커밋 고정, InsightFace buffalo_l 다섯 파일 크기 확인)
    - insightface 0.7.3 은 PyPI 에 소스만 있어 C++ 빌드 도구가 필요하다. 그래서 `pip wheel insightface==0.7.3 --no-deps`(파이썬 3.10, VS 2022 C++ 도구)로 빌드한 휠을 `scripts\` 에 두고, 설치가 sha256(`fe2fa6d5…c189`)을 확인한 뒤 넣는다.
    - LatentSync 를 이미 다른 곳에 설치했으면 `local.cmd.example` 을 `local.cmd` 로 복사해 `DUBAPP_LATENTSYNC_DIR`(가상환경이 그 안 `.venv` 가 아니면 `DUBAPP_LATENTSYNC_PY` 도)을 적는다(cmd 가 읽는 파일이라 경로는 영문으로, 한글이면 메모장에서 ANSI 로 저장). 설치는 그 폴더에 빠진 것만 채운다.
    - 새로 설치한 윈도에서 torch 가 DLL 을 못 찾는다고 하면 Microsoft Visual C++ 2015-2022 재배포 패키지(x64)를 설치한다.
-2. **claude 로그인**: 없으면 PowerShell 에서 `irm https://claude.ai/install.ps1 | iex` 로 설치하고 `claude` 를 한 번 실행해 로그인한다. 설치가 끝에 있는지 알려 준다.
+2. **Claude API 키 설정**: `local.cmd.example` 을 `local.cmd` 로 복사해 `set "ANTHROPIC_API_KEY=..."` 를 적거나 Windows 환경변수에 등록한다(윈도 직접 실행은 `.env` 를 읽지 않음).
 3. **크롬 확장**: `chrome://extensions` → 개발자 모드 → 압축해제된 확장 프로그램 로드 → `extension`.
 
 ## 켜기

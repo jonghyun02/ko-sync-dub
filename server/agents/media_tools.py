@@ -11,7 +11,6 @@
 from __future__ import annotations
 
 import json
-import math
 import re
 import shutil
 import subprocess
@@ -248,10 +247,3 @@ def search_captions(vid: str, query: str, k: int = 5) -> dict:
             break
     return {"found": bool(hits), "hits": hits, "searched_chunks": len(chunks),
             "methods": ["bm25"] + (["dense"] if dense else [])}
-
-
-def fmt(sec: float | None) -> str:
-    if sec is None or (isinstance(sec, float) and math.isnan(sec)):
-        return "?"
-    sec = int(sec)
-    return f"{sec // 60}:{sec % 60:02d}"

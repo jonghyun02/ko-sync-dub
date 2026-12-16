@@ -15,16 +15,21 @@ LatentSync 저장소 위치는 환경변수 LATENTSYNC_DIR(서버가 넘겨 줌)
 
 import argparse
 import json
-import math
 import os
 import subprocess
-import sys
 import time
 
-REPO = os.environ.get("LATENTSYNC_DIR") or os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "third_party", "LatentSync")
-os.chdir(REPO)
-sys.path.insert(0, REPO)
+from lipsync_common import (
+    FACE_CACHE_FORMAT,
+    enter_latentsync_repo,
+    make_video25,
+    patch_face_size,
+    probe_frames,
+    run,
+    trim_args,
+)
+
+REPO = enter_latentsync_repo()
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
@@ -39,49 +44,6 @@ from latentsync.models.unet import UNet3DConditionModel  # noqa: E402
 from latentsync.pipelines.lipsync_pipeline import LipsyncPipeline  # noqa: E402
 from latentsync.whisper.audio2feature import Audio2Feature  # noqa: E402
 from latentsync.utils.image_processor import ImageProcessor, load_fixed_mask  # noqa: E402
-
-
-def patch_face_size(min_w, min_h):
-    """FaceDetector 의 고정 기준(너비 50·높이 80 픽셀)을 바꾼다. 나머지 판정은 원본과 같다."""
-    import latentsync.utils.face_detector as fdm
-
-    def __call__(self, frame, threshold=0.5):
-        best, max_size = None, 0
-        for face in self.app.get(frame):
-            x1, y1, x2, y2 = face.bbox.astype(np.int_).tolist()
-            w, h = x2 - x1, y2 - y1
-            if w < min_w or h < min_h:
-                continue
-            if w / h > 1.5 or w / h < 0.2:
-                continue
-            if face.det_score < threshold:
-                continue
-            if w * h > max_size:
-                max_size, best = w * h, face
-        if best is None:
-            return None, None
-        # affine_transform 은 bbox 가 None 인지만 보고 106점 랜드마크만 쓴다
-        return tuple(best.bbox.astype(np.int_).tolist()), np.round(best.landmark_2d_106).astype(np.int_)
-
-    fdm.FaceDetector.__call__ = __call__
-
-
-def run(cmd):
-    print(" ".join(str(c) for c in cmd), flush=True)
-    subprocess.run(cmd, check=True)
-
-
-def probe_frames(path):
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0",
-         "-show_entries", "stream=nb_read_packets,width,height", "-of", "json", path],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    s = json.loads(out)["streams"][0]
-    return int(s["nb_read_packets"]), int(s["width"]), int(s["height"])
-
-
-FACE_CACHE_FORMAT = 1  # prep_faces.py 의 FORMAT_VERSION
 
 
 def check_face_cache(cache_dir, args, res):
@@ -187,18 +149,13 @@ def main():
     t_start = time.time()
 
     # 1. 25fps 영상·16kHz 소리 준비(원본 파이프라인도 25fps 로 바꿔 씀)
-    trim = []
-    if args.start > 0:
-        trim += ["-ss", f"{args.start}"]
-    if args.duration > 0:
-        trim += ["-t", f"{args.duration}"]
+    trim = trim_args(args.start, args.duration)
     video25 = os.path.join(args.work, "video25.mp4")
     audio16 = os.path.join(args.work, "audio16k.wav")
     if face_cache is not None:
         video25 = os.path.join(args.face_cache, "video25.mp4")  # 캐시와 같은 명령으로 만든 파일
     else:
-        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.video,
-             "-an", "-r", "25", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", video25])
+        make_video25(args.video, video25, args.start, args.duration)
     run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.audio,
          "-vn", "-ac", "1", "-ar", "16000", audio16])
     n_video, W, H = probe_frames(video25)

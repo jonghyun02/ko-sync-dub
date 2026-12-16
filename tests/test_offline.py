@@ -605,10 +605,10 @@ def test_stage_translate_uses_dub_translation() -> None:
     try:
         with _Env(ANTHROPIC_API_KEY="k"):
             p = P()
-            worker.stage_translate({}, work, {}, p, 0)
+            worker.stage_translate({}, work, {}, p)
         with _Env(ANTHROPIC_API_KEY=None):  # 키가 없으면 모델을 부르지 않고 알린다
             try:
-                worker.stage_translate({}, work, {}, P(), 0)
+                worker.stage_translate({}, work, {}, P())
                 raise AssertionError("키 없이 번역했습니다")
             except worker.StageError as e:
                 assert str(e) == llm.NO_KEY_HELP, e

@@ -42,7 +42,7 @@ def stage_asr(work: Path, st: dict, device: str, prog: worker.Progress) -> None:
     st["segments"] = len(segs)
 
 
-def stage_translate(job: dict, work: Path, st: dict, prog: worker.Progress, gen: int) -> None:
+def stage_translate(job: dict, work: Path, st: dict, prog: worker.Progress) -> None:
     worker.save_manifest(work, "translate", _sample("manifest_translate.json")["segments"])
 
 

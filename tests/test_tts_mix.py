@@ -10,7 +10,6 @@ from __future__ import annotations
 import io
 import json
 import math
-import os
 import shutil
 import struct
 import subprocess
@@ -44,7 +43,6 @@ from pipeline.audio_utils import (  # noqa: E402
 from pipeline.mix import (  # noqa: E402
     RemixOptions,
     TimelineSegment,
-    align_segment_audio_file,
     compute_effective_timeline,
     compute_segment_alignment_plan,
     probe_media_info,

@@ -39,61 +39,23 @@ import argparse
 import io
 import json
 import os
-import subprocess
-import sys
 import time
 
-REPO = os.environ.get("LATENTSYNC_DIR") or os.path.join(
-    os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__)))), "third_party", "LatentSync")
-os.chdir(REPO)
-sys.path.insert(0, REPO)
+from lipsync_common import (
+    FACE_CACHE_FORMAT as FORMAT_VERSION,
+    enter_latentsync_repo,
+    make_video25,
+    patch_face_size,
+    probe_frames,
+)
+
+REPO = enter_latentsync_repo()
 
 import cv2  # noqa: E402
 import numpy as np  # noqa: E402
 from omegaconf import OmegaConf  # noqa: E402
 
 from latentsync.utils.image_processor import ImageProcessor, load_fixed_mask  # noqa: E402
-
-FORMAT_VERSION = 1
-
-
-def patch_face_size(min_w, min_h):
-    """run_long.py 의 같은 함수 그대로(검출 기준 크기만 바꿈)."""
-    import latentsync.utils.face_detector as fdm
-
-    def __call__(self, frame, threshold=0.5):
-        best, max_size = None, 0
-        for face in self.app.get(frame):
-            x1, y1, x2, y2 = face.bbox.astype(np.int_).tolist()
-            w, h = x2 - x1, y2 - y1
-            if w < min_w or h < min_h:
-                continue
-            if w / h > 1.5 or w / h < 0.2:
-                continue
-            if face.det_score < threshold:
-                continue
-            if w * h > max_size:
-                max_size, best = w * h, face
-        if best is None:
-            return None, None
-        return tuple(best.bbox.astype(np.int_).tolist()), np.round(best.landmark_2d_106).astype(np.int_)
-
-    fdm.FaceDetector.__call__ = __call__
-
-
-def run(cmd):
-    print(" ".join(str(c) for c in cmd), flush=True)
-    subprocess.run(cmd, check=True)
-
-
-def probe_frames(path):
-    out = subprocess.run(
-        ["ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0",
-         "-show_entries", "stream=nb_read_packets,width,height", "-of", "json", path],
-        capture_output=True, text=True, check=True,
-    ).stdout
-    s = json.loads(out)["streams"][0]
-    return int(s["nb_read_packets"]), int(s["width"]), int(s["height"])
 
 
 def main():
@@ -131,14 +93,8 @@ def main():
         st = os.stat(src)
 
         # 1. 25fps 영상(run_long.py 와 같은 명령)
-        trim = []
-        if args.start > 0:
-            trim += ["-ss", f"{args.start}"]
-        if args.duration > 0:
-            trim += ["-t", f"{args.duration}"]
         video25 = os.path.join(args.work, "video25.mp4")
-        run(["ffmpeg", "-hide_banner", "-loglevel", "error", "-y", "-nostdin", *trim, "-i", args.video,
-             "-an", "-r", "25", "-c:v", "libx264", "-crf", "16", "-pix_fmt", "yuv420p", video25])
+        make_video25(args.video, video25, args.start, args.duration)
         n_video, W, H = probe_frames(video25)
         prog["frames_total"] = n_video
         write_progress()

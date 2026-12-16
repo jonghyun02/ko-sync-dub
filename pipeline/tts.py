@@ -35,7 +35,6 @@ import hashlib  # noqa: E402
 import io  # noqa: E402
 import json  # noqa: E402
 import os  # noqa: E402
-import re  # noqa: E402
 import shutil  # noqa: E402
 import subprocess  # noqa: E402
 import time  # noqa: E402
@@ -69,7 +68,7 @@ from pipeline.config import (  # noqa: E402
     MOSS_DEFAULT_TOP_K,
     MOSS_DEFAULT_TOP_P,
 )
-from pipeline.utils import moss_source_key  # noqa: E402
+from pipeline.utils import moss_source_key, replace_atomic as _replace  # noqa: E402
 
 ENGINE = "MOSS-TTS-Local-Transformer-v1.5"
 DEV = "cuda"  # 시험은 가짜 모델로 "cpu"
@@ -95,31 +94,13 @@ LANG_MAP: dict[str, str] = {
     "th": "Thai",
 }
 
-_SAFE_ID_RE = re.compile(r"[^A-Za-z0-9_.-]+")
-
 
 def log(msg: str) -> None:
     print(time.strftime("%H:%M:%S"), msg, flush=True)
 
 
-def _safe_token(raw: str, fallback: str = "spk") -> str:
-    cleaned = _SAFE_ID_RE.sub("_", (raw or "").strip()).strip("._")
-    return cleaned[:48] or fallback
-
-
 def _tmp(path: Path) -> Path:
     return path.with_name(f"{path.name}.{os.getpid()}.tmp")
-
-
-def _replace(tmp: Path, path: Path) -> None:
-    """Windows 에서는 서버가 파일을 읽는 순간 os.replace 가 PermissionError 를 내므로 잠깐씩 다시 시도한다."""
-    for _ in range(40):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            time.sleep(0.05)
-    os.replace(tmp, path)
 
 
 def write_json_atomic(path: Path, data: Any) -> None:

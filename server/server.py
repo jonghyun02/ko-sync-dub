@@ -392,7 +392,6 @@ class JobRunner:
         if until:
             cmd += ["--until", until]
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
-        env.pop("CLAUDECODE", None)
         log_path = job_dir / "log.txt"
         print(f"[작업 시작] {job_id} 립싱크={lipsync} from={from_stage}", flush=True)
         with open(log_path, "a", encoding="utf-8") as log:
@@ -870,7 +869,7 @@ class Handler(BaseHTTPRequestHandler):
 
 
 def check_tools() -> list[str]:
-    return [exe for exe in ("ffmpeg", "ffprobe", "yt-dlp", "claude") if not shutil.which(exe)]
+    return [exe for exe in ("ffmpeg", "ffprobe", "yt-dlp") if not shutil.which(exe)]
 
 
 class RemoteServer(ThreadingHTTPServer):

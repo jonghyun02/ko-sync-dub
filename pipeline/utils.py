@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import gc
 import glob
 import os
 import site
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -18,6 +18,17 @@ if TYPE_CHECKING:
 
 # os.add_dll_directory() 반환 핸들을 프로세스 종료 시까지 유지
 _DLL_DIR_HANDLES: list[Any] = []
+
+
+def replace_atomic(tmp: Path, dest: Path) -> None:
+    """Windows 파일 잠금에 대비해 짧게 재시도하며 임시 파일을 원자적으로 교체한다."""
+    for _ in range(40):
+        try:
+            os.replace(tmp, dest)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    os.replace(tmp, dest)
 
 
 def moss_source_key(vocals: Path, ref: Path, model: str, codec: str) -> str:
@@ -109,20 +120,6 @@ def resolve_device(device_pref: str) -> str:
             )
         return "cuda"
     return "cuda" if torch.cuda.is_available() else "cpu"
-
-
-def log_vram(stage_tag: str) -> None:
-    """메모리 정리 및 현재 GPU VRAM 사용량 로깅"""
-    import torch
-
-    gc.collect()
-    if torch.cuda.is_available():
-        torch.cuda.empty_cache()
-        alloc = torch.cuda.memory_allocated() / (1024 ** 2)
-        res = torch.cuda.memory_reserved() / (1024 ** 2)
-        print(f"[VRAMGuard | {stage_tag}] Allocated: {alloc:.1f} MB | Reserved: {res:.1f} MB")
-    else:
-        print(f"[VRAMGuard | {stage_tag}] CPU Mode")
 
 
 def run_ffmpeg(args: list[str], error_context: str) -> None:
