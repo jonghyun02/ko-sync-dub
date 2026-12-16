@@ -56,8 +56,8 @@ APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 
 from config import (  # noqa: E402
-    BIND, CONTAINER, EXTENSION_DIR, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, WORKER_SCRIPT, latentsync_missing,
-    progress_name, result_name)
+    BIND, CONTAINER, EXTENSION_DIR, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, TAILSCALE_SOCKET,
+    WORKER_SCRIPT, latentsync_missing, progress_name, result_name)
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import kill_tree, live_owner, new_group_kwargs  # noqa: E402
 from remote import DockerGate, Tailnet, in_tailnet_or_local, tailnet_ip_host  # noqa: E402
@@ -79,9 +79,22 @@ EXIT_LOCKED = 3  # worker: 같은 작업 폴더를 다른 worker 가 잡고 있�
 # 결과 영상 주소에 붙이는 비밀 값. status JSON 은 다른 사이트가 읽을 수 없으므로,
 # 다른 사이트가 <video> 로 "이 영상을 더빙했는지" 떠보지 못한다. 서버를 켤 때마다 바뀐다.
 MEDIA_TOKEN = secrets.token_urlsafe(16)
-TAILNET = Tailnet(PORT)
+SIDECAR = CONTAINER and bool(TAILSCALE_SOCKET)
+TAILNET = Tailnet(PORT, socket_path=TAILSCALE_SOCKET)
 DOCKER_GATE = DockerGate(LOOPBACK_PUBLISHED)
 PROXY_HEADERS = ("Tailscale-User-Login", "Tailscale-Funnel-Request", "X-Forwarded-For", "Forwarded")
+
+
+def client_allowed(addr: str) -> tuple[bool, str]:
+    """요청 IP 허용 여부. 사이드카 모드는 Tailscale 대역을 반드시 Tailnet 계정 검사로만 통과시킨다."""
+    if SIDECAR:
+        if in_tailnet_or_local(addr):
+            return TAILNET.client_ok(addr)
+        if LOOPBACK_PUBLISHED:
+            return DOCKER_GATE.client_ok(addr)
+        return TAILNET.client_ok(addr)
+    gate = DOCKER_GATE if CONTAINER else TAILNET
+    return gate.client_ok(addr)
 
 
 def token_ok(q: dict) -> bool:
@@ -708,9 +721,7 @@ class Handler(BaseHTTPRequestHandler):
 
     def _allowed(self) -> bool:
         """보낸 기기(이 PC·같은 Tailscale 계정의 기기)와 Host 를 본다. 통과하면 이 요청의 서버 주소를 기억한다."""
-        # 컨테이너: 호스트에서 온 요청이 도커 게이트웨이 주소로 들어온다(remote.docker_client_ok)
-        gate = DOCKER_GATE if CONTAINER else TAILNET
-        ok, why = gate.client_ok(self.client_address[0])
+        ok, why = client_allowed(self.client_address[0])
         if ok and any(self.headers.get(k) for k in PROXY_HEADERS):
             # 이 PC 안의 프록시(tailscale serve·funnel 등)를 거친 요청은 127.0.0.1 로 보여 계정 검사를 건너뛰게 되므로 받지 않는다
             ok, why = False, "프록시를 거친 요청은 받지 않습니다(tailscale serve/funnel 대신 Tailscale 주소로 직접 부르세요)."
@@ -719,7 +730,8 @@ class Handler(BaseHTTPRequestHandler):
             return False
         host = self.headers.get("Host", "")
         # DNS 리바인딩(남의 도메인이 이 PC 주소로 풀리게 하는 수법) 막기
-        if not (TAILNET.host_ok(host, LOCAL_HOSTS) or (CONTAINER and tailnet_ip_host(host, PUBLIC_PORT))):
+        # 사이드카 모드는 LocalAPI 로 정확한 MagicDNS·IP 를 알므로 TAILNET.host_ok 만 허용한다
+        if not (TAILNET.host_ok(host, LOCAL_HOSTS) or (CONTAINER and not SIDECAR and tailnet_ip_host(host, PUBLIC_PORT))):
             self._send_json(403, {"error": "허용하지 않는 Host"})
             return False
         REQ.base = f"http://{host.lower()}"
@@ -877,8 +889,12 @@ class RemoteServer(ThreadingHTTPServer):
     공유기 안 다른 기기가 연결을 잔뜩 열어도 요청마다 스레드가 뜨지 않게(계정 검사는 그다음 Handler._allowed)."""
 
     def verify_request(self, request, client_address) -> bool:
-        # 이미 아는 다른 계정·태그 기기도 여기서 끊는다(빈 연결을 잔뜩 열어 스레드를 쌓지 못하게, tailscale 은 부르지 않음)
-        return in_tailnet_or_local(client_address[0]) and not TAILNET.known_other(client_address[0])
+        addr = client_address[0]
+        if in_tailnet_or_local(addr):
+            # 이미 아는 다른 계정·태그 기기도 여기서 끊는다(빈 연결을 잔뜩 열어 스레드를 쌓지 못하게, tailscale 은 부르지 않음)
+            return not TAILNET.known_other(addr)
+        # 사이드카 모드에서 호스트 127.0.0.1 포트로 들어온 이 PC 의 요청(도커 브리지 게이트웨이)도 허용
+        return SIDECAR and LOOPBACK_PUBLISHED and DOCKER_GATE.client_ok(addr)[0]
 
     def server_bind(self) -> None:
         # HTTPServer.server_bind 의 getfqdn('::') 는 느리고, 윈도의 SO_REUSEADDR 은 다른 프로세스와 포트를 나눠 쓰게 해서 건너뜀
@@ -905,8 +921,10 @@ def remote_notice() -> None:
         first = names[0] if ":" not in names[0] else f"[{names[0]}]"
         print(f"    노트북 크롬에서 http://{first}:{PORT}/extension.zip 를 받아 압축을 풀어 확장으로 올리면 이 PC 로 연결됩니다.")
     else:
+        hint = (" (.env 에 태그 없는 TS_AUTHKEY 를 넣거나 `docker compose -f compose.yaml -f compose.tailscale.yaml exec tailscale tailscale up`)"
+                if SIDECAR else "")
         print(f"[Tailscale] 아직 연결 전입니다({ts['error'] or '로그인 필요'}). 로그인하면 1분 안에 노트북에서도 쓸 수 있습니다"
-              "(서버를 다시 켤 필요 없음).")
+              f"(서버를 다시 켤 필요 없음){hint}.")
 
 
 def main() -> None:
@@ -927,9 +945,9 @@ def main() -> None:
         for m in ls_missing:
             print(f"    없음: {m}")
     RUNNER = JobRunner()
-    # Tailscale 이 깔려 있으면 모든 주소에서 듣는다(누가 보냈는지는 요청마다 Handler._allowed 가 본다).
+    # Tailscale(윈도 직접 실행 또는 도커 사이드카)이 있으면 모든 주소에서 듣는다(누가 보냈는지는 요청마다 Handler._allowed 가 본다).
     # 아직 로그인 전이어도 이렇게 열어 두면 로그인한 뒤 서버를 다시 켜지 않아도 된다.
-    remote = bool(TAILNET.exe) and os.environ.get("DUBAPP_REMOTE", "1") != "0" and not CONTAINER
+    remote = (SIDECAR or (not CONTAINER and bool(TAILNET.exe))) and os.environ.get("DUBAPP_REMOTE", "1") != "0"
     if remote:
         TAILNET.refresh(min_gap=0)
         TAILNET.on_change = remote_notice
@@ -947,6 +965,8 @@ def main() -> None:
     print(f"더빙 서버 준비: http://{HOST}:{PUBLIC_PORT}  (작업 폴더 {JOBS_DIR})")
     print(f"LLM: {llm.describe()}", flush=True)
     if remote:
+        if SIDECAR and LOOPBACK_PUBLISHED:
+            print(f"[도커+Tailscale] 이 PC 는 http://127.0.0.1:{PUBLIC_PORT} 로, 노트북은 아래 Tailscale 주소로 접속합니다.")
         remote_notice()
     elif CONTAINER and LOOPBACK_PUBLISHED:
         print(f"[도커] 컨테이너 안 {BIND}:{PORT} 에서 듣고, 이 컨테이너를 띄운 PC 의 http://127.0.0.1:{PUBLIC_PORT} 로만 열려 있습니다.")
