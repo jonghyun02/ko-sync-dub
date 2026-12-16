@@ -23,8 +23,8 @@ class LLMPort(ABC):
     """LLM 호출 Port.
 
     - generate: 프롬프트 -> 원문 응답 문자열
-    - bind: 이후 호출이 어느 세그먼트·라운드 것인지 알려 준다(Mock 이 고정 응답을 고르는 데 사용, Real 은 무시)
-    - warnings: 어댑터가 호출 중 남긴 경고(예: LLM_PARAM_UNSUPPORTED). drain_warnings 로 비운다.
+    - bind: 이후 호출이 어느 세그먼트·라운드 것인지 알려 줍니다(Mock 이 고정 응답을 고르는 데 사용, Real 은 무시)
+    - warnings: 어댑터가 호출 중 남긴 경고(예: LLM_PARAM_UNSUPPORTED). drain_warnings 로 비웁니다.
     - usage_log: 호출마다 {"input_tokens", "output_tokens", ...} 기록
     """
 
@@ -60,9 +60,9 @@ class MockLLM(LLMPort):
 
     responses: {(seg_id, round): 응답} 또는 {seg_id: 응답}(round 0) 또는 {"*": 응답}.
       응답은 문자열 하나, 또는 호출 순서대로 쓰는 리스트(마지막 값 반복). 리스트 항목이 예외 객체/클래스이면
-      그 예외를 던진다(타임아웃 시험용). 응답 항목이 dict 이면 JSON 으로 직렬화한다
-      (후보 목록만 주려면 {"candidates": [...]} 로 감싼다. 최상위 list 는 '호출 순서별 응답 목록'으로 해석된다).
-    키가 없으면 기준 번역에 접두어를 붙인 후보 n 개를 만들어 돌려준다(--mock-llm 실행 확인용).
+      그 예외를 던집니다(타임아웃 시험용). 응답 항목이 dict 이면 JSON 으로 직렬화합니다
+      (후보 목록만 주려면 {"candidates": [...]} 로 감쌉니다. 최상위 list 는 '호출 순서별 응답 목록'으로 해석됩니다).
+    키가 없으면 기준 번역에 접두어를 붙인 후보 n 개를 만들어 돌려줍니다(--mock-llm 실행 확인용).
     """
 
     is_mock = True
@@ -123,7 +123,7 @@ class MockLLM(LLMPort):
 
 
 def load_dotenv_value(name: str) -> Optional[str]:
-    """환경변수에 없으면 저장소 루트(또는 워크트리 상위)의 .env 에서 읽는다. 값은 로그에 남기지 않는다."""
+    """환경변수에 없으면 저장소 루트(또는 워크트리 상위)의 .env 에서 읽습니다. 값은 로그에 남기지 않습니다."""
     v = os.environ.get(name)
     if v:
         return v
@@ -145,7 +145,7 @@ def load_dotenv_value(name: str) -> Optional[str]:
 
 
 def make_llm(cfg, mock: bool = False, mock_responses: Optional[dict] = None) -> LLMPort:
-    """cfg.c2.provider 에 맞는 어댑터를 만든다. mock=True 면 MockLLM."""
+    """cfg.c2.provider 에 맞는 어댑터를 만듭니다. mock=True 면 MockLLM."""
     if mock:
         return MockLLM(mock_responses)
     provider = cfg.c2.provider

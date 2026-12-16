@@ -1,11 +1,11 @@
 """Gemini 어댑터 (공식 google-genai SDK, generate_content).
 
-OpenAI 어댑터와 같은 동작을 한다: 모델이 temperature/seed/구조화 출력(response_schema)을 받지 않으면(HTTP 400)
-그 인자를 빼고 다시 요청하고 경고 LLM_PARAM_UNSUPPORTED:<인자> 를 남긴다. 결정성은 캐시로 보장한다.
-- 응답은 JSON({"candidates": [...]})로 요청한다(response_mime_type=application/json + response_schema).
+OpenAI 어댑터와 같은 동작을 합니다: 모델이 temperature/seed/구조화 출력(response_schema)을 받지 않으면(HTTP 400)
+그 인자를 빼고 다시 요청하고 경고 LLM_PARAM_UNSUPPORTED:<인자> 를 남깁니다. 결정성은 캐시로 보장합니다.
+- 응답은 JSON({"candidates": [...]})로 요청합니다(response_mime_type=application/json + response_schema).
 - 오류 분류: 429·5xx·시간 초과·연결 오류 = LLMTransientError(상위 백오프가 재시도), 그 밖의 4xx = LLMFatalError.
-- c2.reasoning_effort 는 쓰지 않는다(Gemini 의 thinking 설정은 모델마다 달라 이 어댑터는 건드리지 않음).
-- 키: 환경변수 또는 .env 의 c2.api_key_env (값은 로그에 남기지 않는다).
+- c2.reasoning_effort 는 쓰지 않습니다(Gemini 의 thinking 설정은 모델마다 달라 이 어댑터는 건드리지 않음).
+- 키: 환경변수 또는 .env 의 c2.api_key_env (값은 로그에 남기지 않습니다).
 """
 from __future__ import annotations
 
@@ -18,7 +18,7 @@ log = logging.getLogger(__name__)
 
 LLM_PARAM_UNSUPPORTED = "LLM_PARAM_UNSUPPORTED"
 
-# Gemini 의 response_schema 는 additionalProperties 를 받지 않는다.
+# Gemini 의 response_schema 는 additionalProperties 를 받지 않습니다.
 RESPONSE_SCHEMA = {
     "type": "object",
     "properties": {"candidates": {"type": "array", "items": {"type": "string"}}},
@@ -43,7 +43,7 @@ class GeminiLLM(LLMPort):
         except ImportError as e:  # pragma: no cover
             raise LLMFatalError("google-genai 패키지가 없습니다: requirements/c2.txt 설치 필요") from e
         self._types = types
-        # 재시도는 상위(paraphrase_segment)의 지수 백오프가 맡는다. timeout 단위는 밀리초.
+        # 재시도는 상위(paraphrase_segment)의 지수 백오프가 맡습니다. timeout 단위는 밀리초.
         self.client = genai.Client(api_key=key, http_options=types.HttpOptions(timeout=int(self.timeout_s * 1000)))
         self._dropped: set[str] = set()
         self._use_schema = True

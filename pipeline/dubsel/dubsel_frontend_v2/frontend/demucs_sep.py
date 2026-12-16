@@ -1,12 +1,12 @@
 """S2 옵션: demucs htdemucs 보컬 분리 (주 환경, 파이썬 API).
 
-최신 torchaudio 에서 torchaudio.save 가 깨지므로 demucs CLI/torchaudio 입출력을 쓰지 않는다.
-demucs.pretrained.get_model + demucs.apply.apply_model 을 직접 부르고 soundfile 로 저장한다
-(저장은 enhance.py 가 io_audio.write_wav 로 한다). 시그니처는 demucs 4.1.0 소스에서 확인:
+최신 torchaudio 에서 torchaudio.save 가 깨지므로 demucs CLI/torchaudio 입출력을 쓰지 않습니다.
+demucs.pretrained.get_model + demucs.apply.apply_model 을 직접 부르고 soundfile 로 저장합니다
+(저장은 enhance.py 가 io_audio.write_wav 로 합니다). 시그니처는 demucs 4.1.0 소스에서 확인:
   get_model(name, repo=None) ; apply_model(model, mix[1,C,T], shifts, split, overlap, device, segment, ...)
   model.sources / model.samplerate / model.audio_channels
-정규화((wav-mean)/std → 분리 → *std+mean)는 demucs.api.Separator.separate_tensor 와 같다.
-실패는 SeparateError — 대체 필터로 몰래 넘어가지 않는다.
+정규화((wav-mean)/std → 분리 → *std+mean)는 demucs.api.Separator.separate_tensor 와 같습니다.
+실패는 SeparateError — 대체 필터로 몰래 넘어가지 않습니다.
 """
 import inspect
 
@@ -53,14 +53,14 @@ class DemucsSeparator:
 
 
 def vocals_from_mixture(x: np.ndarray, sr: int, sep) -> tuple[np.ndarray, dict]:
-    """모노 입력 x(sr) → 보컬 모노(같은 sr, 같은 길이). 배경음이 필요하면 separate_mixture 를 쓴다."""
+    """모노 입력 x(sr) → 보컬 모노(같은 sr, 같은 길이). 배경음이 필요하면 separate_mixture 를 씁니다."""
     voc, _bgm, info = separate_mixture(x, sr, sep)
     return voc, info
 
 
 def separate_mixture(x: np.ndarray, sr: int, sep) -> tuple[np.ndarray, np.ndarray, dict]:
     """모노 입력 x(sr) → (보컬, 배경음) 둘 다 모노·같은 sr·같은 길이.
-    배경음 = vocals 를 뺀 나머지 소스(drums/bass/other)의 합 — 최종 리믹스에서 TTS 음성 아래에 깐다.
+    배경음 = vocals 를 뺀 나머지 소스(drums/bass/other)의 합 — 최종 리믹스에서 TTS 음성 아래에 깝니다.
     sep 은 sources/samplerate/audio_channels/apply 를 가진 객체."""
     if "vocals" not in sep.sources:
         raise SeparateError(f"model has no 'vocals' source: {sep.sources}")

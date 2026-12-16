@@ -7,7 +7,7 @@ from __future__ import annotations
 
 from ..common.errors import DubselError
 
-# ARPAbet -> IPA. ER 은 PanPhon 이 'ɚ','ɝ' 에 빈 결과를 돌려주므로 IPA 로 쓰지 않는다.
+# ARPAbet -> IPA. ER 은 PanPhon 이 'ɚ','ɝ' 에 빈 결과를 돌려주므로 IPA 로 쓰지 않습니다.
 EN_IPA: dict = {
     "AA": "ɑ", "AE": "æ", "AH": "ʌ", "AO": "ɔ", "AW": "aʊ", "AY": "aɪ", "EH": "ɛ",
     "EY": "eɪ", "IH": "ɪ", "IY": "i", "OW": "oʊ", "OY": "ɔɪ", "UH": "ʊ", "UW": "u",

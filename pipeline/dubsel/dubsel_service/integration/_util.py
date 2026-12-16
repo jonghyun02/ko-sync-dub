@@ -32,7 +32,7 @@ def write_json(p, d) -> None:
 
 
 def run_py(args: list, log_path=None, cwd=H) -> int:
-    """파이썬 하위 프로세스(PYTHONUTF8=1). 출력은 log_path 에 저장하고 마지막 줄 몇 개만 화면에 보인다."""
+    """파이썬 하위 프로세스(PYTHONUTF8=1). 출력은 log_path 에 저장하고 마지막 줄 몇 개만 화면에 보입니다."""
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     r = subprocess.run([sys.executable, *map(str, args)], cwd=str(cwd), env=env, capture_output=True,
                        text=True, encoding="utf-8", errors="replace")
@@ -48,8 +48,8 @@ def run_py(args: list, log_path=None, cwd=H) -> int:
 
 def report_checks(cmd: str, clip_id, checks, stats, inputs, clip_dir: Path, fixed_time=None, excluded: dict | None = None,
                   suffix: str = ""):
-    """검사 결과를 contract_report_<cmd>.json 으로 저장하고 (보고서 경로, 종료코드) 를 돌려준다.
-    excluded = {검사 id: 사유} — 그 검사는 advisory 로 표시해 종료코드에서 뺀다(배관 시험용)."""
+    """검사 결과를 contract_report_<cmd>.json 으로 저장하고 (보고서 경로, 종료코드) 를 돌려줍니다.
+    excluded = {검사 id: 사유} — 그 검사는 advisory 로 표시해 종료코드에서 뺍니다(배관 시험용)."""
     for c in checks:
         if excluded and c["id"] in excluded and not c["passed"]:
             c["advisory"] = True

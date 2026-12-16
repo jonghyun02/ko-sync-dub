@@ -71,7 +71,7 @@ def _beats(a, b, eps: float) -> bool:
 def rank(evals, cfg) -> list:
     """S 내림차순, |S1 - S2| < p6.eps 이면 t 작은 쪽 -> cand_id 0 우선 -> cand_id 작은 쪽.
 
-    입력 순서와 무관하게 같은 결과가 나오도록 (-S, cand_id) 순으로 먼저 정렬한 뒤 선택 정렬한다.
+    입력 순서와 무관하게 같은 결과가 나오도록 (-S, cand_id) 순으로 먼저 정렬한 뒤 선택 정렬합니다.
     """
     eps = float(cfg.p6.eps)
     pool = sorted(evals, key=_canon_key)

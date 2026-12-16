@@ -1,4 +1,4 @@
-"""CLI 공통 옵션과 보조 함수. 각 모듈의 cli.py 가 가져다 쓴다."""
+"""CLI 공통 옵션과 보조 함수. 각 모듈의 cli.py 가 가져다 씁니다."""
 from __future__ import annotations
 
 import argparse
@@ -9,7 +9,7 @@ from .runlog import RunContext
 
 
 def add_common_args(parser: argparse.ArgumentParser) -> None:
-    """공통 옵션을 parser 에 추가한다(이미 있으면 건너뜀)."""
+    """공통 옵션을 parser 에 추가합니다(이미 있으면 건너뜀)."""
     existing = parser._option_string_actions  # noqa: SLF001
     specs = [
         (("--config",), dict(default=None, help="설정 파일 경로(기본: config/default.yaml)")),
@@ -31,7 +31,7 @@ def load_cfg(args: argparse.Namespace) -> Config:
 
 
 def open_run(args: argparse.Namespace, name: str, cfg: Optional[Config] = None, inputs=None) -> RunContext:
-    """공통 옵션을 반영한 RunContext 를 만든다(with 문에서 사용)."""
+    """공통 옵션을 반영한 RunContext 를 만듭니다(with 문에서 사용)."""
     return RunContext(name, args, cfg, run_tag=getattr(args, "run_tag", "") or "",
                       runs_dir=getattr(args, "run_dir", None), inputs=inputs,
                       log_level=getattr(args, "log_level", "INFO") or "INFO")

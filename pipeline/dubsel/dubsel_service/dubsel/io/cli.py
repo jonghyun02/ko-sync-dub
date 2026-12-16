@@ -24,7 +24,7 @@ class ValidationReport:
 
 
 def validate_file(path, *, asr_seconds: bool = False, cfg=None, check_invariants: bool = True) -> ValidationReport:
-    """파일의 schema 문자열로 모델을 골라 스키마 + 불변식을 검사한다. 위반은 목록으로 돌려준다."""
+    """파일의 schema 문자열로 모델을 골라 스키마 + 불변식을 검사합니다. 위반은 목록으로 돌려줍니다."""
     rep = ValidationReport(path=str(path))
     try:
         data = schemas.load_json_file(path)

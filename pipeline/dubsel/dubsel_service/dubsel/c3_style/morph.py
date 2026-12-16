@@ -29,7 +29,7 @@ class MorphPort(ABC):
 
 
 class KiwiMorph(MorphPort):
-    """kiwipiepy 실제 구현. Kiwi 인스턴스는 처음 쓸 때 만든다."""
+    """kiwipiepy 실제 구현. Kiwi 인스턴스는 처음 쓸 때 만듭니다."""
 
     def __init__(self, kiwi=None):
         self._kiwi = kiwi

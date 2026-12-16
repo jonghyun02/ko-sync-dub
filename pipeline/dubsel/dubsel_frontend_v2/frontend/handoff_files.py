@@ -5,7 +5,7 @@
 - reports/sep_report.json (pstts.sep_report.v1)
 
 스키마: schemas/contracts/ (dubsel 쪽 integration/contracts/ 와 같은 파일).
-검사 실패 = 파일을 쓰지 않고 예외(ContractError / RefsError). 가짜 값으로 채우지 않는다.
+검사 실패 = 파일을 쓰지 않고 예외(ContractError / RefsError). 가짜 값으로 채우지 않습니다.
 """
 import hashlib
 import json
@@ -63,7 +63,7 @@ def ffmpeg_version_line() -> str:
 
 # ------------------------------------------------------------------ media_info.json
 def write_media_info(out_dir, clip_id: str, video_path, media: dict) -> dict:
-    """media = ingest.run_ingest 반환값(source.*, duration_ms, flags)을 그대로 옮긴다.
+    """media = ingest.run_ingest 반환값(source.*, duration_ms, flags)을 그대로 옮깁니다.
     ⑥ 논리 검사: duration_ms 정수 > 0, mixture_48k 표본 수/48 과 audio.duration_ms 차 ≤ 1 ms, 스키마 통과."""
     out_dir, video_path = Path(out_dir), Path(video_path)
     src = media["source"]
@@ -111,9 +111,9 @@ def _check_ref_wav(out_dir: Path, item: dict) -> None:
 def write_refs_json(out_dir, clip_id: str, refs: dict, speakers: list[dict], seg_speaker_ids) -> dict:
     """refs = refs.build_refs 반환값 {speaker_id: {ref_wav, ref_text, ref_ms, flags, clips}}.
 
-    speaker_map: seg_speaker_ids ∪ refs 키 전부를 키로 둔다. 자기 ref_wav 가 있으면 자기 자신,
-    없으면(ref_missing·SPK_UNK 등) 참조를 가진 화자 중 speech_ms 최대(동률이면 id 사전순 앞)로 빌린다.
-    빌려 준 화자의 항목 flags 에 "ref_borrowed:<빌린 쪽 원래 id>" 를 추가한다.
+    speaker_map: seg_speaker_ids ∪ refs 키 전부를 키로 둡니다. 자기 ref_wav 가 있으면 자기 자신,
+    없으면(ref_missing·SPK_UNK 등) 참조를 가진 화자 중 speech_ms 최대(동률이면 id 사전순 앞)로 빌립니다.
+    빌려 준 화자의 항목 flags 에 "ref_borrowed:<빌린 쪽 원래 id>" 를 추가합니다.
     참조를 가진 화자가 0명이면 RefsError. ⑥ 논리 검사: ref_wav 존재·48 kHz·ref_ms = wav 길이(±1 ms)."""
     out_dir = Path(out_dir)
     speech_ms = {s["speaker_id"]: int(s.get("speech_ms", 0)) for s in speakers}
@@ -150,7 +150,7 @@ def _rms_dbfs(x: np.ndarray) -> float:
 
 def write_sep_report(out_dir, enh: dict, mix, voc, bgm, sr: int) -> dict:
     """보강 파일. mix = mixture_48k, voc = 보컬(demucs 가 있으면 vocals_demucs_48k, 아니면
-    enhanced_48k), bgm = bgm_48k 또는 None(df2). 값은 인자로 받은 파형에서 계산한다.
+    enhanced_48k), bgm = bgm_48k 또는 None(df2). 값은 인자로 받은 파형에서 계산합니다.
     residual_db = 10·log10(Σ(mix−voc−bgm)² / Σmix²); 분자가 0 이면 -200.0. df2 이면 bgm 관련 값은 null.
     ⑥ 논리 검사: 세 파형 표본 수 = mixture 표본 수, 각 RMS > −90 dBFS → 아니면 ContractError."""
     out_dir = Path(out_dir)

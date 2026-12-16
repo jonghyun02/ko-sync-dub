@@ -1,9 +1,9 @@
 """쉼 투영.
 
-후보 문장을 영어 쉼 위치에 맞춰 덩어리로 나눈다. 어절 수 W < 덩어리 수 K 이면 영어 쉼을 병합한다.
-DP 는 O(K·W^2). 계수(syl, phon)는 문장 전체에 G2P 를 한 번 적용한 어절별 값의 누적합으로 구한다
-(G2P 는 어절 수를 유지하므로 어절별 phon 이 정의된다. 받침이 다음 어절 초성으로 넘어가는 연음은
-phon 합을 바꾸지 않는다).
+후보 문장을 영어 쉼 위치에 맞춰 덩어리로 나눕니다. 어절 수 W < 덩어리 수 K 이면 영어 쉼을 병합합니다.
+DP 는 O(K·W^2). 계수(syl, phon)는 문장 전체에 G2P 를 한 번 적용한 어절별 값의 누적합으로 구합니다
+(G2P 는 어절 수를 유지하므로 어절별 phon 이 정의됩니다. 받침이 다음 어절 초성으로 넘어가는 연음은
+phon 합을 바꾸지 않습니다).
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ def merge_order(pauses: list[int]) -> list[int]:
 
 
 def chunk_groups(n_chunks: int, merged_pauses) -> list[list[int]]:
-    """원래 덩어리 번호를 병합 결과 덩어리 단위로 묶는다. 쉼 i 가 병합되면 덩어리 i 와 i+1 이 한 묶음."""
+    """원래 덩어리 번호를 병합 결과 덩어리 단위로 묶습니다. 쉼 i 가 병합되면 덩어리 i 와 i+1 이 한 묶음."""
     merged = set(merged_pauses)
     groups: list[list[int]] = []
     cur: list[int] = []
@@ -45,7 +45,7 @@ def chunk_groups(n_chunks: int, merged_pauses) -> list[list[int]]:
 
 
 def english_layout(analysis, n_words: int) -> tuple[list[int], list[list], list[int]]:
-    """-> (chunk_target_ms, en_frames, merged_pauses). W < K 이면 쉼을 병합한다."""
+    """-> (chunk_target_ms, en_frames, merged_pauses). W < K 이면 쉼을 병합합니다."""
     chunks = analysis.chunks
     n = len(chunks)
     if n == 0:
@@ -106,7 +106,7 @@ class _Words:
 
 
 def safe_ln(rho: float) -> float:
-    """ln ρ. ρ <= 0(한글 음절 없음)이면 유한한 큰 음수로 막는다."""
+    """ln ρ. ρ <= 0(한글 음절 없음)이면 유한한 큰 음수로 막습니다."""
     return math.log(rho) if rho > 0 else _LN_FLOOR
 
 
@@ -166,7 +166,7 @@ def _dp(wd: _Words, targets: list[int], tau: float, coef_ko, lam: float, eps: fl
 
 
 def project(cand_text: str, ctx, morph, g2p, cfg) -> Projection:
-    """후보 문장을 영어 쉼 위치에 맞춰 나눈다(DP, O(K*W^2))."""
+    """후보 문장을 영어 쉼 위치에 맞춰 나눕니다(DP, O(K*W^2))."""
     if not isinstance(cand_text, str):
         raise TypeError(f"cand_text 는 str 이어야 한다: {type(cand_text).__name__}")
     words = cand_text.split()
@@ -219,9 +219,9 @@ def all_boundary_costs(cand_text: str, ctx, morph, g2p, cfg) -> dict:
 
 
 def merged_w_lip(ctx, projection: Optional[Projection]) -> list[float]:
-    """원래 덩어리별 w_lip 을 투영의 덩어리 단위로 맞춘다(병합 시 target 가중 평균).
+    """원래 덩어리별 w_lip 을 투영의 덩어리 단위로 맞춥니다(병합 시 target 가중 평균).
 
-    ctx.w_lip 길이는 1(전체 공통) 또는 원래 덩어리 수여야 한다.
+    ctx.w_lip 길이는 1(전체 공통) 또는 원래 덩어리 수여야 합니다.
     """
     n = len(ctx.analysis.chunks)
     w = list(ctx.w_lip)

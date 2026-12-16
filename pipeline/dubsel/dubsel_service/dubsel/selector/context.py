@@ -1,7 +1,7 @@
 """파일 -> SegmentContext (9단계).
 
-τ·목표 음절 범위·p̄ 는 c2_paraphrase.target.target_range, 목표 말투는 c3_style.resolve_target 을 그대로 쓴다.
-w_lip 은 연결 규칙 1~6 을 따른다.
+τ·목표 음절 범위·p̄ 는 c2_paraphrase.target.target_range, 목표 말투는 c3_style.resolve_target 을 그대로 씁니다.
+w_lip 은 연결 규칙 1~6 을 따릅니다.
 """
 from __future__ import annotations
 
@@ -65,9 +65,9 @@ def compute_w_lip(seg: SegmentAnalysis, vm: Optional[VideoMetaSegment], cfg) -> 
 
 
 class ContextBuilder:
-    """τ, 목표 음절 범위, p̄, 목표 말투, w_lip 을 계산해 SegmentContext 를 만든다.
+    """τ, 목표 음절 범위, p̄, 목표 말투, w_lip 을 계산해 SegmentContext 를 만듭니다.
 
-    build() 가 만든 부가 정보(경고 코드, mar_mean, 말투 출처, N*)는 `self.info[seg_id]` 에 남는다.
+    build() 가 만든 부가 정보(경고 코드, mar_mean, 말투 출처, N*)는 `self.info[seg_id]` 에 남습니다.
     """
 
     def __init__(self, cfg, g2p=None, morph=None):

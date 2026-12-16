@@ -1,8 +1,8 @@
 """계약 검사기.
 
-하위 명령: k01 / k04 / k02 / k05 / kb.  받는 쪽 기준 독립 검사이며 입력단 report 의 결과를 믿지 않고 다시 계산한다.
+하위 명령: k01 / k04 / k02 / k05 / kb.  받는 쪽 기준 독립 검사이며 입력단 report 의 결과를 믿지 않고 다시 계산합니다.
 - 검사 함수 1개 = 검사 id 1개. 반환 {"id","passed","n_violations","examples"(<=5), 선택 "skipped","advisory"}.
-- 'PASS' 같은 고정 문자열을 쓰지 않는다: passed 는 위반 수에서 계산한다.
+- 'PASS' 같은 고정 문자열을 쓰지 않습니다: passed 는 위반 수에서 계산합니다.
 - 종료코드: 0 = 모두 통과(skipped·advisory 제외), 1 = 하나라도 실패, 2 = 입력 파일 없음/읽기 실패.
 - 사용: PYTHONUTF8=1 <python> integration/contracts/check.py k01 --clip-dir D
 """
@@ -361,7 +361,7 @@ def check_k05(script_path: Path, analysis_path: Path, refs_path: Path, cfg):
                 g.append(f"{s.get('seg_id')}#{c.get('idx')}: target_ms={c.get('target_ms')!r}")
     checks.append(chk("K05-f", v))
     checks.append(chk("K05-g", g))
-    # K05-h: 설정값 그대로 실렸는가. 기대값은 service.yaml(cfg)에서 읽는다.
+    # K05-h: 설정값 그대로 실렸는가. 기대값은 service.yaml(cfg)에서 읽습니다.
     exp_tts = {"postprocess_output": cfg.tts_params.postprocess_output, "pad_duration": cfg.tts_params.pad_duration,
                "fade_duration": cfg.tts_params.fade_duration}
     exp_ver = {"rho_bounds": [float(cfg.p3.bounds.L0[0]), float(cfg.p3.bounds.L0[1])], "max_cer": cfg.verify.max_cer,

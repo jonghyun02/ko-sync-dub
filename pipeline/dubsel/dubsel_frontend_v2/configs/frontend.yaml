@@ -43,8 +43,8 @@ asr:
   unk_search_ms: 1000
 
 seg:
-  split_gap_ms: 700          # 이 쉼 이상이고 앞 단어가 문장 끝(. ? !)일 때만 구간을 나눈다
-  hard_gap_ms: 2000          # 이 쉼 이상이면 문장 부호와 상관없이 나눈다 (문장 중간 쉼은 C1 덩어리로 처리)
+  split_gap_ms: 700          # 이 쉼 이상이고 앞 단어가 문장 끝(. ? !)일 때만 구간을 나눕니다
+  hard_gap_ms: 2000          # 이 쉼 이상이면 문장 부호와 상관없이 나눕니다 (문장 중간 쉼은 C1 덩어리로 처리)
   sentence_end_chars: ".?!…"
   closing_chars: "\"')]”’"
   max_len_ms: 15000

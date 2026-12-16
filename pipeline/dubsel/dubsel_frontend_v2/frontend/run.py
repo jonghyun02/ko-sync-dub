@@ -2,7 +2,7 @@
 
 산출물(<폴더>): 01_asr.json (pstts.asr.v1), vocals_16k.wav, report.md, run.log,
 c1_analysis.json, audio/, refs/, reports/. 필수 단계 실패 = 즉시 중단 + FAILED, 가짜 출력·몰래 폴백 없음.
-HF_TOKEN 은 환경변수(Colab 셀이 Secrets 에서 넣음)에서만 읽고 어디에도 기록하지 않는다.
+HF_TOKEN 은 환경변수(Colab 셀이 Secrets 에서 넣음)에서만 읽고 어디에도 기록하지 않습니다.
 """
 import argparse
 import json
@@ -98,7 +98,7 @@ def _audio_sr(path: Path):
 
 
 def _write_sep_report(out: Path, enh: dict) -> None:
-    """S2 직후: 파일에서 mixture / 보컬 / 배경음 파형을 읽어 reports/sep_report.json 을 쓴다.
+    """S2 직후: 파일에서 mixture / 보컬 / 배경음 파형을 읽어 reports/sep_report.json 을 씁니다.
     보컬 = demucs 보컬(있으면, 배경음과 짝이 맞는 쪽) 아니면 enhanced_48k."""
     a = out / "audio"
     mix, sr = io_audio.read_wav_mono(a / "mixture_48k.wav")
@@ -116,7 +116,7 @@ def _write_refs_json(out: Path, ctx: Ctx, clip_id: str, segs: list[dict]) -> Non
 def run_pipeline(video, out_dir, cfg: dict, stages: dict | None = None, df_python=None) -> dict:
     video, out = Path(video), Path(out_dir)
     out.mkdir(parents=True, exist_ok=True)
-    for name in STALE:  # 이전 실행의 산출물이 이번 결과로 오인되면 안 된다
+    for name in STALE:  # 이전 실행의 산출물이 이번 결과로 오인되면 안 됩니다
         (out / name).unlink(missing_ok=True)
     scrub = _scrubber()
     stages = stages or default_stages(df_python=df_python)
@@ -164,11 +164,11 @@ def run_pipeline(video, out_dir, cfg: dict, stages: dict | None = None, df_pytho
                     from . import c1 as c1m
                     (out / "c1_analysis.json").write_text(
                         json.dumps(c1m.to_analysis_doc(ctx.r["c1"]), ensure_ascii=False, indent=1), encoding="utf-8")
-        else:  # 서비스 경로: dubsel 이 03 을 만든다. 단계는 건너뛰고 기록만 남긴다
+        else:  # 서비스 경로: dubsel 이 03 을 만듭니다. 단계는 건너뛰고 기록만 남깁니다
             session.stages["S8"] = {"status": "SKIPPED", "seconds": 0.0, "required": False,
                                     "error": None}
             log.info("S8 SKIPPED (c1.enabled=false)")
-        with session.stage("S9"):  # 01_asr.json 조립 (분리·정제된 16 kHz 음성을 01 파일 옆에 둔다)
+        with session.stage("S9"):  # 01_asr.json 조립 (분리·정제된 16 kHz 음성을 01 파일 옆에 둡니다)
             shutil.copyfile(out / "audio" / "enhanced_16k.wav", out / "vocals_16k.wav")
             doc = assemble.build_asr_v1(clip_id, segs, vocals_path="vocals_16k.wav")
         inv = assemble.check_invariants(doc, ctx.r["media"]["duration_ms"],
@@ -185,7 +185,7 @@ def run_pipeline(video, out_dir, cfg: dict, stages: dict | None = None, df_pytho
             else:
                 session.stages["S6j"] = {"status": "SKIPPED", "seconds": 0.0, "required": False,
                                          "error": "S6 결과 없음 (refs.json 을 쓰지 않음)"}
-        else:  # 불변식 위반: 01 이 확정되지 않았으므로 refs.json 도 쓰지 않는다. 조용히 빠지지 않게 사유를 남긴다
+        else:  # 불변식 위반: 01 이 확정되지 않았으므로 refs.json 도 쓰지 않습니다. 조용히 빠지지 않게 사유를 남깁니다
             failed_inv = ", ".join(r["id"] for r in inv if not r["ok"])
             session.stages["S6j"] = {"status": "SKIPPED", "seconds": 0.0, "required": False,
                                      "error": f"불변식 위반({failed_inv})으로 01 이 확정되지 않아 건너뜀"}

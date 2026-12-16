@@ -22,7 +22,7 @@ def _load(path, model_cls):
 
 
 def _load_cache(out_path: Path, model_name: str) -> dict:
-    """기존 출력 파일에서 같은 model 의 (src, mt) -> q 를 읽는다. 파일이 없거나 깨지면 빈 캐시."""
+    """기존 출력 파일에서 같은 model 의 (src, mt) -> q 를 읽습니다. 파일이 없거나 깨지면 빈 캐시."""
     try:
         data = json.loads(Path(out_path).read_text(encoding="utf-8"))
     except (OSError, ValueError):
@@ -41,7 +41,7 @@ def _load_cache(out_path: Path, model_name: str) -> dict:
 
 def run_qe(candidates_path, analysis_path, out_path, cfg, qe: Optional[QEPort] = None, *,
            labse_scorer=None) -> dict:
-    """클립 전체를 한 번에 배치 처리(같은 (model, src, mt)는 캐시 재사용). 쓴 내용(dict)과 '_stats'를 돌려준다."""
+    """클립 전체를 한 번에 배치 처리(같은 (model, src, mt)는 캐시 재사용). 쓴 내용(dict)과 '_stats'를 돌려줍니다."""
     rc = current_run()
     cands = _load(candidates_path, schemas.C2CandidatesFile)
     ana = _load(analysis_path, schemas.AnalysisFile)

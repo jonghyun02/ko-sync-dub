@@ -19,7 +19,7 @@ def default_rules_path() -> Path:
 def load_rules(path=None) -> list[tuple[str, str]]:
     """-> [(접미사, 등급)] 길이 내림차순(같은 길이면 HASIPSHO > HAEYO > HAERA > HAE).
 
-    'ᆸ'(U+11B8)와 'ㅂ'(U+3142)는 정규화하지 않고 그대로 둔다.
+    'ᆸ'(U+11B8)와 'ㅂ'(U+3142)는 정규화하지 않고 그대로 둡니다.
     """
     p = Path(path) if path is not None else default_rules_path()
     if not p.is_absolute() and not p.exists():

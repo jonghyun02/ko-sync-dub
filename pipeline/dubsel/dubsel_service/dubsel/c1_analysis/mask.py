@@ -1,7 +1,7 @@
 """C1 말소리 마스크.
 
 프레임 f 의 중심 시각 = seg.start_ms + 10 f + 5 (프레임 길이는 cfg.frame_ms).
-VAD 와 RMS 모두 이 프레임 격자에 맞춘다.
+VAD 와 RMS 모두 이 프레임 격자에 맞춥니다.
 """
 from __future__ import annotations
 
@@ -21,7 +21,7 @@ def _get_vad_model():
         try:
             _vad_model["m"] = load_silero_vad()
         except RuntimeError:
-            # 한글 경로(저장소 .venv)에서 torch.jit.load 가 실패 -> ASCII 임시 경로로 복사해서 읽는다
+            # 한글 경로(저장소 .venv)에서 torch.jit.load 가 실패 -> ASCII 임시 경로로 복사해서 읽습니다
             _vad_model["m"] = _load_via_ascii_copy()
     return _vad_model["m"]
 
@@ -75,7 +75,7 @@ def vad_mask(wav_16k: np.ndarray, seg, cfg) -> np.ndarray:
 
 
 def rms_db_frames(audio: np.ndarray, nf: int, cfg) -> np.ndarray:
-    """프레임마다 RMS dB. 창(frame_length)의 중심을 마스크 프레임 중심에 맞춘다(양끝은 0 패딩)."""
+    """프레임마다 RMS dB. 창(frame_length)의 중심을 마스크 프레임 중심에 맞춥니다(양끝은 0 패딩)."""
     r = cfg.c1.rms
     flen, hop = int(r.frame_length), int(r.hop_length)
     spf = _samples_per_frame(cfg)
@@ -115,7 +115,7 @@ def fuse(vad, rms, mode: str) -> np.ndarray:
 
 
 def speech_mask(wav_16k: np.ndarray, seg, cfg) -> np.ndarray:
-    """설정 c1.combine 에 따라 필요한 마스크만 계산해 결합한다."""
+    """설정 c1.combine 에 따라 필요한 마스크만 계산해 결합합니다."""
     mode = str(cfg.c1.combine)
     vad = vad_mask(wav_16k, seg, cfg) if mode in ("AND", "OR", "VAD") else None
     rms = rms_mask(wav_16k, seg, cfg) if mode in ("AND", "OR", "RMS") else None
@@ -127,7 +127,7 @@ def speech_mask(wav_16k: np.ndarray, seg, cfg) -> np.ndarray:
 
 
 def speech_span_ms(wav_16k: np.ndarray, cfg) -> int:
-    """음성 전체에서 첫 True ~ 마지막 True 프레임 길이(ms). True 가 없으면 0. 보정 단계가 재사용한다."""
+    """음성 전체에서 첫 True ~ 마지막 True 프레임 길이(ms). True 가 없으면 0. 보정 단계가 재사용합니다."""
     frame_ms = int(cfg.frame_ms)
     dur_ms = len(wav_16k) * 1000 // SR
     seg = SimpleNamespace(start_ms=0, end_ms=dur_ms)

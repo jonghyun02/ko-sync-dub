@@ -1,4 +1,4 @@
-"""공통 자료형. dataclass 로 만든다."""
+"""공통 자료형. dataclass 로 만듭니다."""
 from __future__ import annotations
 
 from dataclasses import dataclass, field
@@ -146,7 +146,7 @@ class SelectionResult:
     warnings: list[str] = field(default_factory=list)
 
 
-# ---- 입력 파일(01) 내부 자료형: adapters 가 만든다 ----
+# ---- 입력 파일(01) 내부 자료형: adapters 가 만듭니다 ----
 @dataclass
 class AsrWord:
     w: str

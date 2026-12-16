@@ -4,7 +4,7 @@
 - schema 문자열: 이름 + 끝 버전 숫자 정확히 일치(숫자가 다르면 SchemaVersionError).
 - 시간 필드: 정수 ms. 실수(420.5, 420.0)와 음수는 거부(strict int, ge=0).
 - 키: 전부 소문자 snake_case (원본 dict 를 재귀 검사).
-구조만 검사한다. 의미 규칙(합계·연속성·상태 조합)은 io/invariants.py.
+구조만 검사합니다. 의미 규칙(합계·연속성·상태 조합)은 io/invariants.py.
 """
 from __future__ import annotations
 
@@ -30,7 +30,7 @@ SCHEMA_RE = re.compile(r"^(pstts\.[a-z0-9_]+)\.v(\d+)$")
 
 
 class _Base(BaseModel):
-    # 선택 필드 추가는 버전을 올리지 않으므로 모르는 키는 허용한다.
+    # 선택 필드 추가는 버전을 올리지 않으므로 모르는 키는 허용합니다.
     model_config = ConfigDict(extra="allow", populate_by_name=True)
 
 
@@ -382,7 +382,7 @@ def split_schema(schema: Any) -> tuple[str, int]:
 
 
 def pick_model(data: Any) -> type:
-    """원본 dict 의 schema 문자열로 모델을 고른다. 이름이 모르는 값이면 SchemaError,
+    """원본 dict 의 schema 문자열로 모델을 고릅니다. 이름이 모르는 값이면 SchemaError,
     이름은 같고 끝 숫자가 다르면 SchemaVersionError."""
     if not isinstance(data, dict):
         raise SchemaError("최상위가 JSON 객체가 아님", code=errors.E_SCHEMA_INVALID)
@@ -412,7 +412,7 @@ def find_bad_keys(data: Any, path: str = "") -> list[str]:
 
 
 def format_validation_error(exc: ValidationError) -> list[str]:
-    """pydantic 오류를 '[분류] 위치: 메시지' 문자열 목록으로 바꾼다."""
+    """pydantic 오류를 '[분류] 위치: 메시지' 문자열 목록으로 바꿉니다."""
     out = []
     for e in exc.errors():
         loc = ".".join(str(x) for x in e["loc"])
@@ -431,7 +431,7 @@ def format_validation_error(exc: ValidationError) -> list[str]:
 
 
 def validate_data(data: Any, model: Optional[type] = None) -> tuple[Optional[BaseModel], list[str]]:
-    """원본 데이터를 검증한다. (모델 | None, 위반 목록). 위반이 없으면 목록이 비어 있다."""
+    """원본 데이터를 검증합니다. (모델 | None, 위반 목록). 위반이 없으면 목록이 비어 있습니다."""
     problems: list[str] = []
     try:
         m = model or pick_model(data)
@@ -449,7 +449,7 @@ def validate_data(data: Any, model: Optional[type] = None) -> tuple[Optional[Bas
 
 
 def load_json_file(path) -> Any:
-    """JSON 또는 JSONL 파일을 읽는다. JSONL 은 {'__jsonl__': [행...]} 로 돌려준다."""
+    """JSON 또는 JSONL 파일을 읽습니다. JSONL 은 {'__jsonl__': [행...]} 로 돌려줍니다."""
     p = Path(path)
     text = p.read_text(encoding="utf-8")
     if p.suffix.lower() == ".jsonl":

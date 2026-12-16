@@ -1,9 +1,9 @@
 """dubsel 서비스 실행기:
 K04(D/a_return/04) → analyze → (02 있으면 K02) → select(service.yaml, p0_calibration) → K05.
 
---mock 이면 select 에 --mock-llm --mock-qe 를 붙이고 K05-b(mock) 는 "배관 시험이라 판정 제외" 로 표시한다.
---mock 이 아니면 실제 LLM·CometKiwi 를 호출한다(비용 발생, GEMINI_API_KEY 필요).
---only {K04,D1,K02,D2,K05} 이면 그 단계 하나만 실행한다(통합 실행기가 단계별로 부를 때 사용; 앞 단계 산출물은 이미 있어야 함).
+--mock 이면 select 에 --mock-llm --mock-qe 를 붙이고 K05-b(mock) 는 "배관 시험이라 판정 제외" 로 표시합니다.
+--mock 이 아니면 실제 LLM·CometKiwi 를 호출합니다(비용 발생, GEMINI_API_KEY 필요).
+--only {K04,D1,K02,D2,K05} 이면 그 단계 하나만 실행합니다(통합 실행기가 단계별로 부를 때 사용; 앞 단계 산출물은 이미 있어야 함).
 종료코드: 0 완료 / 1 검사 또는 dubsel 실패 / 2 입력 없음
 """
 from __future__ import annotations
@@ -26,7 +26,7 @@ def _stop(msg: str) -> int:
 
 def _run_with_dir(kind: str, cmd, log_path, dub: Path) -> tuple:
     """dubsel 하위 프로세스(analyze|select)를 고유 --run-tag 로 실행하고, 그 실행 폴더(runs/<시각>_<kind>_<tag>)를
-    <clip>/dubsel/run_dirs.json 에 기록한다. 고유 태그라 같은 시각에 도는 다른 실행(다른 clip·시험)과 섞이지 않는다."""
+    <clip>/dubsel/run_dirs.json 에 기록합니다. 고유 태그라 같은 시각에 도는 다른 실행(다른 clip·시험)과 섞이지 않습니다."""
     import uuid
     from dubsel.common.runlog import runs_dir_default
     tag = "r" + uuid.uuid4().hex[:8]

@@ -43,7 +43,7 @@ def probe_media(path) -> dict:
         "audio_ms": None, "audio_channels": None, "audio_sample_rate": None,
     }
     if a is not None:
-        # ffprobe 가 준 오디오 스트림 duration 문자열 그대로(예 "22.700000"). 추출 때 -t 에 그대로 넘긴다
+        # ffprobe 가 준 오디오 스트림 duration 문자열 그대로(예 "22.700000"). 추출 때 -t 에 그대로 넘깁니다
         res["audio_duration_str"] = a.get("duration") or data.get("format", {}).get("duration")
         res["audio_ms"] = to_ms(float(a.get("duration") or fmt_dur))
         res["audio_channels"] = int(a["channels"])
@@ -62,8 +62,8 @@ def _ffmpeg(args: list[str], loglevel: str = "error") -> str:
     return r.stderr
 
 
-# 원본 AAC 의 타임스탬프 틈(패킷 길이 이상 등)을 무음으로 채워 오디오 길이가 스트림 길이를 따르게 한다.
-# 채운 표본은 ffmpeg 가 verbose 로그에 "adding N audio samples of silence" 로 남긴다.
+# 원본 AAC 의 타임스탬프 틈(패킷 길이 이상 등)을 무음으로 채워 오디오 길이가 스트림 길이를 따르게 합니다.
+# 채운 표본은 ffmpeg 가 verbose 로그에 "adding N audio samples of silence" 로 남깁니다.
 AUDIO_FILTER = "aresample=async=1:min_hard_comp=0.001:first_pts=0"
 _SILENCE_RE = re.compile(r"adding (\d+) audio samples of silence")
 

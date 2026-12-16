@@ -1,7 +1,7 @@
-"""TextGrid 읽기 (tiers "words", "phones"). 긴 형식(MFA 출력 형식)만 지원한다.
+"""TextGrid 읽기 (tiers "words", "phones"). 긴 형식(MFA 출력 형식)만 지원합니다.
 
 초 -> ms: Decimal 계산 후 0.5 올림(common.rounding.sec_to_ms). 세그먼트 wav 기준 시각에
-세그먼트 start_ms 를 더해 클립 절대 시각으로 바꾼다(변환 후에 더하므로 올림 오차가 쌓이지 않는다).
+세그먼트 start_ms 를 더해 클립 절대 시각으로 바꿉니다(변환 후에 더하므로 올림 오차가 쌓이지 않습니다).
 """
 from __future__ import annotations
 
@@ -40,7 +40,7 @@ def read_tier(textgrid_text: str, tier: str, seg_start_ms: int) -> list[tuple[st
 
 
 def read_phones(textgrid_text: str, seg_start_ms: int) -> list[tuple[str, int, int]]:
-    """-> [(label, start_ms, end_ms)] 클립 절대 시각. 빈 라벨 구간도 그대로 돌려준다(시간축에서 S)."""
+    """-> [(label, start_ms, end_ms)] 클립 절대 시각. 빈 라벨 구간도 그대로 돌려줍니다(시간축에서 S)."""
     return read_tier(textgrid_text, "phones", seg_start_ms)
 
 

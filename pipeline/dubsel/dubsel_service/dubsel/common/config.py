@@ -1,8 +1,8 @@
-"""설정 로더 (G1). 임계값·가중치·비율은 전부 config/default.yaml 에서 읽는다.
+"""설정 로더 (G1). 임계값·가중치·비율은 전부 config/default.yaml 에서 읽습니다.
 
-- 기준 구조는 저장소의 config/default.yaml 이다. 로드한 설정에 기준 키가 하나라도 없거나
-  자료형이 다르면 어떤 키인지 모두 나열하고 ConfigError 로 중단한다.
-- 기준에 없는 추가 키는 허용한다(선택 필드).
+- 기준 구조는 저장소의 config/default.yaml 입니다. 로드한 설정에 기준 키가 하나라도 없거나
+  자료형이 다르면 어떤 키인지 모두 나열하고 ConfigError 로 중단합니다.
+- 기준에 없는 추가 키는 허용합니다(선택 필드).
 """
 from __future__ import annotations
 
@@ -97,7 +97,7 @@ def _wrap(value: Any, path: str):
 
 
 class Config(ConfigNode):
-    """루트 설정. config_hash 와 원본 경로를 가진다."""
+    """루트 설정. config_hash 와 원본 경로를 가집니다."""
 
     __slots__ = ("_hash", "_source")
 
@@ -123,7 +123,7 @@ def _type_name(v) -> str:
 
 
 def _check(ref: Any, val: Any, path: str, problems: list) -> None:
-    """기준 값 ref 와 로드한 값 val 을 재귀 비교해 문제를 problems 에 모은다."""
+    """기준 값 ref 와 로드한 값 val 을 재귀 비교해 문제를 problems 에 모읍니다."""
     if isinstance(ref, dict):
         if not isinstance(val, dict):
             problems.append((errors.E_CONFIG_TYPE, f"{path}: 기대 dict, 실제 {_type_name(val)}"))
@@ -198,7 +198,7 @@ def _load_yaml(path: Path) -> dict:
 
 
 def load_config(path=None, *, overrides: dict | None = None) -> Config:
-    """설정 파일을 읽고 검증해서 Config 로 돌려준다.
+    """설정 파일을 읽고 검증해서 Config 로 돌려줍니다.
 
     path 가 None 이면 저장소의 config/default.yaml. overrides 는 점 표기 키 -> 값 (테스트용).
     키 누락·자료형 오류 시 ConfigError (어떤 키인지 포함).

@@ -1,4 +1,4 @@
-"""패키저 A: K01 통과 시 D/handoff_A/ 에 01_asr.json, translate_request.json, README_A.md 를 만든다.
+"""패키저 A: K01 통과 시 D/handoff_A/ 에 01_asr.json, translate_request.json, README_A.md 를 만듭니다.
 
 사용: PYTHONUTF8=1 <python> integration/pack_a.py --clip-dir D
 종료코드: 0 완료 / 1 K01 실패(패키지 안 만듦) / 2 입력 없음

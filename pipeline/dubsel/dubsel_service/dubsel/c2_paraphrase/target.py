@@ -1,4 +1,4 @@
-"""목표 음절 범위. 9단계 ContextBuilder 가 재사용한다."""
+"""목표 음절 범위. 9단계 ContextBuilder 가 재사용합니다."""
 from __future__ import annotations
 
 import logging

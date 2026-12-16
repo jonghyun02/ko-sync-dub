@@ -1,9 +1,9 @@
 """전단 결과 -> dubsel 입력 `01_asr.json`(pstts.asr.v1) 조립 + 불변식 검사.
 
-형식은 dubsel/io/schemas.py(AsrFile)를 읽기 전용으로 따른다:
+형식은 dubsel/io/schemas.py(AsrFile)를 읽기 전용으로 따릅니다:
   schema, clip_id, sample_rate, vocals_path, segments[{seg_id, speaker_id, start_ms, end_ms, text,
   words[{w, start_ms, end_ms}]}]
-vocals_path 는 01_asr.json 이 있는 폴더 기준 상대 경로다(dubsel 이 01 파일 옆에서 찾는다).
+vocals_path 는 01_asr.json 이 있는 폴더 기준 상대 경로입니다(dubsel 이 01 파일 옆에서 찾습니다).
 """
 from pathlib import Path
 
@@ -19,7 +19,7 @@ def clip_id_from_path(video_path) -> str:
 def build_asr_v1(clip_id: str, segments: list[dict], vocals_path: str, sample_rate: int = SAMPLE_RATE) -> dict:
     out = []
     for s in segments:
-        # aligned: 정렬기가 준 원래 값(없으면 true). 시각은 바꾸지 않는다(추가 필드).
+        # aligned: 정렬기가 준 원래 값(없으면 true). 시각은 바꾸지 않습니다(추가 필드).
         words = [{"w": w["word"].strip(), "start_ms": w["start_ms"], "end_ms": w["end_ms"],
                   "aligned": bool(w.get("aligned", True))} for w in s["words"]]
         out.append({"seg_id": s["seg_id"], "speaker_id": s["speaker_id"], "start_ms": s["start_ms"],
@@ -37,7 +37,7 @@ def _check(id_, name, bad: list[str]) -> dict:
 
 
 def check_invariants(doc: dict, duration_ms: int, vocals_exists: bool, vocals_sr) -> list[dict]:
-    """계산한 결과만 반환한다(고정값 없음). 항목:
+    """계산한 결과만 반환합니다(고정값 없음). 항목:
     I0 구간 1개 이상 / I1 정수 ms·start<=end·음수 없음 / I2 단어 순서 / I3 단어가 구간 안 /
     I4 구간 시간 순·비겹침 / I5 seg_id 유일 / I6 영상 길이 이내 / I7 vocals wav 존재·16 kHz."""
     segs = doc.get("segments", [])

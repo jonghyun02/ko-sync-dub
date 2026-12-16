@@ -25,10 +25,10 @@ SCHEMA_C4 = "pstts.c4_qe.v1"
 
 
 class CachedQE:
-    """QEPort 감싸개: 한 번 점수를 낸 (src, mt) 는 다시 계산하지 않는다.
+    """QEPort 감싸개: 한 번 점수를 낸 (src, mt) 는 다시 계산하지 않습니다.
 
-    orchestrator 가 클립 전체 후보를 한 번에 배치로 채워 두면, 세그먼트별 선택기 호출은 모델을 부르지 않는다.
-    재의역으로 생긴 새 후보만 작은 배치로 하위 QEPort 에 간다.
+    orchestrator 가 클립 전체 후보를 한 번에 배치로 채워 두면, 세그먼트별 선택기 호출은 모델을 부르지 않습니다.
+    재의역으로 생긴 새 후보만 작은 배치로 하위 QEPort 에 갑니다.
     """
 
     def __init__(self, inner):
@@ -66,7 +66,7 @@ def _stage(rc, name: str, n: Optional[int] = None):
 
 
 class _Catch:
-    """RunContext 가 없을 때의 rc.item(catch=True): 예외를 삼키고 failed/error 를 남긴다."""
+    """RunContext 가 없을 때의 rc.item(catch=True): 예외를 삼키고 failed/error 를 남깁니다."""
 
     def __init__(self, catch: bool):
         self.catch, self.failed, self.error = catch, False, None
@@ -94,7 +94,7 @@ def _warn(rc, code: str, msg: str = "", **data) -> None:
 
 
 def _read_skipped_03(path) -> list[dict]:
-    """03 의 최상위 skipped 목록(스키마 밖 선택 필드)을 그대로 읽는다."""
+    """03 의 최상위 skipped 목록(스키마 밖 선택 필드)을 그대로 읽습니다."""
     from ..io.adapters import read_json
     data = read_json(path)
     out = []
@@ -113,7 +113,7 @@ def _c2_item_json(r) -> dict:
 
 
 def _publish(rc, path, rel: str, stage: Optional[str] = None) -> None:
-    """산출물을 실행 폴더 outputs/ 에 올린다(이미 outputs/<rel> 이 그 파일이면 manifest 에만 등록)."""
+    """산출물을 실행 폴더 outputs/ 에 올립니다(이미 outputs/<rel> 이 그 파일이면 manifest 에만 등록)."""
     if rc is None:
         return
     rel = rel.replace("\\", "/")
@@ -137,7 +137,7 @@ def run_pipeline(analysis_path, translation_path, video_meta_path, calibration_p
                  candidate_hook: Optional[Callable[[str, list], list]] = None, publish_prefix: str = "") -> dict:
     """03 + 04 (+ 02 + calibration) -> 05_script_final.json + 05_debug.*
 
-    llm/qe/g2p/morph/cache 는 주입(테스트·Colab). 없으면 args(--mock-llm, --mock-qe, --mock-g2p)와 cfg 로 만든다.
+    llm/qe/g2p/morph/cache 는 주입(테스트·Colab). 없으면 args(--mock-llm, --mock-qe, --mock-g2p)와 cfg 로 만듭니다.
     candidate_hook(seg_id, candidates) -> candidates : 선택기에 넘기기 직전 후보 목록을 바꾸는 시험용 훅(순서 섞기).
     -> {"script_path", "debug_paths", "doc", "results", "skipped", "stats"}
     """
@@ -186,7 +186,7 @@ def run_pipeline(analysis_path, translation_path, video_meta_path, calibration_p
         clip_id, _hdr, segs = load_analysis(analysis_path)
         translations = load_translation(translation_path)
         skipped: dict[str, dict] = {}
-        for s in _read_skipped_03(analysis_path):  # 03 에서 NO_SPEECH 등으로 빠진 seg 를 옮겨 적는다
+        for s in _read_skipped_03(analysis_path):  # 03 에서 NO_SPEECH 등으로 빠진 seg 를 옮겨 적습니다
             skipped[s["seg_id"]] = s
         vmeta = None
         if video_meta_path is not None:
@@ -334,7 +334,7 @@ def run_pipeline(analysis_path, translation_path, video_meta_path, calibration_p
         ctx_info = {"clip_id": clip_id, "run_id": run_id, "config_hash": cfg.config_hash, "contexts": contexts,
                     "calibration_source": calib.source, "mock": is_mock, "seg_warnings": seg_warnings,
                     "skipped": []}
-        # 세그먼트 단위 직렬화 오류는 그 세그먼트만 skipped 로 옮긴다(불변식 위반은 아래에서 전체 중단).
+        # 세그먼트 단위 직렬화 오류는 그 세그먼트만 skipped 로 옮깁니다(불변식 위반은 아래에서 전체 중단).
         good = []
         for r in results:
             with _item(rc, seg_id=r.seg_id, catch=True) as it:

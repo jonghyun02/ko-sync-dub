@@ -6,11 +6,11 @@ from pathlib import Path
 
 import numpy as np
 
-SR = 16000  # vocals 는 16 kHz mono 로 변환해서 쓴다.
+SR = 16000  # vocals 는 16 kHz mono 로 변환해서 씁니다.
 
 
 def load_wav_16k(path) -> np.ndarray:
-    """wav 파일 -> 16 kHz mono float32. 한글 경로 문제를 피하려고 바이트로 읽어서 디코딩한다."""
+    """wav 파일 -> 16 kHz mono float32. 한글 경로 문제를 피하려고 바이트로 읽어서 디코딩합니다."""
     import io as _io
     import soundfile as sf
 
@@ -25,7 +25,7 @@ def load_wav_16k(path) -> np.ndarray:
 
 
 def seg_samples(wav_16k: np.ndarray, start_ms: int, end_ms: int) -> np.ndarray:
-    """[start_ms, end_ms) 구간 샘플. 파일 길이를 넘는 부분은 0 으로 채운다."""
+    """[start_ms, end_ms) 구간 샘플. 파일 길이를 넘는 부분은 0 으로 채웁니다."""
     a, b = start_ms * SR // 1000, end_ms * SR // 1000
     out = np.zeros(max(b - a, 0), dtype=np.float32)
     lo, hi = max(a, 0), min(b, len(wav_16k))

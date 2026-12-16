@@ -8,7 +8,7 @@ from ..common.cli_common import add_common_args, load_cfg, open_run
 
 
 def _resolve_wav(args, asr) -> Path:
-    """--wav 가 없으면 01 의 vocals_path 를 01 파일 옆에서 찾는다."""
+    """--wav 가 없으면 01 의 vocals_path 를 01 파일 옆에서 찾습니다."""
     if getattr(args, "wav", None):
         return Path(args.wav)
     return Path(args.asr).parent / asr.vocals_path

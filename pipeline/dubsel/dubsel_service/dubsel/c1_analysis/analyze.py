@@ -30,7 +30,7 @@ def _dedup(items: list) -> list:
 def assign_words(words: list[tuple[str, int, int]], chunks: list[tuple[int, int, int, int]]) -> list[list[str]]:
     """단어 중간 시각이 덩어리 [start, end) 안이면 그 덩어리, 쉼 안이거나 유효 구간 밖이면 가까운 덩어리(같으면 앞).
 
-    중간 시각은 2배 값(s + e)으로 비교해 정수만 쓴다.
+    중간 시각은 2배 값(s + e)으로 비교해 정수만 씁니다.
     """
     out: list[list[str]] = [[] for _ in chunks]
     for w, s, e in words:
@@ -48,7 +48,7 @@ def assign_words(words: list[tuple[str, int, int]], chunks: list[tuple[int, int,
 
 
 def analyze_segment(asr_seg, wav_16k, cfg, phones=None) -> SegmentAnalysis:
-    """세그먼트 하나를 분석한다. NO_SPEECH 이면 NoSpeechError.
+    """세그먼트 하나를 분석합니다. NO_SPEECH 이면 NoSpeechError.
 
     phones 가 주어지면(TextGrid) align_method = "mfa", 없으면 word_uniform.
     """
@@ -103,7 +103,7 @@ def _read_textgrid_phones(textgrid_dir, seg, cfg) -> tuple[Optional[list], Optio
 
 
 def analyze_clip(asr, wav_path, cfg, textgrid_dir=None) -> tuple[list[SegmentAnalysis], list[dict]]:
-    """클립 전체 분석. -> (분석 결과, skipped 목록). 세그먼트 오류는 기록하고 그 세그먼트만 건너뛴다."""
+    """클립 전체 분석. -> (분석 결과, skipped 목록). 세그먼트 오류는 기록하고 그 세그먼트만 건너뜁니다."""
     wav = wav_path if isinstance(wav_path, np.ndarray) else load_wav_16k(wav_path)
     use_tg = textgrid_dir is not None and str(cfg.c1.align.method) == "mfa"
     rc = current_run()
@@ -178,7 +178,7 @@ def analysis_to_dict(clip_id: str, cfg, segs: list[SegmentAnalysis], skipped: Op
 
 
 def write_analysis(path, clip_id: str, cfg, segs: list[SegmentAnalysis], skipped: Optional[list[dict]] = None) -> dict:
-    """스키마·불변식(io/invariants)을 검사하고 통과하면 저장한다. 위반이 있으면 InvariantError(저장 안 함)."""
+    """스키마·불변식(io/invariants)을 검사하고 통과하면 저장합니다. 위반이 있으면 InvariantError(저장 안 함)."""
     from ..io import invariants, schemas
 
     data = analysis_to_dict(clip_id, cfg, segs, skipped)
