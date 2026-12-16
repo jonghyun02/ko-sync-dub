@@ -1,0 +1,11 @@
+# 'dubsel' conda 환경: 발화 덩어리 나누기(pipeline/dubsel/dubsel_service, run_dubsel.py). dubsel 이 Python 3.10·numpy 2 미만을
+# 요구해서 다른 환경과 나눕니다. 판은 dubsel-requirements.txt(dubsel_service/requirements/*.txt 를 개발 PC 에서 설치해 고정한 판).
+#   conda env create -f docker/conda/dubsel.yml
+name: dubsel
+channels:
+  - conda-forge
+dependencies:
+  - python=3.10
+  - pip
+  - pip:
+      - -r dubsel-requirements.txt

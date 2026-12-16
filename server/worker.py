@@ -55,7 +55,7 @@ from winproc import clear_owner, gpu_used_mib, process_start_time, write_owner  
 # 실행기가 띄우는 다른 환경(앞단·MOSS·VidDub, 저마다 다른 torch·CUDA)에는 이 프로세스가 도중에 바꾼
 # 환경변수를 물려주지 않으려고 시작할 때의 환경을 따로 둡니다.
 BASE_ENV = dict(os.environ)
-GPU_STAGES = {"separate", "asr", "tts", "lipsync"}
+GPU_STAGES = {"separate", "asr", "dubsel", "tts", "lipsync"}
 EXIT_LOCKED = 3
 
 
@@ -493,6 +493,52 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
         f"→ 고친 줄 {len(log.get('before_fix', {}))}개, 비용 약 ${llm.cost():.4f}")
 
 
+def stage_dubsel(work: Path, st: dict, prog: Progress) -> None:
+    """dubsel: 번역 대본을 원본 쉼 자리에 맞춰 덩어리로 나누고 덩어리마다 시작 시점·목표 길이를 정합니다.
+
+    pipeline/dubsel_bridge.py 의 prepare(대본·받아쓰기 → work/s3b_dubsel/ 의 01·refs·04) → dubsel 환경에서
+    run_dubsel.py(→ 05_script_final.json) → apply(05 덩어리 → manifest_translate.json) 순서입니다. 목소리는 1단계의
+    RoFormer 목소리를 씁니다. 원래 줄 단위 대본은 manifest_translate_seg.json 에 남습니다."""
+    from config import DUBSEL_PY, DUBSEL_SCRIPT, DUBSEL_SERVICE_DIR, dubsel_missing
+    from pipeline import dubsel_bridge as bridge
+
+    lack = dubsel_missing()
+    if lack:
+        raise StageError("덩어리 나누기(dubsel)에 쓸 환경이 준비되지 않았습니다. 없음: " + "; ".join(lack))
+    env = dict(BASE_ENV, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
+    for k in ("VIRTUAL_ENV", "ANTHROPIC_API_KEY", "LANGSMITH_API_KEY"):
+        env.pop(k, None)
+    for k in ("GEMINI_API_KEY", "HF_TOKEN", "OPENAI_API_KEY"):  # 환경변수가 없으면 저장소 맨 위 .env 에서
+        if not env.get(k) and (val := bridge.dotenv_value(k)):
+            env[k] = val
+    if not env.get("GEMINI_API_KEY"):
+        raise StageError("덩어리 나누기(dubsel)에 쓸 GEMINI_API_KEY 가 없습니다. .env 에 넣고 서버를 다시 띄워 주세요.")
+    if not env.get("HF_TOKEN"):
+        print("[dubsel] 주의: HF_TOKEN 이 없습니다. CometKiwi 모델을 아직 받지 않았다면 받기가 실패합니다.", flush=True)
+
+    prog.update(0.05, "dubsel 에 넘길 파일 만드는 중")
+    try:
+        clip = bridge.prepare(work, Path(st["vocals_wav"]))
+    except Exception as e:  # noqa: BLE001  (어떤 실패든 사용자에게 보여 줄 문장으로)
+        raise StageError(f"dubsel 준비가 실패했습니다: {e}"[:500]) from e
+
+    prog.update(0.15, "dubsel 로 덩어리 나누는 중(Gemini·CometKiwi)")
+    clip = clip.resolve()
+    cmd = [str(DUBSEL_PY), "-X", "utf8", "-u", str(DUBSEL_SCRIPT), "--clip-dir", str(clip),
+           "--fixed-time", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())]
+    env["RUNS_DIR"] = str(clip / "runs")
+    rc = run_streaming(cmd, cwd=str(DUBSEL_SERVICE_DIR), env=env)
+    if rc != 0:
+        raise StageError(f"dubsel 이 실패했습니다(exit {rc}). {clip} 의 contract_report_*.json·dubsel/*.log 를 확인하세요.")
+
+    prog.update(0.9, "덩어리 대본을 목소리 단계에 넘기는 중")
+    try:
+        rows = bridge.apply(work)
+    except Exception as e:  # noqa: BLE001  (어떤 실패든 사용자에게 보여 줄 문장으로)
+        raise StageError(f"dubsel 결과를 대본에 넣지 못했습니다: {e}"[:500]) from e
+    st["dubsel_lines"] = len(rows)
+
+
 def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
     """MOSS-TTS 4B 로 대본 전체를 합성합니다(pipeline/tts.py 를 conda 환경 moss 에서 띄움).
 
@@ -783,6 +829,8 @@ def run_stages(args, job: dict, job_dir: Path, st: dict, prog: Progress, gen: in
             stage_asr(work, st, device, prog)
         elif key == "translate":
             stage_translate(job, work, st, prog, gen)
+        elif key == "dubsel":
+            stage_dubsel(work, st, prog)
         elif key == "tts":
             stage_tts(work, st, device, prog)
         elif key == "mix":

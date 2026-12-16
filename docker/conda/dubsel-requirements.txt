@@ -1,0 +1,31 @@
+# dubsel(발화 덩어리 나누기) 전용 환경: pipeline/dubsel/dubsel_service/requirements/ 의 base·c1_analysis·c2·c3_style·
+# c4_semantic·c5·pipeline·units 와 같은 목록. 판은 개발 PC 에 그 목록을 깔아 나온 판으로 고정합니다(numpy 2 미만).
+# torch 만 GPU 판(cu128): CometKiwi(C4)가 GPU 가 있으면 GPU 로, 없거나 모자라면 CPU 로 돕니다.
+# 설치: uv pip install --index-strategy unsafe-best-match -r docker/conda/dubsel-requirements.txt
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.9.0+cu128
+torchaudio==2.9.0+cu128
+numpy==1.26.4
+pydantic==2.14.4
+pyyaml==6.0.5
+scipy==1.15.3
+cmudict==1.1.3
+tqdm==4.70.2
+silero-vad==6.3
+panphon==0.22.2
+soundfile==0.14.0
+openai==3.71.0
+google-genai==2.33.0
+kiwipiepy==0.25.1
+unbabel-comet==2.2.7
+sentence-transformers==5.7.0
+transformers==4.57.6
+pytorch-lightning==2.6.6
+hypothesis==6.168.5
+pandas==2.3.3
+g2p-en==2.1.0
+g2pk==0.9.4
+python-mecab-ko==1.3.7
+konlpy==0.6.0
+jamo==0.4.1
+nltk==3.10.4

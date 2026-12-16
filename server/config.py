@@ -119,6 +119,20 @@ def front_missing() -> list[str]:
     return [f"{name}: {path}" for name, path in need.items() if not Path(path).exists()]
 
 
+# 발화 덩어리 나누기(dubsel): 번역 대본을 원본 쉼 자리에 맞춰 덩어리로 나누고 덩어리마다 시작 시점·목표 길이를 정합니다.
+# dubsel 은 Python 3.10·numpy 2 미만이라 conda 환경 dubsel 의 파이썬으로 run_dubsel.py 를 띄웁니다(앞뒤 파일 변환은
+# pipeline/dubsel_bridge.py 가 이 서버 환경에서 합니다). Gemini(C2)와 CometKiwi(C4, Hugging Face 약관 동의 필요)를 씁니다.
+DUBSEL_PY = _repo_path_preserve_symlink(_env_str(("DUBAPP_DUBSEL_PY", "DUBSEL_PY"), "/usr/local/bin/dubsel-python"))
+DUBSEL_SERVICE_DIR = PIPELINE_DIR / "dubsel" / "dubsel_service"
+DUBSEL_SCRIPT = DUBSEL_SERVICE_DIR / "integration" / "run_dubsel.py"
+
+
+def dubsel_missing() -> list[str]:
+    """덩어리 나누기에 필요한데 없는 것(없으면 그 단계에서 멈춤)."""
+    need = {"dubsel 환경 파이썬": DUBSEL_PY, "dubsel 실행기": DUBSEL_SCRIPT}
+    return [f"{name}: {path}" for name, path in need.items() if not Path(path).exists()]
+
+
 # 목소리 합성: MOSS-TTS 4B(MOSS-TTS-Local-Transformer-v1.5, 12GB 카드에 들어가는 판). torch·transformers 판이
 # 서버 환경(dub)과 달라서 conda 환경 moss 의 파이썬으로 pipeline/tts.py 를 띄웁니다.
 # 모델·코덱은 폴더 경로나 HuggingFace 이름(처음 쓸 때 받음).
@@ -176,6 +190,7 @@ STAGES = [
     ("separate", "목소리·배경음 분리(RoFormer)", 8),
     ("asr", "영어 받아쓰기(WhisperX)", 10),
     ("translate", "한국어 대사 만들기", 10),
+    ("dubsel", "발화 덩어리 나누기(dubsel)", 8),
     ("tts", "한국어 목소리 합성(MOSS-TTS)", 32),
     ("mix", "길이 맞추기·소리 섞기", 4),
     ("lipsync", "입모양 맞추기", 30),

@@ -1,8 +1,9 @@
 # syntax=docker/dockerfile:1
 # 한국어 더빙 서버(server/) 실행 환경 이미지.
-# conda 환경 네 개를 미리 만들어 둡니다(torch·transformers 판이 서로 달라 한 환경에 못 넣음).
+# conda 환경 다섯 개를 미리 만들어 둡니다(torch·transformers 판이 서로 달라 한 환경에 못 넣음).
 #   dub         파이썬 3.11, torch 2.11 cu128: 받기·번역·섞기, 서버
 #   front       파이썬 3.11, torch 2.8 cu128: 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo + 낱말 정렬)
+#   dubsel      파이썬 3.10, torch 2.9 cu128, numpy 1.26: 발화 덩어리 나누기(dubsel, Gemini·CometKiwi)
 #   moss        파이썬 3.12, torch 2.9.1 cu128, transformers 5.0: 목소리 합성(MOSS-TTS 4B)
 #   viddub      파이썬 3.11, torch 2.7.1 cu126: 입모양 합성(VidDub 2스텝)
 # 대상(target) full: GPU 로 더빙 전체(compose 의 dub 서비스)
@@ -87,6 +88,18 @@ RUN --mount=type=cache,target=/root/.cache/pip \
  && apt-get purge -y --auto-remove build-essential \
  && rm -rf /var/lib/apt/lists/*
 
+# 3-1) dubsel 환경(발화 덩어리 나누기 — Python 3.10·numpy 2 미만. g2pk 의 python-mecab-ko 를 빌드할 때를 위해 같은 층에서
+#      build-essential 설치·제거)
+COPY docker/conda/dubsel.yml docker/conda/dubsel-requirements.txt /build/docker/conda/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/opt/conda/pkgs,sharing=locked \
+    apt-get update \
+ && apt-get install -y --no-install-recommends build-essential \
+ && conda env create -f /build/docker/conda/dubsel.yml \
+ && conda clean -y --index-cache --tempfiles \
+ && apt-get purge -y --auto-remove build-essential \
+ && rm -rf /var/lib/apt/lists/*
+
 # 4) dub 환경
 COPY docker/conda/dub.yml docker/conda/dub-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
@@ -108,6 +121,7 @@ ENV PATH=/opt/conda/envs/dub/bin:$PATH \
     DUBAPP_VIDDUB_WEIGHTS=/data/cache/viddub \
     DUBAPP_MOSS_PY=/usr/local/bin/moss-python \
     DUBAPP_FRONT_PY=/usr/local/bin/front-python \
+    DUBAPP_DUBSEL_PY=/usr/local/bin/dubsel-python \
     XDG_CACHE_HOME=/data/cache \
     HF_HOME=/data/cache/huggingface \
     TORCH_HOME=/data/cache/torch \
@@ -140,11 +154,14 @@ COPY pipeline /app/pipeline
 COPY docker /app/docker
 # 윈도에서 받은 저장소(줄 끝 CRLF)로 빌드해도 셸 스크립트가 돌게 줄 끝을 고칩니다
 RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/viddub-python /app/docker/moss-python /app/docker/front-python \
+    /app/docker/dubsel-python \
  && install -m 755 /app/docker/viddub-python /usr/local/bin/viddub-python \
  && install -m 755 /app/docker/moss-python /usr/local/bin/moss-python \
  && install -m 755 /app/docker/front-python /usr/local/bin/front-python \
+ && install -m 755 /app/docker/dubsel-python /usr/local/bin/dubsel-python \
  && chmod 755 /app/docker/entrypoint.sh \
- && mkdir -p /data/jobs /data/cache/models \
+ && mkdir -p /data/jobs /data/cache/models /data/cache/dubsel \
+ && ln -sfn /data/cache/dubsel /app/pipeline/dubsel/dubsel_service/.cache \
  && chown -R dubapp:dubapp /data
 
 USER dubapp

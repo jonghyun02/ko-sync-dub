@@ -29,6 +29,8 @@ for dir in /data/jobs /data/cache; do
     fi
   fi
 done
+# dubsel 의 LLM 캐시(/app/pipeline/dubsel/dubsel_service/.cache → 이 폴더, Dockerfile 의 링크). 예전 볼륨에는 없어서 만듭니다
+mkdir -p /data/cache/dubsel
 
 {
   python -X utf8 /app/docker/fetch_models.py --what all &

@@ -9,7 +9,7 @@
 1. **시작 설정(사이드 패널)**: 사이드 패널(`extension/sidepanel.js`)에서 구간(전체·일부분 시작/끝)과 입모양 여부를 고르고 마이크를 눌러 바로 시작한다(진행 중 취소 가능).
 2. **받기·분리·전사**(`pipeline/media.py`, `separate.py`, `transcribe.py`): yt-dlp 로 받고, Mel-Band RoFormer 로 목소리와 배경음을 나누고, WhisperX large-v3-turbo 받아쓰기와 낱말 단위 정렬로 영어 문장과 그 시각을 얻는다. 목소리는 MOSS-TTS 의 참고 음성에, 배경음은 섞기에 쓴다.
 3. **번역**(`pipeline/translate/`): 번역단 + 검사단. 번역단이 대본 전체를 한 번에 옮기고(맥락 분석 → 줄마다 앞뒤 단서 → 관용구·속어 탐지 → 자기 점검 → 번역, 원본 구간 길이로 정한 줄마다 목표 음절 수에 가깝게), 독립 검사자 둘(CED: 치명적 오류가 있는 줄 찾기 → CETC: 오류 유형 확인)이 모두 오류라고 본 줄만 고친다. Claude Haiku 5.5 를 추론 없이 부르고, 영상 하나에 2~4번 묻는다. 자세한 내용과 측정은 [pipeline/translate/README.md](pipeline/translate/README.md).
-   - *(선택)* **발화 덩어리 분할(`pipeline/dubsel_bridge.py`, `pipeline/dubsel/`)**: 번역과 TTS 사이에서 원본 쉼 자리에 맞춰 대본을 덩어리로 나누는 브리지 CLI([pipeline/dubsel/README.md](pipeline/dubsel/README.md)).
+   - **발화 덩어리 나누기(dubsel, `pipeline/dubsel_bridge.py`, `pipeline/dubsel/`)**: 번역과 TTS 사이에서 번역 대본을 원본 쉼 자리에 맞춰 덩어리로 나누고 덩어리마다 시작 시점·목표 길이를 정한다(실행기 단계 `dubsel`, conda 환경 `dubsel`, Gemini·CometKiwi). 받아쓰기 직후에는 칸 정보 `s2_asr/01_asr_slot.json`(문장마다 말한 시간·쉼 자리·한국어 음절 수 범위)도 만든다. 자세한 내용은 [pipeline/dubsel/README.md](pipeline/dubsel/README.md).
 4. **대본 보기**(`server/chat_log.py`): 번역이 끝나면 만드는 동안에도 사이드 패널에 대본이 표시된다(줄을 누르면 해당 위치로 이동). 보기만 하며, 더빙은 멈추지 않고 이어진다.
 5. **목소리**(`pipeline/tts.py`): MOSS-TTS 4B 로 원래 화자 목소리를 복제해 확정 대본을 합성한다. 줄마다 허용 길이를 합성 길이로 준다.
 6. **섞기**(`pipeline/mix.py`): 48kHz 타임라인 배치·비대칭 헤드룸 정렬·라우드니스 정규화·배경음 사이드체인 더킹으로 섞는다.
@@ -17,7 +17,7 @@
 
 전 과정은 작업 실행기(`server/worker.py`)가 단계를 순서대로 돌린다. 멈추지 않고 끝까지 진행하고, 실패하거나 취소한 작업을 다시 시작하면 끝난 단계는 건너뛴다.
 
-번역 단계는 Claude API 를 쓴다(`.env` 의 `ANTHROPIC_API_KEY`, 모델 `claude-haiku-5-5`). 키가 없으면 'API 키가 없습니다'를 띄운다. 자세한 구조는 [server/README.md](server/README.md) 의 "구조".
+번역 단계는 Claude API 를 쓴다(`.env` 의 `ANTHROPIC_API_KEY`, 모델 `claude-haiku-5-5`). 키가 없으면 'API 키가 없습니다'를 띄운다. dubsel 단계는 `.env` 의 `GEMINI_API_KEY`(없으면 멈춤)와 `HF_TOKEN`(CometKiwi 모델 약관 동의 후 받기)을 쓴다. 자세한 구조는 [server/README.md](server/README.md) 의 "구조".
 
 ## 폴더
 
