@@ -9,21 +9,23 @@
    └─ http://127.0.0.1:8765  (docker compose 의 dub 서비스, 비-root dubapp)
         서버(server.py, 작업은 한 번에 하나씩, 결과 화면 /play/…, WebVTT 자막 /media/.../subs.vtt)
         └─ worker.py  작업 하나(단계를 순서대로 실행)
-             받기(yt-dlp) → 분리(RoFormer) → 받아쓰기(WhisperX) → 번역(LLM API)
-             → 목소리(MOSS-TTS 4B) → 길이·소리 섞기(CPU) → 입모양(VidDub 2스텝) → 마무리
+             받기(yt-dlp) → 분리(RoFormer + dubsel 용 htdemucs) → 받아쓰기(WhisperX, 칸 정보) → 번역(Claude)
+             → 덩어리 나누기(dubsel: Gemini·CometKiwi, 실패하면 건너뜀) → 목소리(MOSS-TTS 4B)
+             → 길이·소리 섞기(CPU) → 입모양(VidDub 2스텝) → 마무리
 ```
 
-섞기(`pipeline/mix.py`)와 번역(`pipeline/translate/`)은 `dub` 환경에서 직접 부른다. 분리(`pipeline/separate.py`)·받아쓰기(`pipeline/transcribe.py`)는 `front` 환경(`DUBAPP_FRONT_PY`), 목소리 합성(`pipeline/tts.py`)은 `moss` 환경(`DUBAPP_MOSS_PY`), 립싱크(VidDub 의 `scripts/infer_shots.py`)는 `viddub` 환경(`DUBAPP_VIDDUB_PY`) 파이썬으로 각각 서브프로세스 실행한다.
+섞기(`pipeline/mix.py`)와 번역(`pipeline/translate/`)은 `dub` 환경에서 직접 부른다. 분리(`pipeline/separate.py`)·받아쓰기(`pipeline/transcribe.py`)는 `front` 환경(`DUBAPP_FRONT_PY`), 덩어리 나누기(`pipeline/dubsel/dubsel_service/integration/run_dubsel.py`)는 `dubsel` 환경(`DUBAPP_DUBSEL_PY`), 목소리 합성(`pipeline/tts.py`)은 `moss` 환경(`DUBAPP_MOSS_PY`), 립싱크(VidDub 의 `scripts/infer_shots.py`)는 `viddub` 환경(`DUBAPP_VIDDUB_PY`) 파이썬으로 각각 서브프로세스 실행한다.
 
 ## 구조
 
-LLM 은 번역에만 쓴다. 정해진 순서로 2~4번 부르는 **LLM 단계**이고, 도구를 스스로 고르는 에이전트는 없다. 번역단이 대본 전체를 한 번에 옮기고, 독립 검사자 둘(CED → CETC)이 모두 치명적 오류라고 본 줄만 번역자가 고친다. 사용자는 대본을 보기만 한다.
+LLM 은 번역(Claude)과 dubsel 의 길이 맞춰 바꿔 쓰기(Gemini)에 쓴다. 번역은 정해진 순서로 2~4번 부르는 **LLM 단계**이고, 도구를 스스로 고르는 에이전트는 없다. 번역단이 대본 전체를 한 번에 옮기고, 독립 검사자 둘(CED → CETC)이 모두 치명적 오류라고 본 줄만 번역자가 고친다. 사용자는 대본을 보기만 한다.
 
-LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키가 없습니다'를 띄운다).
+번역은 Claude API(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키가 없습니다'를 띄운다), dubsel 은 Gemini API(`GEMINI_API_KEY`)와 CometKiwi(`HF_TOKEN`)를 쓴다. dubsel 쪽 키가 없으면 그 단계만 건너뛴다.
 
 | | 모델 |
 |---|---|
 | LLM 단계(번역) | `claude-haiku-5-5`, 추론(thinking) 끔(수업 조건상 추론형 모델 금지) |
+| dubsel 바꿔 쓰기(C2) | `gemini-3.1-flash-lite`(dubsel 설정 `pipeline/dubsel/dubsel_service/integration/config/service.yaml`) |
 
 **LLM 단계**(정해진 순서로 묻기, 프롬프트는 `pipeline/translate/prompts/` 의 txt)
 
@@ -124,6 +126,11 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 |---|---|
 | `DUB_PORT`(`.env`) | 8765. 호스트 쪽 포트(컨테이너 안 `DUBAPP_PORT` 는 8765 고정). 바꾸면 크롬 확장 설정 화면(`options.html`)에서 저장·허용하면 선택 호스트 권한(`optional_host_permissions`)을 동적으로 요청한다 |
 | `ANTHROPIC_API_KEY`(`.env`) | 없음. Claude API 키(번역이 씀, 꼭 넣을 것) |
+| `GEMINI_API_KEY`, `HF_TOKEN`(`.env`) | 없음. dubsel 의 Gemini 키, CometKiwi 를 받을 Hugging Face 토큰(없으면 dubsel 을 건너뜀) |
+| `DUBAPP_DUBSEL_TIMEOUT` | 1800(초). 넘기면 dubsel 을 끄고 원래 번역으로 진행 |
+| `DUBAPP_DUBSEL_REQUIRED` | 0. 1 이면 dubsel 이 실패할 때 작업을 멈춤 |
+| `DUBAPP_DUBSEL_PY` | `/usr/local/bin/dubsel-python`(conda 환경 dubsel 로 실행, 이미지가 정함) |
+| `DUBAPP_HEALTH_MIN_FREE_MB` | 2048. 작업 폴더 남은 공간이 이보다 적으면 `/api/health` 가 503(unhealthy) |
 | `DUBAPP_CLAUDE_MODEL` | `claude-haiku-5-5`(번역, 추론 끔) |
 | `DUBAPP_JOBS_DIR` | `/data/jobs`(이미지가 정함, 볼륨 `jobs`) |
 | `DUBAPP_MODELS_DIR` | `/data/cache/models`(이미지가 정함, 볼륨 `cache`) |

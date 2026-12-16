@@ -31,9 +31,9 @@
 ## 처음 한 번
 
 1. 저장소를 받는다(`compose.yaml` 이 필요하다).
-2. 저장소 루트에 `.env` 파일을 만들고 `ANTHROPIC_API_KEY=키` 를 적는다. `.env` 는 git 과 이미지에 들어가지 않는다.
+2. 저장소 루트에 `.env` 파일을 만들고(`copy .env.example .env`) `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `HF_TOKEN` 을 적는다(뒤의 둘은 dubsel 용, 없으면 dubsel 만 건너뜀). `.env` 는 git 과 이미지에 들어가지 않는다.
 3. 이미지를 받는다: `docker compose pull`. 레지스트리에 아직 없거나 직접 만들려면 `docker compose build`(약 30~60분).
-4. 켠다: `docker compose up -d`. 첫 실행은 모든 모델(입모양 약 25.5GB, 목소리·받아쓰기·분리 약 19GB)을 받은 뒤 서버가 뜬다. `docker compose logs -f dub` 에 `더빙 서버 준비` 가 나오고 `docker compose ps` 의 상태가 `healthy` 면 준비된 것이다.
+4. 켠다: `docker compose up -d`. 첫 실행은 모든 모델(입모양 약 25.5GB, 목소리·받아쓰기·분리 약 19GB, dubsel 의미 검사 CometKiwi)을 받은 뒤 서버가 뜬다. `docker compose logs -f dub` 에 `더빙 서버 준비` 가 나오고 `docker compose ps` 의 상태가 `healthy` 면 준비된 것이다.
 5. 크롬 확장은 예전과 같다. `chrome://extensions` 에서 개발자 모드를 켜고 `extension` 폴더를 올린다. 서버 주소는 기본값(127.0.0.1:8765) 그대로 둔다.
 
 
@@ -97,5 +97,5 @@ docker compose run --rm -u root --entrypoint sh dub -c 'chown -R 1000:1000 /data
 | `.dockerignore` | `.env`, 작업 폴더, 모델, 로컬 가상환경을 이미지에서 뺌 |
 | 비밀은 환경변수로 | API 키는 `.env` 로 넣고 이미지에 굽지 않음 |
 | 공개는 진입점만 | 8765 만, 그것도 호스트의 127.0.0.1 에만. compose 없이 켜면 닫힌 채로 뜸 |
-| 시작과 준비는 다름, healthcheck | `/api/health` 응답으로 healthy 판정 |
+| 시작과 준비는 다름, healthcheck | `/api/health` 응답으로 healthy 판정. 작업 실행 루프가 멈췄거나 작업 폴더 남은 공간이 모자라면 503 이라 unhealthy |
 | 태그 고정(버전 표류 막기) | 바탕 이미지 `miniforge3:26.9.4-2`, deno SHA-256·VidDub 커밋과 가중치 커밋·핵심 파이썬 패키지 판 고정 |
