@@ -1,5 +1,5 @@
 # 이미지에 넣지 않는 것. 비밀(.env·쿠키·로그인 정보), 작업 결과·모델(볼륨으로 따로), 로컬 가상환경, 이미지와 상관없는 폴더
-# 패턴은 저장소 맨 위 기준이라 하위 폴더까지 막으려면 **/ 를 붙인다(예: pipeline/.env 의 API 키).
+# 패턴은 저장소 맨 위 기준이라 하위 폴더까지 막으려면 **/ 를 붙입니다(예: pipeline/.env 의 API 키).
 .git
 **/.env
 **/.env.*
@@ -16,7 +16,6 @@ third_party
 **/work
 **/models
 **/videos
-latentsync
 musetalk-colab
 docs
 windows-local

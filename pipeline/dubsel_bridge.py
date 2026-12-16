@@ -1,16 +1,20 @@
 """dubsel 연결: main 의 전사·번역 결과 ↔ dubsel 계약 파일(pipeline/dubsel/CONTRACT.md).
 
 번역(manifest_translate.json)과 목소리(tts.py) 사이에서 dubsel 이 줄을 원본 쉼 자리에 맞춰 덩어리로 나누고,
-덩어리마다 시작 시점·목표 길이를 정한다. dubsel 코드(pipeline/dubsel/)는 고치지 않고 파일로만 주고받는다.
+덩어리마다 시작 시점·목표 길이를 정합니다. dubsel 코드(pipeline/dubsel/)는 고치지 않고 파일로만 주고받습니다.
 
+
+<실행 방법 정리>
     python -X utf8 -m pipeline.dubsel_bridge prepare --work <work>                 # → work/s3b_dubsel/ 에 01·refs·04
     python -X utf8 -m pipeline.dubsel_bridge run --work <work> [--mock] [--python <dubsel 파이썬>]
     python -X utf8 -m pipeline.dubsel_bridge apply --work <work> [--allow-mock]      # 05 덩어리 → manifest_translate.json
 
+
+<명령이 하는 일 정리>
 - prepare: 줄 번호 n → seg_id s000n, 초 → ms, 낱말 시각은 s2_asr/whisperx.json. 번역문의 숫자는 한글로 풀어 쓰고,
-  그래도 04 에 못 쓰는 글자(영문 등)가 남은 줄은 04_translation_failed.json 으로 뺀다(그 줄은 원래 번역 그대로 합성).
+  그래도 04 에 못 쓰는 글자(영문 등)가 남은 줄은 04_translation_failed.json 으로 뺍니다(그 줄은 원래 번역 그대로 합성).
 - apply: 05 의 덩어리 하나 = TTS 한 줄(start_ms → start_sec, start_ms + target_ms → end_sec, target_ms → 허용 길이).
-  dubsel 이 건너뛴 줄·번역 실패로 뺀 줄은 원래 줄 그대로. 원래 대본은 manifest_translate_seg.json 에 남긴다.
+  dubsel 이 건너뛴 줄·번역 실패로 뺀 줄은 원래 줄 그대로. 원래 대본은 manifest_translate_seg.json 에 남깁니다.
 """
 
 from __future__ import annotations
@@ -39,7 +43,7 @@ RUN_DUBSEL = DUBSEL_SERVICE / "integration" / "run_dubsel.py"
 CLIP_DIR = "s3b_dubsel"
 SEG_BACKUP = "manifest_translate_seg.json"  # dubsel 을 넣기 전 원래(줄 단위) 대본
 META_FILE = "bridge_meta.json"
-SPEAKER = "SPEAKER_00"  # main 의 전사는 화자를 나누지 않는다
+SPEAKER = "SPEAKER_00"  # main 의 전사는 화자를 나누지 않습니다
 _PRESERVE_KEYS = ("volume", "align_to_slot", "cetc", "asr_suspect")
 
 # 04 의 text_ko 허용 글자(pipeline/dubsel/dubsel_service/integration/contracts/check.py 의 K04-e·f 와 같은 규칙)
@@ -125,7 +129,6 @@ _ACRONYM_CI = {
     "NASA": "나사", "USA": "미국", "SNS": "에스엔에스", "TTS": "티티에스",
     "ASR": "에이에스알", "FPS": "에프피에스", "UHD": "유에이치디",
 }
-_ACRONYM_KO = {**_ACRONYM_UPPER_ONLY, **_ACRONYM_CI}
 _ACRONYM_UPPER_RE = re.compile(
     r"(?<![A-Za-z])(" + "|".join(sorted(_ACRONYM_UPPER_ONLY, key=len, reverse=True)) + r")(?![A-Za-z])",
 )
@@ -172,7 +175,7 @@ _PUNCT = str.maketrans({"“": '"', "”": '"', "‘": "'", "’": "'", "—": "
 
 
 def clean_ko(text: str) -> tuple[str, str | None]:
-    """번역문을 04 규칙에 맞춘다. (고친 글, 못 맞춘 까닭 또는 None)."""
+    """번역문을 04 규칙에 맞춥니다. (고친 글, 못 맞춘 까닭 또는 None)."""
     raw = _ACRONYM_UPPER_RE.sub(lambda m: _ACRONYM_UPPER_ONLY[m.group(1)], str(text or ""))
     raw = _ACRONYM_CI_RE.sub(lambda m: _ACRONYM_CI[m.group(1).upper()], raw)
     t = numbers_to_ko(raw).translate(_PUNCT)
@@ -189,7 +192,7 @@ def clean_ko(text: str) -> tuple[str, str | None]:
 
 def _words(detail: dict, seg_start_ms: int, seg_end_ms: int) -> list[dict]:
     """WhisperX 정렬 낱말 → 01 의 words. 시각을 세그먼트 범위로 클램핑하고,
-    미정렬 낱말 연속 구간은 양쪽 앵커 사이를 글자 수 비례로 보간해 단조 비감소(I2)·정수 시각(I1)을 보장한다."""
+    미정렬 낱말 연속 구간은 양쪽 앵커 사이를 글자 수 비례로 보간해 단조 비감소(I2)·정수 시각(I1)을 보장합니다."""
     seg_end_ms = max(seg_start_ms, seg_end_ms)
     parsed: list[tuple[str, int | None, int | None]] = []
     for w in detail.get("words") or []:
@@ -261,8 +264,8 @@ def _words(detail: dict, seg_start_ms: int, seg_end_ms: int) -> list[dict]:
 
 
 def _source_manifest(work: Path) -> list[dict]:
-    """줄 단위 번역 대본. manifest_translate.json 이 이미 dubsel apply 된 덩어리 대본일 때만 백업에서 읽는다.
-    stage_translate 로 새로 번역한 뒤라면 오래된 백업 대신 새 manifest_translate.json 을 쓴다."""
+    """줄 단위 번역 대본. manifest_translate.json 이 이미 dubsel apply 된 덩어리 대본일 때만 백업에서 읽습니다.
+    stage_translate 로 새로 번역한 뒤라면 오래된 백업 대신 새 manifest_translate.json 을 씁니다."""
     cur_p = work / "manifest_translate.json"
     cur = read_json(cur_p)["segments"]
     if any("dubsel" in r for r in cur):
@@ -308,7 +311,7 @@ def _wav_meta(path: Path) -> tuple[int, int, int | None]:
             ch = int(wf.getnchannels())
             dur_ms = int(round(wf.getnframes() * 1000 / sr)) if sr > 0 else None
             return sr, ch, dur_ms
-    except Exception:  # noqa: BLE001  (01 의 sample_rate 는 기록용, dubsel 은 16 kHz 로 바꿔 읽는다)
+    except Exception:  # noqa: BLE001  (01 의 sample_rate 는 기록용, dubsel 은 16 kHz 로 바꿔 읽습니다)
         return 16000, 1, None
 
 
@@ -318,7 +321,7 @@ def _audio_info(path: Path) -> tuple[int, int | None]:
 
 
 def _stage_vocals(src: Path, dst: Path) -> int:
-    """vocals 파일을 clip 폴더 안으로 스테이징한다. 16 kHz 모노가 아니면 ffmpeg 로 변환해 K01-c 계약과 용량을 맞춘다."""
+    """vocals 파일을 clip 폴더 안으로 스테이징합니다. 16 kHz 모노가 아니면 ffmpeg 로 변환해 K01-c 계약과 용량을 맞춥니다."""
     sr, ch, _ = _wav_meta(src)
     if sr == 16000 and ch == 1:
         _stage_file(src, dst)
@@ -368,7 +371,7 @@ def _stage_vocals(src: Path, dst: Path) -> int:
 
 
 def _stage_file(src: Path, dst: Path) -> None:
-    """src 파일을 clip 폴더 안 dst 로 안전하게 복사해 상대 경로 계약을 맞춘다."""
+    """src 파일을 clip 폴더 안 dst 로 안전하게 복사해 상대 경로 계약을 맞춥니다."""
     dst.parent.mkdir(parents=True, exist_ok=True)
     src_r = src.resolve()
     if dst.is_file():
@@ -490,7 +493,7 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
 # ---------------------------------------------------------------- run: dubsel 실행
 
 def dotenv_value(name: str, path: Path = REPO / ".env") -> str | None:
-    """저장소 맨 위 .env 에서 값 하나를 읽는다(값은 출력하지 않는다)."""
+    """저장소 맨 위 .env 에서 값 하나를 읽습니다(값은 출력하지 않습니다)."""
     try:
         for raw in path.read_bytes().decode("utf-8-sig", errors="replace").splitlines():
             line = raw.strip()
@@ -529,7 +532,7 @@ def run(work: Path, python: str | None = None, mock: bool = False, timeout: floa
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8", RUNS_DIR=str((clip_dir / "runs").resolve()))
     for drop_key in ("VIRTUAL_ENV", "ANTHROPIC_API_KEY", "LANGSMITH_API_KEY"):
         env.pop(drop_key, None)
-    # dubsel 의 CometKiwi/LLM 이 맨 위 .env 키를 안정적으로 쓰도록 환경변수로 주입한다.
+    # dubsel 의 CometKiwi/LLM 이 맨 위 .env 키를 안정적으로 쓰도록 환경변수로 주입합니다.
     for key in ("HF_TOKEN", "GEMINI_API_KEY", "OPENAI_API_KEY"):
         if not env.get(key) and (val := dotenv_value(key)):
             env[key] = val
@@ -600,7 +603,7 @@ def apply(work: Path, allow_mock: bool = False) -> list[dict]:
             })
     out.sort(key=lambda x: (float(x["start_sec"]), x["dubsel"]["segment_id"], x["dubsel"]["chunk"] or 0))
     for i, row in enumerate(out, 1):
-        row["segment_id"] = i  # tts.py 는 정수 줄 번호로 결과를 묶는다
+        row["segment_id"] = i  # tts.py 는 정수 줄 번호로 결과를 묶습니다
     write_json(work / "manifest_translate.json", {"segments": out})
     n_chunk = sum(1 for r in out if r["dubsel"]["chunk"] is not None)
     log(f"적용: 줄 {len(rows)}개 → TTS {len(out)}줄(덩어리 {n_chunk}, 원래 줄 그대로 {len(out) - n_chunk})"

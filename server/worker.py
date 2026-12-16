@@ -1,11 +1,15 @@
-"""더빙 작업 하나를 끝까지 돌리는 실행기. 저장소 가상환경(.venv, 도커는 conda 환경 dub) 파이썬으로 실행한다.
+"""더빙 작업 하나를 끝까지 돌리는 실행기입니다. conda 환경 dub 의 파이썬으로 실행합니다.
 
+
+<실행 방법 정리>
     python worker.py --job-dir jobs/<작업 id> [--lipsync] [--from translate]
 
-단계마다 결과를 state.json 에 적어 두고, 다시 돌리면 끝난 단계는 건너뛴다.
-`--from <단계>` 를 주면 그 단계부터 다시 한다(예: 번역 스타일만 바꿔 translate 부터).
-진행 상황은 progress.json 에 쓰고, 서버와 확장이 이 파일을 읽는다.
-단계의 순서·병렬 가지는 LangGraph 그래프(job_graph.py)가 정한다.
+
+<작업을 처리하는 방식 정리>
+단계마다 결과를 state.json 에 적어 두고, 다시 돌리면 끝난 단계는 건너뜁니다.
+`--from <단계>` 를 주면 그 단계부터 다시 합니다(예: 번역부터 다시 하려면 translate).
+진행 상황은 progress.json 에 쓰고, 서버와 확장이 이 파일을 읽습니다.
+단계는 config.STAGES 순서대로 하나씩 돕니다(run_stages).
 """
 
 from __future__ import annotations
@@ -48,8 +52,8 @@ from jsonio import read_json, replace_file_retry, write_json_atomic  # noqa: E40
 from winproc import clear_owner, gpu_used_mib, process_start_time, write_owner  # noqa: E402
 
 
-# 실행기가 띄우는 다른 환경(앞단·MOSS·VidDub, 저마다 다른 torch·CUDA)에는 이 프로세스가 도중에 바꾼 환경변수
-# (DLL 폴더를 붙인 PATH 등)를 물려주지 않으려고 시작할 때의 환경을 따로 둔다.
+# 실행기가 띄우는 다른 환경(앞단·MOSS·VidDub, 저마다 다른 torch·CUDA)에는 이 프로세스가 도중에 바꾼
+# 환경변수를 물려주지 않으려고 시작할 때의 환경을 따로 둡니다.
 BASE_ENV = dict(os.environ)
 GPU_STAGES = {"separate", "asr", "tts", "lipsync"}
 EXIT_LOCKED = 3
@@ -60,7 +64,7 @@ _HF_SECRET_KEYS = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
 
 
 def _non_llm_env(*, strip_hf: bool = False, **extra: str) -> dict[str, str]:
-    """LLM 을 부르지 않는 하위 프로세스(yt-dlp·분리·전사·TTS·립싱크)용 환경: 불필요한 API 키와 VIRTUAL_ENV 를 제거한다."""
+    """LLM 을 부르지 않는 하위 프로세스(yt-dlp·분리·전사·TTS·립싱크)용 환경: 불필요한 API 키와 VIRTUAL_ENV 를 제거합니다."""
     env = dict(BASE_ENV, **extra)
     for k in _LLM_SECRET_KEYS:
         env.pop(k, None)
@@ -75,19 +79,9 @@ class StageError(RuntimeError):
 
 
 def lock_job_dir(job_dir: Path):
-    """작업 폴더를 잠근다. 다른 worker 가 잡고 있으면 None. 잡은 파일은 프로세스가 끝날 때까지 쥐고 있는다."""
+    """작업 폴더를 잠급니다. 다른 worker 가 잡고 있으면 None. 잡은 파일은 프로세스가 끝날 때까지 쥐고 있습니다."""
     f = open(job_dir / ".lock", "a+b")
-    if os.name == "nt":
-        import msvcrt
-
-        try:
-            f.seek(0)
-            msvcrt.locking(f.fileno(), msvcrt.LK_NBLCK, 1)
-        except OSError:
-            f.close()
-            return None
-        return f
-    import fcntl  # 도커 컨테이너(리눅스)
+    import fcntl
 
     try:
         fcntl.flock(f.fileno(), fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -95,7 +89,7 @@ def lock_job_dir(job_dir: Path):
         f.close()
         return None
     except OSError:
-        # 잠금을 못 쓰는 파일시스템(윈도 폴더를 그대로 붙인 경우 등)은 '다른 실행기가 씀'으로 숨기지 않고 원인을 그대로 올린다
+        # 잠금을 못 쓰는 파일시스템(윈도 폴더를 그대로 붙인 경우 등)은 '다른 실행기가 씀'으로 숨기지 않고 원인을 그대로 올립니다
         f.close()
         raise
     return f
@@ -189,7 +183,7 @@ class Progress:
 # ---------------------------------------------------------------- 도우미
 
 def run_streaming(cmd: list[str], on_line=None, cwd: str | None = None, env: dict | None = None) -> int:
-    """하위 프로세스 출력을 로그로 흘리면서 줄마다 on_line 을 부른다."""
+    """하위 프로세스 출력을 로그로 흘리면서 줄마다 on_line 을 부릅니다."""
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             encoding="utf-8", errors="replace", cwd=cwd, env=env, bufsize=1)
     assert proc.stdout is not None
@@ -237,11 +231,11 @@ def ffprobe_json(path: Path) -> dict:
 # ---------------------------------------------------------------- 단계
 
 def fetch_full_video(job: dict, prog: Progress, *, force: bool = False) -> Path:
-    """영상 전체를 받아 영상별로 한 번만 보관한다.
+    """영상 전체를 받아 영상별로 한 번만 보관합니다.
 
-    유튜브(일반·쇼츠) 모두 job["url"] 로 받는다(서버가 영상 id 로 만든 주소).
+    유튜브(일반·쇼츠) 모두 job["url"] 로 받습니다(서버가 영상 id 로 만든 주소).
     yt-dlp 의 --download-sections 는 ffmpeg 가 유튜브 주소를 중간부터 읽다가 영상 쪽이
-    HTTP 400 으로 끊겨 소리만 남는 일이 있어(2026-12-06 확인) 쓰지 않는다.
+    HTTP 400 으로 끊겨 소리만 남는 일이 있어(2026-12-06 확인) 쓰지 않습니다.
     """
     src_dir = JOBS_DIR / "_src" / job["video_id"]
     full = src_dir / "source.mp4"
@@ -256,7 +250,7 @@ def fetch_full_video(job: dict, prog: Progress, *, force: bool = False) -> Path:
             pass
         print(f"[받기] 캐시 영상이 손상되어 다시 받습니다: {full}", flush=True)
     src_dir.mkdir(parents=True, exist_ok=True)
-    # 이전 SIGKILL 취소 등으로 남은 죽은 .dl_<pid> 임시 폴더를 정리한다
+    # 이전 SIGKILL 취소 등으로 남은 죽은 .dl_<pid> 임시 폴더를 정리합니다
     for stale in src_dir.glob(".dl_*"):
         if stale.is_dir():
             try:
@@ -265,7 +259,7 @@ def fetch_full_video(job: dict, prog: Progress, *, force: bool = False) -> Path:
                 old_pid = None
             if old_pid is None or process_start_time(old_pid) is None:
                 shutil.rmtree(stale, ignore_errors=True)
-    # 중간 취소·병합 실패 때 손상된 source.mp4 가 캐시에 남지 않도록 임시 폴더에 내려받고 검증 뒤 원자적으로 옮긴다
+    # 중간 취소·병합 실패 때 손상된 source.mp4 가 캐시에 남지 않도록 임시 폴더에 내려받고 검증 뒤 원자적으로 옮깁니다
     tmp_dir = src_dir / f".dl_{os.getpid()}"
     shutil.rmtree(tmp_dir, ignore_errors=True)
     tmp_dir.mkdir(parents=True, exist_ok=True)
@@ -276,7 +270,7 @@ def fetch_full_video(job: dict, prog: Progress, *, force: bool = False) -> Path:
     if shutil.which("node"):
         cmd += ["--js-runtimes", "node"]
     cmd.append(job["url"])
-    # 영상과 소리를 따로 받으므로 두 번째 파일은 뒤쪽 절반으로 센다
+    # 영상과 소리를 따로 받으므로 두 번째 파일은 뒤쪽 절반으로 셉니다
     part = {"n": 0, "live": False, "error": ""}
 
     def on_line(line: str) -> None:
@@ -363,7 +357,7 @@ def need_front(what: str) -> None:
 
 
 def run_front(script: Path, args: list[str], device: str, what: str, reasons: dict[int, str] | None = None) -> None:
-    """앞단 환경(RoFormer·WhisperX, torch 2.8)의 파이썬으로 분리·받아쓰기 도구를 띄운다.
+    """앞단 환경(RoFormer·WhisperX, torch 2.8)의 파이썬으로 분리·받아쓰기 도구를 띄웁니다.
     reasons 는 도구가 일부러 내는 종료 코드별 사용자 안내(예: 받아쓴 문장 없음)."""
     from config import FRONT_PY
 
@@ -371,14 +365,14 @@ def run_front(script: Path, args: list[str], device: str, what: str, reasons: di
     cmd = [str(FRONT_PY), "-X", "utf8", "-u", str(script), *args, "--device", device]
     env = _non_llm_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
     if device == "cpu":
-        env["CUDA_VISIBLE_DEVICES"] = ""  # 분리 도구는 GPU 가 보이면 스스로 쓰므로 가린다
+        env["CUDA_VISIBLE_DEVICES"] = ""  # 분리 도구는 GPU 가 보이면 스스로 쓰므로 가립니다
     rc = run_streaming(cmd, env=env)
     if rc != 0:
         raise StageError((reasons or {}).get(rc) or f"{what} 단계가 실패했습니다(exit {rc}). 로그를 확인하세요.")
 
 
 def stage_separate(work: Path, st: dict, device: str, prog: Progress) -> None:
-    """원본 소리를 뽑고 Mel-Band RoFormer 로 목소리·배경음을 나눈다(pipeline/separate.py, 앞단 환경)."""
+    """원본 소리를 뽑고 Mel-Band RoFormer 로 목소리·배경음을 나눕니다(pipeline/separate.py, 앞단 환경)."""
     from config import SEPARATE_SCRIPT, SEPARATOR_MODEL_DIR
     from pipeline.media import stage0_extract_media
 
@@ -399,8 +393,8 @@ def stage_separate(work: Path, st: dict, device: str, prog: Progress) -> None:
 
 
 def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
-    """WhisperX large-v3-turbo 받아쓰기 + 낱말 정렬로 줄 시각을 잡고 참고 목소리를 고른다(pipeline/transcribe.py, 앞단 환경).
-    받아쓰기는 분리 전 원본 소리로(측정한 설정), 참고 목소리는 분리한 목소리에서 자른다."""
+    """WhisperX large-v3-turbo 받아쓰기 + 낱말 정렬로 줄 시각을 잡고 참고 목소리를 고릅니다(pipeline/transcribe.py, 앞단 환경).
+    받아쓰기는 분리 전 원본 소리로(측정한 설정), 참고 목소리는 분리한 목소리에서 자릅니다."""
     from config import ASR_SCRIPT
 
     out = work / "s2_asr"
@@ -419,7 +413,7 @@ def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
     st["segments"] = len(manifest)
 
 
-# 번역 단계 안의 진행 표시: 번역단이 대본 전체를 한 번에 옮기는 데 시간이 가장 오래 걸린다
+# 번역 단계 안의 진행 표시: 번역단이 대본 전체를 한 번에 옮기는 데 시간이 가장 오래 걸립니다
 TRANSLATE_STEPS = {
     "translate": (0.05, "대본 전체 번역 중"),
     "ced": (0.60, "검사: 오류가 있는 줄 찾는 중"),
@@ -429,11 +423,11 @@ TRANSLATE_STEPS = {
 
 
 def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -> None:
-    """번역(pipeline/translate): 번역단이 대본 전체를 한 번에 옮기고, 검사단(CED → CETC → 수정)이 치명적 오류만 고친다.
+    """번역(pipeline/translate): 번역단이 대본 전체를 한 번에 옮기고, 검사단(CED → CETC → 수정)이 치명적 오류만 고칩니다.
 
-    원문 언어는 앞단(전사)이 쓴 언어(pipeline/config.py 의 ASR_LANGUAGE)를 따른다. 대사는 다음 단계가 읽는 translated_ko 에 넣고, 검사단 기록(cetc·
-    translation_before_revision·asr_suspect)은 그 줄에 같이 남긴다. 모델에 보낸 프롬프트·답 전문과 토큰·비용은
-    work/s3_translate/log.json. 번역은 늘 새로 묻는다(gen 은 쓰지 않음)."""
+    원문 언어는 앞단(전사)이 쓴 언어(pipeline/config.py 의 ASR_LANGUAGE)를 따릅니다. 대사는 다음 단계가 읽는 translated_ko 에 넣고, 검사단 기록(cetc·
+    translation_before_revision·asr_suspect)은 그 줄에 같이 남깁니다. 모델에 보낸 프롬프트·답 전문과 토큰·비용은
+    work/s3_translate/log.json. 번역은 늘 새로 묻습니다(gen 은 쓰지 않음)."""
     import anthropic
 
     from llm import KEY_HELP, NO_KEY_HELP
@@ -482,9 +476,9 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
 
 
 def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
-    """MOSS-TTS 4B 로 대본 전체를 합성한다(pipeline/tts.py 를 MOSS 가상환경에서 띄움).
+    """MOSS-TTS 4B 로 대본 전체를 합성합니다(pipeline/tts.py 를 conda 환경 moss 에서 띄움).
 
-    합성 캐시(work/s4_moss)가 있으면 같은 줄은 다시 생성하지 않는다. device 는 다른 단계와 맞춘 자리(MOSS 는 GPU 만)."""
+    합성 캐시(work/s4_moss)가 있으면 같은 줄은 다시 생성하지 않습니다. device 는 다른 단계와 맞춘 자리(MOSS 는 GPU 만)."""
     from config import (
         MOSS_CODEC,
         MOSS_MODEL,
@@ -581,10 +575,10 @@ def stage_mix(work: Path, st: dict, prog: Progress) -> None:
 
 
 def build_dub_vocals(work: Path, st: dict) -> Path:
-    """입모양은 배경음 없이 더빙 목소리만으로 움직인다.
+    """입모양은 배경음 없이 더빙 목소리만으로 움직입니다.
 
     Stage 5 가 48kHz 타임라인 배치·페이드·라우드니스 정규화를 마쳐 둔 순수 더빙 보컬 스템(s5_post_mix/dub_vocals.wav)이
-    있으면 그대로 사용해 마스터 오디오와 타임라인이 100% 일치하게 한다. 구 작업 폴더에는 세그먼트 합산 폴백을 둔다.
+    있으면 그대로 사용해 마스터 오디오와 타임라인이 100% 일치하게 합니다. 구 작업 폴더에는 세그먼트 합산 폴백을 둡니다.
     """
     out = work / "s6_lipsync" / "dub_vocals.wav"
     out.parent.mkdir(parents=True, exist_ok=True)
@@ -628,7 +622,7 @@ def make_video25(src: Path, dst: Path) -> Path:
 
 
 class ShotProgress:
-    """VidDub infer_shots.py 의 출력에서 지금까지 만든 프레임 수를 읽는다(창 번호는 장면마다 0 부터 다시 센다)."""
+    """VidDub infer_shots.py 의 출력에서 지금까지 만든 프레임 수를 읽습니다(창 번호는 장면마다 0 부터 다시 셉니다)."""
 
     def __init__(self) -> None:
         self.cuts: list[int] = []
@@ -640,7 +634,7 @@ class ShotProgress:
         elif m := re.match(r"Finished shot \d+\.\.(\d+)", line):
             self.base = self.done = int(m.group(1))
         elif (m := re.match(r"window \d+: \d+-(\d+)", line)) and self.cuts:
-            # 얼굴이 없는 장면은 출력 없이 넘어가므로 실제보다 적게 잡힐 수 있다. 다음 장면이 끝나면 맞춰진다
+            # 얼굴이 없는 장면은 출력 없이 넘어가므로 실제보다 적게 잡힐 수 있습니다. 다음 장면이 끝나면 맞춰집니다
             stop = next((c for c in self.cuts if c > self.base), self.cuts[-1])
             self.done = max(self.done, min(self.base + int(m.group(1)), stop))
         else:
@@ -649,9 +643,9 @@ class ShotProgress:
 
 
 def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
-    """VidDub 2스텝으로 장면마다 입모양을 만든다(VidDub 환경에서 scripts/infer_shots.py 를 띄움).
+    """VidDub 2스텝으로 장면마다 입모양을 만듭니다(VidDub 환경에서 scripts/infer_shots.py 를 띄움).
 
-    얼굴이 잡히지 않은 프레임은 원본 그대로 둔다. 전사가 화자를 나누지 않으므로 한 사람이 말한다고 본다(--single-speaker)."""
+    얼굴이 잡히지 않은 프레임은 원본 그대로 둡니다. 전사가 화자를 나누지 않으므로 한 사람이 말한다고 봅니다(--single-speaker)."""
     lack = viddub_missing()
     if lack:
         raise StageError("입모양(VidDub) 준비가 안 됐습니다(가중치를 받거나 입모양을 끄고 만드세요. "
@@ -745,6 +739,47 @@ def main() -> int:
         lock.close()
 
 
+def run_stages(args, job: dict, job_dir: Path, st: dict, prog: Progress, gen: int) -> None:
+    """단계를 순서대로 돌립니다. 끝난 단계는 state.json 의 done 으로 건너뛰고, 단계가 끝날 때마다 적어 둡니다."""
+    import pipeline.utils
+
+    work = job_dir / "work"
+    done: list[str] = st["done"]
+    device: str | None = None
+    for key in STAGE_KEYS:
+        if key == "lipsync" and not args.lipsync:
+            continue
+        if key in done and key != "finish":
+            prog.end(key, skipped=True)
+            continue
+        prog.begin(key)
+        t0 = time.time()
+        if key in ("separate", "asr", "tts") and device is None:
+            device = pipeline.utils.resolve_device("auto")
+            print(f"연산 장치: {device}", flush=True)
+        if key == "download":
+            stage_download(job, work, st, prog, force=args.from_stage == "download")
+        elif key == "separate":
+            stage_separate(work, st, device, prog)
+        elif key == "asr":
+            stage_asr(work, st, device, prog)
+        elif key == "translate":
+            stage_translate(job, work, st, prog, gen)
+        elif key == "tts":
+            stage_tts(work, st, device, prog)
+        elif key == "mix":
+            stage_mix(work, st, prog)
+        elif key == "lipsync":
+            stage_lipsync(work, st, prog)
+        elif key == "finish":
+            st["result"] = stage_finish(job_dir, st, args.lipsync)
+        if key not in done:
+            done.append(key)
+        write_json_atomic(job_dir / "state.json", st)
+        prog.end(key)
+        print(f"[{key}] 끝({time.time() - t0:.1f}초)", flush=True)
+
+
 def run_job(args, job_dir: Path) -> int:
     from pipeline.utils import prepare_directories
 
@@ -760,7 +795,7 @@ def run_job(args, job_dir: Path) -> int:
         cut = STAGE_KEYS.index(args.from_stage)
         st["done"] = done = [k for k in done if k in STAGE_KEYS and STAGE_KEYS.index(k) < cut]
         if cut < STAGE_KEYS.index("lipsync"):
-            # 공용 단계를 다시 하니 다른 쪽(립싱크 켬/끔) 결과는 옛것이 된다
+            # 공용 단계를 다시 하니 다른 쪽(립싱크 켬/끔) 결과는 옛것이 됩니다
             other = not args.lipsync
             try:
                 (job_dir / result_name(other)).unlink(missing_ok=True)
@@ -770,7 +805,7 @@ def run_job(args, job_dir: Path) -> int:
         if cut <= STAGE_KEYS.index("translate"):
             new_gen = max(int(st.get("translate_gen", 0)), int(st.get("gen_max", 0))) + 1
             st["translate_gen"] = st["gen_max"] = new_gen
-        # --from 이 어느 단계든 줄어든 done 목록을 디스크에 바로 남겨 중간 실패·취소 후 재시도 시 건너뛰기를 막는다
+        # --from 이 어느 단계든 줄어든 done 목록을 디스크에 바로 남겨 중간 실패·취소 후 재시도 시 건너뛰기를 막습니다
         write_json_atomic(state_path, st)
     gen = int(st.get("translate_gen", 0))
 
@@ -778,29 +813,23 @@ def run_job(args, job_dir: Path) -> int:
     print(f"작업 {job_dir.name} 시작 | {job['url']} | 구간 {job.get('start')}~{job.get('end')} | "
           f"립싱크 {args.lipsync} | 이미 끝난 단계 {done}", flush=True)
 
-    import job_graph
-    import tracing
-
-    tracing.set_sink(work / "trace.jsonl")
-    ctx = job_graph.JobCtx(ns=sys.modules[__name__], job=job, job_dir=job_dir, st=st, prog=prog, gen=gen)
     try:
         todo = {s["key"] for s in prog.stages if s["key"] not in done}
         used = gpu_used_mib() if todo & GPU_STAGES else None
         if used is not None and used > GPU_BUSY_MIB:
             raise StageError(f"다른 작업이 GPU 를 쓰고 있습니다(사용 중 {used / 1024:.1f}GB). 끝난 뒤 다시 눌러 주세요.")
 
-        out = job_graph.run(ctx, lipsync=args.lipsync, from_stage=args.from_stage)
-        print(f"[그래프] 지나간 노드: {' → '.join(out['log'])}", flush=True)
+        run_stages(args, job, job_dir, st, prog, gen)
         prog.finish(st["result"])
         print(f"\n끝: {job_dir / st['result']} ({time.time() - prog.started:.0f}초)", flush=True)
         return 0
     except Exception as e:  # 사용자에게는 한 줄, 로그에는 전체
         traceback.print_exc()
         msg = str(e) if isinstance(e, StageError) else f"{type(e).__name__}: {e}"
-        key = ctx.current
+        key = prog.current
         label = prog.label(key) if key else "준비"
         prog.fail(f"{label} 단계 실패: {msg.strip()[:400]}")
-        ctx.save()
+        write_json_atomic(state_path, st)
         return 1
 
 

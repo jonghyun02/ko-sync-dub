@@ -1,10 +1,14 @@
-"""번역단 + 검사단: 대본 전체를 한 번에 번역하고, 독립 검사자 둘이 모두 오류라고 본 줄만 고친다.
+"""번역단 + 검사단: 대본 전체를 한 번에 번역하고, 독립 검사자 둘이 모두 오류라고 본 줄만 고칩니다.
 
+
+<처리 순서 정리>
   ① 번역단  prompts/<언어>/step1_translate.txt           대본 전체를 한 번에 번역 (맥락 분석 → 단서 → 현상 탐지 → 점검 → 번역)
   ② CED     prompts/<언어>/step2_find_errors.txt         독립 검사자 1: 치명적 오류가 있는 줄을 고름 (없으면 여기서 끝)
   ③ CETC    prompts/<언어>/step3_confirm_error_type.txt  독립 검사자 2: ②가 고른 줄의 오류 유형 분류. NOT(오류 아님)이면 안 고침
   ④ 수정    prompts/<언어>/step4_fix.txt                 ②와 ③이 모두 오류라고 한 줄만 고침
 
+
+<모델과 원문 언어 정리>
 모델: Claude Haiku 5.5, 추론(thinking) 끔. 영상 1개에 호출 2~4번.
 원문 언어: 앞단(전사)이 넘긴 lang 을 우선 따르고, 없으면 원문 글자(한자 수 vs 영어 단어 수)로 판단 → prompts/english/ 또는 prompts/chinese/
 """
@@ -36,7 +40,7 @@ OnStep = Callable[[str], None]       # 모델을 부르기 직전에 단계 이�
 
 
 class TranslateError(RuntimeError):
-    """번역을 이어 갈 수 없을 때. 메시지는 사람에게 그대로 보여 준다."""
+    """번역을 이어 갈 수 없을 때. 메시지는 사람에게 그대로 보여 줍니다."""
 
 
 def _print(msg: str) -> None:
@@ -221,7 +225,7 @@ def has_english_word(text: str, allowed_words: frozenset[str] | set[str] | None 
 
 # ── 모델 호출 ─────────────────────────────────────────────────────────────
 class Claude:
-    """Claude API 를 추론(thinking) 없이 한 번씩 부른다. 부를 때마다 토큰을 더해 비용을 셈."""
+    """Claude API 를 추론(thinking) 없이 한 번씩 부릅니다. 부를 때마다 토큰을 더해 비용을 셈."""
 
     def __init__(self, model: str = MODEL, say: Say = _print):
         import anthropic
@@ -279,9 +283,9 @@ def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step):
             by_id[sid] = val.strip()
             if d.get("asr_suspect"):
                 suspect[sid] = d["asr_suspect"]
-    except (KeyError, TypeError, AttributeError) as e:   # 답의 줄에 칸이 빠졌으면 읽을 수 있는 말로 멈춘다
+    except (KeyError, TypeError, AttributeError) as e:   # 답의 줄에 칸이 빠졌으면 읽을 수 있는 말로 멈춥니다
         raise TranslateError(f"번역 응답의 JSON 줄에 segment_id·translation_ko 칸이 없어요 ({e!r})") from e
-    # 검사단 호출 전에 빠진 줄을 먼저 확인해 불필요한 API 호출을 막는다
+    # 검사단 호출 전에 빠진 줄을 먼저 확인해 불필요한 API 호출을 막습니다
     for s in segs:
         sid = _norm_sid(s["segment_id"])
         if sid not in by_id:
@@ -398,11 +402,11 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
 
 # ── 실행 ──────────────────────────────────────────────────────────────────
 def run(llm, segs, lang: str | None = None, say: Say = _print, on_step: OnStep = _no_step):
-    """줄 목록(전사 결과)을 번역하고 검수한다. lang 은 앞단(전사)이 알려 준 언어("en", "zh-CN", "English" 등)로,
-    주면 그대로 따르고 없을 때만 원문 글자로 정한다.
+    """줄 목록(전사 결과)을 번역하고 검수합니다. lang 은 앞단(전사)이 알려 준 언어("en", "zh-CN", "English" 등)로,
+    주면 그대로 따르고 없을 때만 원문 글자로 정합니다.
 
     돌려주는 것: (줄마다 translation_ko 를 붙인 새 목록, 기록). 검사단이 고친 줄에는 cetc·translation_before_revision,
-    전사 오류가 의심되는 이름이 있는 줄에는 asr_suspect 가 붙는다. 기록에는 모델에 보낸 프롬프트·응답 전문이 있다."""
+    전사 오류가 의심되는 이름이 있는 줄에는 asr_suspect 가 붙습니다. 기록에는 모델에 보낸 프롬프트·응답 전문이 있습니다."""
     key = find_source_key(segs)
     code = choose_language(segs, key, lang, say)
     prompts = PROMPTS_ROOT / LANGS[code]

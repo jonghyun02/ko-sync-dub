@@ -1,29 +1,34 @@
-"""더빙 버튼(크롬 확장)이 부르는 서버.
+"""더빙 버튼(크롬 확장)이 부르는 서버입니다.
 
-    docker compose up -d   (또는 로컬 직접 실행: python -X utf8 server/server.py)
+    docker compose up -d
 
-같은 PC 의 크롬 확장만 부른다. 도커 없이 켜면 127.0.0.1 에서만 듣는다.
-도커 컨테이너(DUBAPP_CONTAINER=1)에서는 컨테이너의 0.0.0.0 에서 듣고, 바깥으로는 compose.yaml 이 호스트의
-127.0.0.1 포트로만 연다. 요청은 도커 게이트웨이 주소로 보이므로 보낸 기기는 '도커 망 안에서 왔는지'만 보고
-(compose 가 준 DUBAPP_LOOPBACK_PUBLISHED=1 이 없으면 컨테이너 안에서 온 것만), Host 검사는 그대로 한다(access.py).
 
-GPU 가 하나라 작업은 한 번에 하나씩 차례로 돌린다. 작업 하나 = worker.py 하위 프로세스 하나.
+<누가 서버에 접속할 수 있는가 정리>
+같은 PC 의 크롬 확장으로만 부를 수 있습니다. 보낸 기기와 Host 검사는 access.py 와 Handler._allowed 에 있습니다.
+- 컨테이너 안에서는 0.0.0.0 에서 듣지만, compose.yaml 이 호스트의 127.0.0.1 포트로만 엽니다.
+- 호스트에서 온 요청은 도커 게이트웨이 주소로 보이므로 '도커 망 안에서 왔는지'를 봅니다.
+  compose 가 주는 DUBAPP_LOOPBACK_PUBLISHED=1 이 없으면 컨테이너 안에서 온 요청만 받습니다.
 
-API (POST 는 머리글 X-Dubapp: 1 이 있어야 받는다. 다른 사이트가 몰래 부르는 것을 막음)
-  GET  /api/health
-  POST /api/jobs                 {url, start, end, lipsync, force, from}
-  GET  /api/jobs/<id>?lipsync=1
-  POST /api/jobs/<id>/cancel     {lipsync}
-  GET  /api/jobs/<id>/chat?lipsync=1   대본·대화·상태(사이드 패널, 대본은 보기만)
-  GET  /api/videos/<영상id>        이 영상으로 돌린 작업 목록
-  GET  /api/videos/<영상id>/chat   시작 전 대화(요구사항 받기)
-  POST /api/videos/<영상id>/chat   {message, title, current_time, duration, is_live, platform}
 
-영상 id 는 유튜브(일반·쇼츠) 11자 id.
-  GET  /media/<id>/<result.mp4|result_ls.mp4>?t=   (Range 지원, &dl=1 이면 파일로 받기)
-  GET  /media/<id>/subs.vtt?t=   한국어 자막(대본으로 만든 WebVTT, 결과 영상 기준 시각)
-  GET  /play/<id>/<file>?t=      새 탭용 재생 화면(확장이 작업이 끝나면 이 주소를 새 탭으로 연다). &sub=1 이면 자막을 켜고 연다
+<작업을 처리하는 방식 정리>
+GPU 가 하나라고 가정하고 작업은 한 번에 하나씩 차례로 돌립니다. 작업 하나가 worker.py 하위 프로세스 하나입니다.
+<영상id> 는 유튜브(일반·쇼츠) 11자 id 이고, <id> 는 작업 id(<영상id>_<시작초>-<끝초|end>)입니다.
+
+
+<이 서버에 보낼 수 있는 요청 정리>
+API (POST 는 머리글 X-Dubapp: 1 이 있어야 받습니다. 다른 사이트가 몰래 부르는 것을 막기 위해서입니다)
+  GET  /api/health               서버 상태(LLM, 지금 도는 작업, 대기 중인 작업)
+  POST /api/jobs                 {url, start, end, lipsync, force, from} 작업 넣기. force=처음부터 다시, from=그 단계부터 다시
+  GET  /api/jobs/<id>?lipsync=1  작업 진행 상태
+  POST /api/jobs/<id>/cancel     {lipsync} 작업 취소
+  GET  /api/jobs/<id>/chat?lipsync=1   사이드 패널에 보여 줄 대본(보기만)·작업 상태
+  GET  /api/videos/<영상id>      이 영상으로 돌린 작업 목록
+
+결과 보기 (?t= 는 서버를 켤 때마다 바뀌는 비밀 값입니다. 맞지 않으면 403 을 돌려줍니다)
   GET  /                         다 만든 더빙 목록(재생 화면으로 가는 링크)
+  GET  /play/<id>/<result.mp4|result_ls.mp4>?t=    재생 화면(작업이 끝나면 확장이 새 탭으로 엽니다). &sub=1 이면 자막을 켭니다
+  GET  /media/<id>/<result.mp4|result_ls.mp4>?t=   결과 영상(result_ls = 입모양까지 맞춘 것). Range 지원, &dl=1 이면 파일로 받습니다
+  GET  /media/<id>/subs.vtt?t=   한국어 자막(대본으로 만든 WebVTT, 결과 영상 기준 시각)
 """
 
 from __future__ import annotations
@@ -52,32 +57,25 @@ APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 
 from config import (  # noqa: E402
-    BIND, CONTAINER, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, WORKER_SCRIPT, YTDLP_CMD,
-    progress_name, result_name, viddub_missing)
+    BIND, HOST, JOB_ID_RE, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, SUBS_FILE,
+    VIDEO_ID_RE, WORKER_SCRIPT, YTDLP_CMD, job_vid, progress_name, result_name, video_url, viddub_missing)
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import kill_tree, live_owner, new_group_kwargs, process_start_time  # noqa: E402
-from access import DockerGate, LocalGate  # noqa: E402
+from access import DockerGate  # noqa: E402
+from pages import index_page, page, play_page  # noqa: E402
 import chat_log  # noqa: E402
-import intake_agent  # noqa: E402
 import llm  # noqa: E402
-import memory  # noqa: E402
 
-# 영상 id: 유튜브(일반·쇼츠) 11자 id. 작업 id = <영상 id>_<시작초>-<끝초|end>.
-# 유튜브 id 에도 '_' 가 들어가므로 영상 id 는 앞에서 자르지 않고 뒤의 구간을 떼어 얻는다.
-VID_PAT = r"[A-Za-z0-9_-]{11}"
-JOB_ID_RE = re.compile(rf"\A(?P<vid>{VID_PAT})_\d{{1,7}}-(?:\d{{1,7}}|end)\Z")
-VIDEO_ID_RE = re.compile(rf"\A{VID_PAT}\Z")
 RESULT_FILES = {"result.mp4", "result_ls.mp4"}
-SUBS_FILE = "subs.vtt"
-# 이 PC 를 가리키는 Host 머리글. 컨테이너면 호스트 쪽 포트(PUBLIC_PORT)도
+# 이 PC 를 가리키는 Host 머리글. 호스트 쪽 포트(PUBLIC_PORT)도 넣습니다
 LOCAL_HOSTS = {f"{h}:{p}" for h in ("127.0.0.1", "localhost", "[::1]") for p in {PORT, PUBLIC_PORT}}
 if 80 in {PORT, PUBLIC_PORT}:
     LOCAL_HOSTS |= {"127.0.0.1", "localhost", "[::1]"}
 EXIT_LOCKED = 3  # worker: 같은 작업 폴더를 다른 worker 가 잡고 있음
 # 결과 영상 주소에 붙이는 비밀 값. status JSON 은 다른 사이트가 읽을 수 없으므로,
-# 다른 사이트가 <video> 로 "이 영상을 더빙했는지" 떠보지 못한다. 서버를 켤 때마다 바뀐다.
+# 다른 사이트가 <video> 로 "이 영상을 더빙했는지" 떠보지 못합니다. 서버를 켤 때마다 바뀝니다.
 MEDIA_TOKEN = secrets.token_urlsafe(16)
-GATE = DockerGate(LOOPBACK_PUBLISHED) if CONTAINER else LocalGate()
+GATE = DockerGate(LOOPBACK_PUBLISHED)
 PROXY_HEADERS = (
     "X-Forwarded-For",
     "X-Real-IP",
@@ -86,14 +84,13 @@ PROXY_HEADERS = (
     "Tailscale-User-Login",
     "Tailscale-Funnel-Request",
 )
-MAX_INTAKE_CONCURRENT = 3
 _LOG_TOKEN_RE = re.compile(r"([?&]t=)[^&\s\"']+")
 
 
 def token_ok(q: dict) -> bool:
     # str 끼리의 compare_digest 는 한글 같은 글자에 TypeError 를 내므로 바이트로 비교
     return secrets.compare_digest((q.get("t") or [""])[0].encode("utf-8"), MEDIA_TOKEN.encode("utf-8"))
-# 지금 처리 중인 요청이 쓴 서버 주소(예: http://desktop:8765). 결과 주소를 그 기기가 부른 이름으로 만들어 준다.
+# 지금 처리 중인 요청이 쓴 서버 주소(예: http://desktop:8765). 결과 주소를 그 기기가 부른 이름으로 만들어 줍니다.
 REQ = threading.local()
 
 
@@ -119,27 +116,15 @@ def youtube_id(url: str) -> str | None:
     return vid if vid and re.fullmatch(r"[A-Za-z0-9_-]{11}", vid) else None
 
 
-def video_url(vid: str) -> str:
-    """영상 id → yt-dlp 에 줄 주소."""
-    return f"https://www.youtube.com/watch?v={vid}"
-
-
-def job_vid(job_id: str) -> str | None:
-    m = JOB_ID_RE.match(job_id)
-    return m.group("vid") if m else None
-
-
-def orphan_owner(job_dir: Path, lipsync: bool | None = None) -> dict | None:
-    """서버가 띄우지 않은(서버 재시작 전부터 돌던) 살아 있는 worker. lipsync 를 주면 그 변형일 때만."""
+def orphan_owner(job_dir: Path, lipsync: bool) -> dict | None:
+    """서버가 띄우지 않은(서버 재시작 전부터 돌던) 살아 있는 worker. 그 변형(립싱크 켬/끔)일 때만."""
     d = live_owner(job_dir)
-    if d is None or (lipsync is not None and bool(d.get("lipsync")) != lipsync):
+    if d is None or bool(d.get("lipsync")) != lipsync:
         return None
     return d
 
 
-def _parse_bool(val, default: bool | None = None) -> bool | None:
-    if val is None:
-        return default
+def _parse_bool(val) -> bool | None:
     if isinstance(val, bool):
         return val
     if isinstance(val, int) and val in (0, 1):
@@ -158,18 +143,17 @@ def job_id_for(vid: str, start: int, end: int | None) -> str:
 
 
 class JobRunner:
-    """작업 차례 관리. (job_id, lipsync) 를 한 번에 하나씩 worker 로 돌린다."""
+    """작업 차례 관리. (job_id, lipsync) 를 한 번에 하나씩 worker 로 돌립니다."""
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
-        self.queue: deque[tuple[str, bool, str | None, str | None]] = deque()  # (작업, 립싱크, 시작 단계, 멈출 단계)
+        self.queue: deque[tuple[str, bool, str | None]] = deque()  # (작업, 립싱크, 시작 단계)
         self.current: tuple[str, bool] | None = None
         self._run_id: int = 0
         self._gen: dict[tuple[str, bool], int] = {}
         self.proc: subprocess.Popen | None = None
         self._proc_start: int | None = None
         self.canceled = False
-        self.intake_busy: dict[str, dict] = {}  # 영상 id → {"detail": ...}: 시작 전 대화를 처리하는 중
         self.wake = threading.Event()
         self._stop = threading.Event()
         JOBS_DIR.mkdir(parents=True, exist_ok=True)
@@ -177,7 +161,7 @@ class JobRunner:
         self._loop_thread.start()
 
     def shutdown(self) -> None:
-        """서버 종료 시 대기 루프를 멈추고 현재 실행 중인 worker 프로세스 나무를 정리한다."""
+        """서버 종료 시 대기 루프를 멈추고 현재 실행 중인 worker 프로세스 나무를 정리합니다."""
         self._stop.set()
         self.wake.set()
         pid_to_kill: int | None = None
@@ -195,7 +179,7 @@ class JobRunner:
 
     # ------------------------------------------------ 상태
     def _active_status_locked(self, job_id: str, lipsync: bool) -> dict | None:
-        """self.lock 을 잡은 상태에서 현재 실행·대기 상태를 판정한다(취소 직후 재요청 시 queued 우선)."""
+        """self.lock 을 잡은 상태에서 현재 실행·대기 상태를 판정합니다(취소 직후 재요청 시 queued 우선)."""
         job_dir = JOBS_DIR / job_id
         key = (job_id, lipsync)
         queued = [(q[0], q[1]) for q in self.queue]
@@ -233,9 +217,8 @@ class JobRunner:
         elif d.get("state") in ("running", "queued"):
             if orphan_owner(job_dir, lipsync):  # 서버가 다시 켜지기 전부터 돌던 worker
                 d["state"] = "running"
-                d["orphan"] = True
             else:
-                # 락을 푼 직후 _loop 가 시작해 progress 를 썼거나, 고아/빠른 작업이 막 끝나 result/done 을 썼을 수 있다
+                # 락을 푼 직후 _loop 가 시작해 progress 를 썼거나, 고아/빠른 작업이 막 끝나 result/done 을 썼을 수 있습니다
                 with self.lock:
                     active = self._active_status_locked(job_id, lipsync)
                     if active is not None:
@@ -265,7 +248,7 @@ class JobRunner:
             base = request_base()
             d["result_url"] = f"{base}/media/{job_id}/{name}?t={MEDIA_TOKEN}"
             d["play_url"] = f"{base}/play/{job_id}/{name}?t={MEDIA_TOKEN}"
-            try:  # 이 결과가 만들어진 때: 확장이 '끝나면 새 탭으로 열기'를 한 결과에 한 번만 하려고 쓴다
+            try:  # 이 결과가 만들어진 때: 확장이 '끝나면 새 탭으로 열기'를 한 결과에 한 번만 하려고 씁니다
                 d["finished"] = int((JOBS_DIR / job_id / name).stat().st_mtime)
             except OSError:
                 d["finished"] = 0
@@ -273,7 +256,7 @@ class JobRunner:
         return d
 
     # ------------------------------------------------ 요청
-    def submit(self, body: dict, *, before_wake=None) -> tuple[int, dict]:
+    def submit(self, body: dict) -> tuple[int, dict]:
         vid = youtube_id(str(body.get("url", "")))
         if not vid:
             return 400, {"error": "유튜브(쇼츠 포함) 주소가 아닙니다."}
@@ -314,13 +297,12 @@ class JobRunner:
         job_dir = JOBS_DIR / job_id
         res_path = job_dir / result_name(lipsync)
 
-        # force 재실행 시 파일이 재생 중이면 락 밖에서 0.1초씩 쉬되, 실제 unlink 와 큐 등록은 반드시 락 안에서 원자적으로 수행한다
+        # force 재실행 시 파일이 재생 중이면 락 밖에서 0.1초씩 쉬되, 실제 unlink 와 큐 등록은 반드시 락 안에서 원자적으로 수행합니다
         for attempt in range(11):
             retry_sleep = False
             with self.lock:  # 상태 판정·파일 삭제·차례 넣기를 한 번에(두 번 눌러도 한 번만, 중간 끼어들기 차단)
                 st = self.status(job_id, lipsync)
                 if st["state"] in ("running", "queued"):
-                    st["note"] = "이미 돌고 있어서 요청을 새로 넣지 않았습니다."
                     return 200, st
                 if st["state"] == "done" and not force:
                     return 200, st
@@ -338,13 +320,11 @@ class JobRunner:
                             else:
                                 return 409, {"error": "결과 영상이 재생 중이라 바꿀 수 없습니다. 재생 화면을 닫고 다시 시도하세요."}
                 if not retry_sleep:
-                    # 다른 쪽(립싱크 켬/끔) 결과 정리는 worker 가 실제로 그 단계를 다시 돌릴 때 한다
+                    # 다른 쪽(립싱크 켬/끔) 결과 정리는 worker 가 실제로 그 단계를 다시 돌릴 때 합니다
                     job = read_json(job_dir / "job.json") or {}
                     job.update(url=video_url(vid), video_id=vid, start=start, end=end)
                     job.setdefault("created", time.time())
                     write_json_atomic(job_dir / "job.json", job)
-                    if before_wake is not None:
-                        before_wake(job_dir)
                     key = (job_id, lipsync)
                     self._gen[key] = self._gen.get(key, 0) + 1
                     self.queue.append((job_id, lipsync, from_stage))
@@ -363,14 +343,14 @@ class JobRunner:
         expected_start: int | None = None
         proc_ref: subprocess.Popen | None = None
         with self.lock:
-            # _gen 은 submit() 만 증가시킨다: 동시 중복 cancel 이 서로의 canceled 기록을 무효화하지 않고
-            # 존재하지 않는 job_id 로 _gen 이 무한 누적되는 것도 막는다(cancel→submit ABA 는 그대로 차단).
+            # _gen 은 submit() 만 증가시킵니다: 동시 중복 cancel 이 서로의 canceled 기록을 무효화하지 않고
+            # 존재하지 않는 job_id 로 _gen 이 무한 누적되는 것도 막습니다(cancel→submit ABA 는 그대로 차단).
             gen_key = self._gen.get(key, 0)
             before = len(self.queue)
             self.queue = deque(q for q in self.queue if (q[0], q[1]) != key)
             mark = len(self.queue) != before
             if self.current == key:
-                self.canceled = True  # 아직 Popen 전이면 _run 이 띄우지 않고 바로 끝낸다
+                self.canceled = True  # 아직 Popen 전이면 _run 이 띄우지 않고 바로 끝냅니다
                 mark = True
                 if self.proc and self.proc.poll() is None:
                     proc_ref = self.proc
@@ -466,7 +446,7 @@ class JobRunner:
                 self.current, self.canceled = (job_id, lipsync), False
             try:
                 self._run(job_id, lipsync, from_stage, run_id)
-            except Exception as e:  # 이 스레드가 죽으면 이후 작업이 영영 대기라서 여기서 막는다
+            except Exception as e:  # 이 스레드가 죽으면 이후 작업이 영영 대기라서 여기서 막습니다
                 traceback.print_exc()
                 try:
                     p = JOBS_DIR / job_id / progress_name(lipsync)
@@ -495,7 +475,6 @@ class JobRunner:
                 d = read_json(prog) or {"stages": []}
                 d.update(state="canceled", error="취소했습니다.")
                 write_json_atomic(prog, d)
-                self._announce(job_id, lipsync, d)
                 return
             if self._stop.is_set():
                 return
@@ -507,7 +486,6 @@ class JobRunner:
         if from_stage:
             cmd += ["--from", from_stage]
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
-        env.pop("CLAUDECODE", None)
         log_path = job_dir / "log.txt"
         print(f"[작업 시작] {job_id} 립싱크={lipsync} from={from_stage}", flush=True)
         with open(log_path, "a", encoding="utf-8") as log:
@@ -516,13 +494,12 @@ class JobRunner:
                     d = read_json(prog) or {"stages": []}
                     d.update(state="canceled", error="취소했습니다.")
                     write_json_atomic(prog, d)
-                    self._announce(job_id, lipsync, d)
                     return
                 if self._stop.is_set():
                     return
             log.write(f"\n\n######## {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(cmd)}\n")
             log.flush()
-            # 리눅스(컨테이너)는 worker 를 따로 프로세스 그룹으로 띄워 취소 때 립싱크 하위 프로세스까지 같이 끈다
+            # worker 를 따로 프로세스 그룹으로 띄워 취소 때 립싱크 하위 프로세스까지 같이 끕니다
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(APP_DIR), env=env,
                                     **new_group_kwargs())
             p_start = process_start_time(proc.pid)
@@ -540,14 +517,14 @@ class JobRunner:
             stopping = self._stop.is_set()
         d = read_json(prog) or {"stages": []}
         if stopping and not was_canceled:
-            # 서버 정상 종료(SIGTERM/Ctrl+C)로 중단된 경우: 이미 완료(rc==0)한 게 아니면 사용자 취소로 덮어쓰지 않는다
+            # 서버 정상 종료(SIGTERM/Ctrl+C)로 중단된 경우: 이미 완료(rc==0)한 게 아니면 사용자 취소로 덮어쓰지 않습니다
             if rc == 0 and (job_dir / result_name(lipsync)).is_file():
                 d.update(state="done", percent=100.0, error=None)
                 write_json_atomic(prog, d)
             print(f"[작업 중단(서버 종료)] {job_id} 립싱크={lipsync} exit={rc}", flush=True)
             return
         if was_canceled:
-            # 취소가 도착하기 직전 이미 결과 MP4 까지 정상 종료(rc==0)했으면 완료로 유지한다
+            # 취소가 도착하기 직전 이미 결과 MP4 까지 정상 종료(rc==0)했으면 완료로 유지합니다
             if rc == 0 and (job_dir / result_name(lipsync)).is_file():
                 d.update(state="done", percent=100.0, error=None)
             else:
@@ -569,154 +546,9 @@ class JobRunner:
             d.update(state="error", error=f"작업이 비정상 종료됐습니다(exit {rc}): {' / '.join(lines[-3:])[-300:]}")
             write_json_atomic(prog, d)
         print(f"[작업 끝] {job_id} 립싱크={lipsync} exit={rc} 상태={d.get('state')}", flush=True)
-        self._announce(job_id, lipsync, d)
-
-    def _announce(self, job_id: str, lipsync: bool, d: dict) -> None:
-        """작업이 끝나거나 멈추면 대화창에 알린다(사이드 패널이 처음부터 끝까지 대화로 이어지게)."""
-        job_dir = JOBS_DIR / job_id
-        state = d.get("state")
-        if state == "done":
-            text = f"더빙을 다 만들었어요(입모양 {'O' if lipsync else 'X'}). 아래 '결과 보기'로 볼 수 있어요."
-            failed = (read_json(job_dir / "state.json") or {}).get("tts_failed") or []
-            if failed:  # MOSS-TTS 가 세 번 다 빈 소리를 낸 줄(짧은 무음으로 채움)
-                text += f" {', '.join(map(str, failed[:10]))}번 줄은 목소리를 만들지 못해 비어 있어요."
-        elif state == "canceled":
-            text = "취소했어요."
-        elif state == "error":
-            text = f"멈췄어요. {d.get('error') or ''}".strip()
-        else:
-            return
-        try:
-            chat_log.append_message(job_dir, {"role": "agent", "text": text, "action": "status", "state": state,
-                                                "time": time.time()})
-        except Exception:  # noqa: BLE001
-            traceback.print_exc()
-
-    # ------------------------------------------------ 시작 전 대화(요구사항 받기)
-    def intake_view(self, vid: str) -> dict:
-        d = intake_agent.view(vid)
-        with self.lock:
-            busy = self.intake_busy.get(vid)
-        d.update(video_id=vid, busy=busy is not None, detail=(busy or {}).get("detail", ""),
-                 jobs=[{k: j.get(k) for k in ("job_id", "lipsync", "state", "start", "end")} for j in self.video_jobs(vid)[:6]])
-        return d
-
-    def intake_post(self, vid: str, body: dict) -> tuple[int, dict]:
-        message = str(body.get("message") or "").strip()
-        if not message:
-            return 400, {"error": "보낼 말이 비어 있습니다."}
-        if len(message) > chat_log.MAX_MESSAGE_CHARS:
-            return 400, {"error": f"한 번에 {chat_log.MAX_MESSAGE_CHARS}자까지 보낼 수 있습니다."}
-        ctx = {k: body.get(k) for k in ("title", "current_time", "duration", "is_live", "platform")}
-        with self.lock:
-            if vid in self.intake_busy:
-                return 409, {"error": "앞의 말을 아직 처리하고 있습니다."}
-            if len(self.intake_busy) >= MAX_INTAKE_CONCURRENT:
-                return 429, {"error": "다른 영상 대화를 처리하는 중입니다. 잠시 후 다시 보내 주세요."}
-            self.intake_busy[vid] = {"detail": "생각하는 중"}
-        try:
-            intake_agent.add_user_message(vid, message)
-        except Exception as e:  # noqa: BLE001
-            with self.lock:
-                self.intake_busy.pop(vid, None)
-            return 500, {"error": f"대화 기록을 저장하지 못했습니다: {e}"}
-        threading.Thread(target=self._intake_turn, args=(vid, message, ctx), daemon=True).start()
-        return 202, {"busy": True}
-
-    def _intake_turn(self, vid: str, message: str, ctx: dict) -> None:
-        d = intake_agent.intake_dir(vid)
-        try:
-            prev = [{"start": j.get("start"), "end": j.get("end"), "lipsync": j.get("lipsync"), "state": j.get("state")}
-                    for j in self.video_jobs(vid)[:6]]
-            out = intake_agent.run(vid, message, ctx, prev)
-            msg = {"role": "agent", "text": out["reply"], "action": out["action"], "time": time.time()}
-            if out.get("long_warn"):
-                msg["long_warn"] = out["long_warn"]
-            if out["action"] != "start":
-                chat_log.append_message(d, msg)
-                return
-            body = {"url": video_url(vid), "start": out["start"], "end": out["end"],
-                    "lipsync": out["lipsync"]}
-            msg["request"] = {k: out[k] for k in ("start", "end", "lipsync")}
-            moved = False
-
-            def _move_before_wake(jdir: Path) -> None:
-                nonlocal moved
-                chat_log.append_message(d, msg)
-                intake_agent.move_to_job(vid, jdir, {"job_id": jdir.name, "lipsync": out["lipsync"]})
-                moved = True
-
-            code, st = self.submit(body, before_wake=_move_before_wake)
-            if code != 200:
-                msg.pop("request", None)
-                msg.update(action="error", text=f"{out['reply']}\n\n시작하지 못했어요: {st.get('error', code)}")
-                chat_log.append_message(d, msg)
-                return
-            try:
-                memory.remember_pref(
-                    vid,
-                    str(out.get("title") or ctx.get("title") or ""),
-                    bool(out["lipsync"]),
-                    int(out["start"]),
-                    out["end"],
-                )
-            except Exception as e:  # noqa: BLE001  기억 실패로 시작을 막지 않는다
-                print(f"[기억] 저장 실패: {e}", flush=True)
-            if not moved:
-                chat_log.append_message(d, msg)
-                intake_agent.move_to_job(vid, JOBS_DIR / st["job_id"], {"job_id": st["job_id"], "lipsync": out["lipsync"]})
-            print(f"[시작 대화] {vid} → {st['job_id']} 립싱크={out['lipsync']}", flush=True)
-        except Exception as e:  # noqa: BLE001
-            traceback.print_exc()
-            try:
-                chat_log.append_message(d, {"role": "agent", "text": f"처리하지 못했어요: {e}"[:500], "action": "error",
-                                              "time": time.time()})
-            except Exception:  # noqa: BLE001
-                traceback.print_exc()
-        finally:
-            with self.lock:
-                self.intake_busy.pop(vid, None)
 
 
 RUNNER: JobRunner | None = None
-
-PAGE_CSS = """
-:root{color-scheme:dark}*{box-sizing:border-box}
-body{margin:0;background:#0f0f10;color:#e8e8ea;font:15px/1.5 system-ui,-apple-system,"Malgun Gothic",sans-serif}
-a{color:#8ab4ff;text-decoration:none}a:hover{text-decoration:underline}
-.wrap{max-width:1100px;margin:0 auto;padding:20px 20px 40px}
-h1{font-size:19px;margin:0 0 4px;font-weight:650}.meta{color:#9a9aa2;font-size:13px;margin-bottom:14px}
-video{display:block;width:100%;max-height:78vh;background:#000;border-radius:10px}
-.links{display:flex;gap:16px;flex-wrap:wrap;margin-top:12px;font-size:14px}
-.top{display:flex;justify-content:space-between;align-items:baseline;gap:12px;margin-bottom:16px}
-ul.list{list-style:none;margin:0;padding:0;display:grid;gap:8px}
-ul.list li{background:#1a1a1d;border-radius:10px;padding:12px 14px}
-ul.list .t{font-weight:600}ul.list .m{color:#9a9aa2;font-size:13px}
-.empty{color:#9a9aa2;padding:30px 0}
-"""
-
-
-def page(title: str, body: str) -> bytes:
-    return (f'<!doctype html><html lang="ko"><head><meta charset="utf-8">'
-            f'<meta name="viewport" content="width=device-width,initial-scale=1"><title>{html.escape(title)}</title>'
-            f"<style>{PAGE_CSS}</style></head><body><div class=\"wrap\">{body}</div></body></html>").encode("utf-8")
-
-
-def fmt_sec(sec) -> str:
-    sec = max(0, int(sec or 0))
-    h, m, s = sec // 3600, sec % 3600 // 60, sec % 60
-    return f"{h}:{m:02d}:{s:02d}" if h else f"{m}:{s:02d}"
-
-
-def job_info(job_id: str, lipsync: bool) -> dict:
-    job_dir = JOBS_DIR / job_id
-    job = read_json(job_dir / "job.json") or {}
-    st = read_json(job_dir / "state.json") or {}
-    start, end = job.get("start", 0), job.get("end")
-    source = f"{video_url(job_vid(job_id) or '')}&t={int(start or 0)}s"
-    return {"title": st.get("title") or job_id, "range": f"{fmt_sec(start)}~{fmt_sec(end) if end else '끝'}",
-            "lipsync": lipsync, "source": source}
-
 
 def vtt_time(sec: float) -> str:
     ms = max(0, int(round(sec * 1000)))
@@ -728,7 +560,7 @@ def vtt_time(sec: float) -> str:
 
 def subtitle_vtt(job_id: str) -> bytes | None:
     """결과 영상에 얹을 한국어 자막(WebVTT). 믹싱 결과(manifest_mix.json)의 실제 배치 시각(effective_start_sec·
-    synced_tts_duration_sec)을 우선 쓰고, 믹싱 전이면 번역 대본 시각을 쓴다. 대본이 아직 없으면 None."""
+    synced_tts_duration_sec)을 우선 쓰고, 믹싱 전이면 번역 대본 시각을 씁니다. 대본이 아직 없으면 None."""
     job_dir = JOBS_DIR / job_id
     st = read_json(job_dir / "state.json") or {}
     mixed = read_json(job_dir / "work" / "manifest_mix.json") if "mix" in (st.get("done") or []) else None
@@ -743,7 +575,7 @@ def subtitle_vtt(job_id: str) -> bytes | None:
 
     rows: list[tuple[float, float, str]] = []
     for s in sorted(script, key=_start_sec):
-        text = " ".join(str(s.get("translated_ko") or "").split())  # 빈 줄이 끼면 자막 하나가 끊긴다
+        text = " ".join(str(s.get("translated_ko") or "").split())  # 빈 줄이 끼면 자막 하나가 끊깁니다
         if not text:
             continue
         a = _start_sec(s)
@@ -763,50 +595,11 @@ def subtitle_vtt(job_id: str) -> bytes | None:
     return "\n".join(out).encode("utf-8")
 
 
-def play_page(job_id: str, name: str, subs: bool = False) -> bytes:
-    lipsync = name == result_name(True)
-    info = job_info(job_id, lipsync)
-    media = f"/media/{job_id}/{name}?t={MEDIA_TOKEN}"
-    track = (f'<track kind="subtitles" srclang="ko" label="한국어" src="{html.escape(f"/media/{job_id}/{SUBS_FILE}?t={MEDIA_TOKEN}")}"'
-             + (" default" if subs else "") + ">")
-    meta = f"{info['range']} · 입모양 {'O' if lipsync else 'X'}"
-    body = (f'<h1>{html.escape(info["title"])}</h1><div class="meta">{html.escape(meta)}</div>'
-            f'<video src="{html.escape(media)}" controls autoplay playsinline>{track}</video>'
-            f'<div class="links"><a href="{html.escape(media)}&amp;dl=1">영상 파일 받기</a>'
-            f'<a href="{html.escape(info["source"])}" target="_blank" rel="noopener noreferrer">원본 영상</a>'
-            f'<a href="/">더빙 목록</a></div>')
-    return page(f"{info['title']} · 한국어 더빙", body)
-
-
-def index_page() -> bytes:
-    items = []
-    for d in JOBS_DIR.iterdir() if JOBS_DIR.is_dir() else []:
-        if not (d.is_dir() and JOB_ID_RE.match(d.name)):
-            continue
-        for lipsync in (True, False):
-            f = d / result_name(lipsync)
-            try:
-                items.append((f.stat().st_mtime, d.name, lipsync))
-            except OSError:
-                continue
-    items.sort(reverse=True)
-    rows = []
-    for mtime, job_id, lipsync in items[:200]:
-        info = job_info(job_id, lipsync)
-        href = f"/play/{job_id}/{result_name(lipsync)}?t={MEDIA_TOKEN}"
-        made = time.strftime("%m-%d %H:%M", time.localtime(mtime))
-        rows.append(f'<li><a class="t" href="{html.escape(href)}">{html.escape(info["title"])}</a>'
-                    f'<div class="m">{html.escape(info["range"])} · 입모양 {"O" if lipsync else "X"} · {made}</div></li>')
-    listing = f'<ul class="list">{"".join(rows)}</ul>' if rows else '<div class="empty">아직 다 만든 더빙이 없습니다.</div>'
-    body = f'<div class="top"><h1>한국어 더빙 결과 · {html.escape(socket.gethostname())}</h1></div>{listing}'
-    return page("한국어 더빙 결과", body)
-
-
 class Handler(BaseHTTPRequestHandler):
     server_version = "dubapp/0.1"
     timeout = 30
 
-    def log_message(self, fmt: str, *args) -> None:  # 진행 확인 요청은 너무 많아 찍지 않는다
+    def log_message(self, fmt: str, *args) -> None:  # 진행 확인 요청은 너무 많아 찍지 않습니다
         if getattr(self, "command", None) == "GET" and getattr(self, "path", "").startswith(("/api/jobs/", "/api/videos/", "/api/health")):
             return
         line = _LOG_TOKEN_RE.sub(r"\1***", fmt % args)
@@ -844,7 +637,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        # 주소에 비밀 값(?t=)이 들어 있으므로 다른 사이트로 가는 링크에 주소를 흘리지 않는다
+        # 주소에 비밀 값(?t=)이 들어 있으므로 다른 사이트로 가는 링크에 주소를 흘리지 않습니다
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; "
@@ -864,11 +657,11 @@ class Handler(BaseHTTPRequestHandler):
             self.wfile.write(body)
 
     def _allowed(self) -> bool:
-        """보낸 기기(이 PC)와 Host 를 본다. 통과하면 이 요청의 서버 주소를 기억한다."""
-        # 컨테이너: 호스트에서 온 요청이 도커 게이트웨이 주소로 들어온다(access.docker_client_ok)
+        """보낸 기기(이 PC)와 Host 를 봅니다. 통과하면 이 요청의 서버 주소를 기억합니다."""
+        # 호스트에서 온 요청이 도커 게이트웨이 주소로 들어옵니다(access.docker_client_ok)
         ok, why = GATE.client_ok(self.client_address[0])
         if ok and any(self.headers.get(k) for k in PROXY_HEADERS):
-            # 이 PC 안의 프록시를 거친 요청은 127.0.0.1 로 보여 바깥 기기도 들어오게 되므로 받지 않는다
+            # 이 PC 안의 프록시를 거친 요청은 127.0.0.1 로 보여 바깥 기기도 들어오게 되므로 받지 않습니다
             ok, why = False, "프록시를 거친 요청은 받지 않습니다."
         if not ok:
             self._send_json(403, {"error": why})
@@ -902,7 +695,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, {"ok": True, "name": socket.gethostname(),
                                          "llm": llm.describe(), **RUNNER.snapshot()})
         if not parts:
-            return self._send_html(index_page(), head)
+            return self._send_html(index_page(MEDIA_TOKEN), head)
         if len(parts) == 3 and parts[:2] == ["api", "jobs"] and JOB_ID_RE.match(parts[2]):
             lipsync = (q.get("lipsync") or ["1"])[0].strip().lower() not in ("0", "false", "no", "off")
             return self._send_json(200, RUNNER.status(parts[2], lipsync))
@@ -911,8 +704,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, RUNNER.chat_view(parts[2], lipsync))
         if len(parts) == 3 and parts[:2] == ["api", "videos"] and VIDEO_ID_RE.match(parts[2]):
             return self._send_json(200, {"jobs": RUNNER.video_jobs(parts[2])})
-        if len(parts) == 4 and parts[:2] == ["api", "videos"] and parts[3] == "chat" and VIDEO_ID_RE.match(parts[2]):
-            return self._send_json(200, RUNNER.intake_view(parts[2]))
         if len(parts) == 3 and parts[0] == "media" and JOB_ID_RE.match(parts[1]) and parts[2] in RESULT_FILES:
             if not token_ok(q):
                 return self._send_json(403, {"error": "결과 주소가 맞지 않습니다(서버가 다시 켜졌으면 더빙 버튼에서 다시 여세요)."})
@@ -932,7 +723,7 @@ class Handler(BaseHTTPRequestHandler):
             if not (JOBS_DIR / parts[1] / parts[2]).is_file():
                 return self._send_html(page("한국어 더빙 결과", '<h1>결과 영상이 없습니다</h1><div class="meta">다시 만드는 중이거나 '
                                             '지워졌습니다. <a href="/">더빙 목록</a></div>'), head, code=404)
-            return self._send_html(play_page(parts[1], parts[2], (q.get("sub") or [""])[0] == "1"), head)
+            return self._send_html(play_page(parts[1], parts[2], MEDIA_TOKEN, (q.get("sub") or [""])[0] == "1"), head)
         self._send_json(404, {"error": "없는 주소"})
 
     def do_POST(self) -> None:  # noqa: N802
@@ -948,9 +739,6 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "jobs"]:
             code, data = RUNNER.submit(body)
             return self._send_json(code, data)
-        if len(parts) == 4 and parts[:2] == ["api", "videos"] and parts[3] == "chat" and VIDEO_ID_RE.match(parts[2]):
-            code, data = RUNNER.intake_post(parts[2], body)
-            return self._send_json(code, data)
         if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel" and JOB_ID_RE.match(parts[2]):
             ls = _parse_bool(body.get("lipsync", True))
             if ls is None:
@@ -958,8 +746,7 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, RUNNER.cancel(parts[2], ls))
         self._send_json(404, {"error": "없는 주소"})
 
-    def _send_file(self, path: Path, head: bool, download_name: str | None = None,
-                   content_type: str = "video/mp4") -> None:
+    def _send_file(self, path: Path, head: bool, download_name: str | None = None) -> None:
         fobj = None
         try:
             try:
@@ -977,7 +764,7 @@ class Handler(BaseHTTPRequestHandler):
                     if m.group(2):
                         e = int(m.group(2))
                         if e < s:
-                            # 끝이 시작보다 앞인 Range 는 문법 오류 → 무시하고 전체(200 OK)를 준다(RFC 9110 §14.1.2)
+                            # 끝이 시작보다 앞인 Range 는 문법 오류 → 무시하고 전체(200 OK)를 줍니다(RFC 9110 §14.1.2)
                             pass
                         elif size == 0 or s >= size:
                             unsatisfiable = True
@@ -1004,7 +791,7 @@ class Handler(BaseHTTPRequestHandler):
                 self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
             else:
                 self.send_response(200)
-            self.send_header("Content-Type", content_type)
+            self.send_header("Content-Type", "video/mp4")
             self.send_header("X-Content-Type-Options", "nosniff")
             if download_name:
                 self.send_header("Content-Disposition", f"attachment; filename*=UTF-8''{quote(download_name)}")
@@ -1048,12 +835,10 @@ def main() -> None:
             pass
     missing = check_tools()
     if missing:
-        print(f"[경고] PATH 에서 찾지 못한 도구: {', '.join(missing)}"
-              + ("" if CONTAINER else " (ffmpeg·yt-dlp 를 설치하거나 도커로 실행하세요)"))
+        print(f"[경고] PATH 에서 찾지 못한 도구: {', '.join(missing)}")
     ls_missing = viddub_missing()
     if ls_missing:
-        print("[경고] 입모양(VidDub) 준비가 안 됐습니다. 입모양 없는 더빙은 됩니다."
-              + ("" if CONTAINER else " 입모양까지 하려면 도커로 실행하거나 DUBAPP_VIDDUB_DIR 에 VidDub 을 지정하세요."))
+        print("[경고] 입모양(VidDub) 준비가 안 됐습니다. 입모양 없는 더빙은 됩니다.")
         for m in ls_missing:
             print(f"    없음: {m}")
     RUNNER = JobRunner()
@@ -1073,11 +858,11 @@ def main() -> None:
     httpd.daemon_threads = True
     print(f"더빙 서버 준비: http://{HOST}:{PUBLIC_PORT}  (작업 폴더 {JOBS_DIR})")
     print(f"LLM: {llm.describe()}", flush=True)
-    if CONTAINER and LOOPBACK_PUBLISHED:
+    if LOOPBACK_PUBLISHED:
         print(f"[도커] 컨테이너 안 {BIND}:{PORT} 에서 듣고, 이 컨테이너를 띄운 PC 의 http://127.0.0.1:{PUBLIC_PORT} 로만 열려 있습니다.")
-    elif CONTAINER:
+    else:
         print("[도커] compose.yaml 없이 켜져서 컨테이너 안에서 온 요청만 받습니다. 크롬 확장으로 쓰려면 docker compose up 으로 켜 주세요.")
-    print("유튜브 영상·쇼츠 오른쪽 아래 '한국어 더빙' 버튼을 누르면 여기서 작업이 돌아갑니다. 끄려면 이 창을 닫으세요.")
+    print("유튜브 영상·쇼츠 오른쪽 아래 '한국어 더빙' 버튼을 누르면 여기서 작업이 돌아갑니다. 끄려면 docker compose down 을 입력하세요.")
     def _on_term(_signum, _frame) -> None:
         threading.Thread(target=httpd.shutdown, daemon=True).start()
 

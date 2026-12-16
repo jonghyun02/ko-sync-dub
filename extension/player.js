@@ -1,7 +1,7 @@
 // 유튜브 플레이어 위에 덮는 더빙 결과 재생 화면(확장 페이지).
 // 유튜브 메인월드 스크립트가 쿼리 문자열이나 postMessage 로 작업·제목·토큰을 위조하지 못하도록,
 // URL 에는 서비스 워커가 발급한 1회용 토큰(?oid=…)만 받고 모든 작업 정보·결과 주소·자막은
-// chrome.runtime.sendMessage(ksd-overlay-claim) 로 서비스 워커에서 직접 수령한다(iframe LNA 우회 겸용).
+// chrome.runtime.sendMessage(ksd-overlay-claim) 로 서비스 워커에서 직접 수령합니다(iframe LNA 우회 겸용).
 const params = new URLSearchParams(location.search);
 const JOB_ID_RE = /^[A-Za-z0-9_-]{11}_\d{1,7}-(?:\d{1,7}|end)$/;
 const OID_RE = /^[a-f0-9]{32}$/;
@@ -123,7 +123,7 @@ async function init() {
   const playUrl = new URL(u.href);
   playUrl.pathname = playUrl.pathname.replace(/^\/media\//, '/play/');
   playBaseUrl = playUrl.href;
-  // 비동기 claim 도중 사용자가 자막 설정을 바꿨을 수 있으므로 최신 설정을 읽는다
+  // 비동기 claim 도중 사용자가 자막 설정을 바꿨을 수 있으므로 최신 설정을 읽습니다
   const { subs } = await ksdSettings();
   updateNewTabHref(subs);
   attachSubs(resp.subsVtt, subs);

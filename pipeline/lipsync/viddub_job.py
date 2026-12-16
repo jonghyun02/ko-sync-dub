@@ -41,7 +41,7 @@ def _clean_env():
     for k in _STRIP_ENV_KEYS:
         env.pop(k, None)
     ld = env.get('LD_LIBRARY_PATH')
-    if ld and os.name != 'nt':
+    if ld:
         norm_prefixes = tuple(p.rstrip('/') + '/' for p in strip_prefixes if p)
         kept = []
         for entry in ld.split(':'):
@@ -181,7 +181,7 @@ def main():
     root=args.viddub_root.resolve()
     bundled = root == worker.VIDDUB_DIR.resolve()
     exe=args.viddub_python or (worker.VIDDUB_PY if bundled else
-                               root/('.venv/Scripts/python.exe' if os.name=='nt' else '.venv/bin/python'))
+                               root/'.venv/bin/python')
     weights = worker.VIDDUB_WEIGHTS if bundled else root/'weights'
     if raw is not None and not raw.is_file():
         p.error(f'Rendered video not found: {raw}')

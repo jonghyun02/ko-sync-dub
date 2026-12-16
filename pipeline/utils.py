@@ -1,10 +1,8 @@
-"""Windows 환경 설정, 시스템/오디오 유틸리티 및 공통 헬퍼 함수."""
+"""시스템/오디오 유틸리티 및 공통 헬퍼 함수."""
 
 from __future__ import annotations
 
-import glob
 import os
-import site
 import subprocess
 import sys
 from pathlib import Path
@@ -15,13 +13,10 @@ from .config import WORKSPACE_SUBDIRS
 if TYPE_CHECKING:
     import numpy as np
 
-# os.add_dll_directory() 반환 핸들을 프로세스 종료 시까지 유지
-_DLL_DIR_HANDLES: list[Any] = []
-
 
 def moss_source_key(vocals: Path, ref: Path, model: str, codec: str) -> str:
     """MOSS 합성의 원본 지문(원본 목소리·참고 음성 파일의 경로·크기·수정 시각, 모델, 코덱).
-    pipeline/tts.py 가 캐시를 비울지 정하고 결과 기록 줄에 남긴다."""
+    pipeline/tts.py 가 캐시를 비울지 정하고 결과 기록 줄에 남깁니다."""
     import hashlib
     import json
 
@@ -45,58 +40,6 @@ def configure_windows_console() -> None:
                 stream.reconfigure(encoding="utf-8", errors="replace")
             except Exception:
                 pass
-
-
-def register_windows_cuda_dll_dirs() -> list[str]:
-    """Windows에서 pip로 설치된 NVIDIA/PyTorch CUDA DLL 디렉토리를 현재 프로세스에 등록"""
-    if os.name != "nt":
-        return []
-
-    search_roots: list[str] = []
-    try:
-        search_roots.extend(site.getsitepackages())
-    except Exception:
-        pass
-    try:
-        user_site = site.getusersitepackages()
-        if user_site:
-            search_roots.append(user_site)
-    except Exception:
-        pass
-
-    candidate_dirs: list[str] = []
-    for root in dict.fromkeys(search_roots):
-        for pattern in ("torch/lib", "nvidia/*/bin"):
-            for matched in glob.glob(os.path.join(root, pattern)):
-                norm_dir = os.path.normpath(matched)
-                if os.path.isdir(norm_dir) and norm_dir not in candidate_dirs:
-                    candidate_dirs.append(norm_dir)
-
-    added_dirs: list[str] = []
-    new_path_dirs: list[str] = []
-    current_path_entries = {
-        os.path.normcase(os.path.normpath(p))
-        for p in os.environ.get("PATH", "").split(os.pathsep)
-        if p
-    }
-    for d in candidate_dirs:
-        if hasattr(os, "add_dll_directory"):
-            try:
-                _DLL_DIR_HANDLES.append(os.add_dll_directory(d))
-            except OSError:
-                continue
-        if os.path.normcase(d) not in current_path_entries:
-            new_path_dirs.append(d)
-            current_path_entries.add(os.path.normcase(d))
-        added_dirs.append(d)
-
-    if new_path_dirs:
-        existing_path = os.environ.get("PATH", "")
-        os.environ["PATH"] = (
-            os.pathsep.join(new_path_dirs) + (os.pathsep + existing_path if existing_path else "")
-        )
-
-    return added_dirs
 
 
 def resolve_device(device_pref: str) -> str:
@@ -125,7 +68,7 @@ _HF_ENV_KEYS = ("HF_TOKEN", "HUGGING_FACE_HUB_TOKEN")
 
 
 def clean_subprocess_env(*, strip_hf: bool = True) -> dict[str, str]:
-    """외부 미디어 파서(ffmpeg/ffprobe 등) 하위 프로세스에 불필요한 API 키·토큰이 상속되지 않게 제거한다."""
+    """외부 미디어 파서(ffmpeg/ffprobe 등) 하위 프로세스에 불필요한 API 키·토큰이 상속되지 않게 제거합니다."""
     env = dict(os.environ)
     for key in _SECRET_ENV_KEYS:
         env.pop(key, None)

@@ -1,6 +1,6 @@
-# 더빙 서버와 에이전트 (server/): 유튜브·쇼츠 화면의 한국어 더빙
+# 더빙 서버 (server/): 유튜브·쇼츠 화면의 한국어 더빙
 
-유튜브 영상, 유튜브 쇼츠 오른쪽 아래 **한국어 더빙** 버튼을 누르면 크롬 오른쪽에 사이드 패널(더빙 창)이 열린다. 패널에서 구간(영상 전체/일부분)·입모양을 고르고 마이크를 누르면 끝까지 더빙하며(진행 중 취소 가능), 번역이 나오면 대본을 바로 볼 수 있고 다 되면 결과 화면(`/play/…`)이 새 탭으로 열린다. 백엔드 API 로 시작 전 대화(`intake_agent`)도 지원한다.
+유튜브 영상, 유튜브 쇼츠 오른쪽 아래 **한국어 더빙** 버튼을 누르면 크롬 오른쪽에 사이드 패널(더빙 창)이 열린다. 패널에서 구간(영상 전체/일부분)·입모양을 고르고 마이크를 누르면 끝까지 더빙하며(진행 중 취소 가능), 번역이 나오면 대본을 바로 볼 수 있고 다 되면 결과 화면(`/play/…`)이 새 탭으로 열린다.
 
 서버는 도커 컨테이너로 띄운다([docker/README.md](../docker/README.md)). 크롬 확장은 같은 PC 의 `http://127.0.0.1:8765` 를 부른다.
 
@@ -8,29 +8,22 @@
 크롬 확장(버튼·사이드 패널·결과 새 탭)
    └─ http://127.0.0.1:8765  (docker compose 의 dub 서비스, 비-root dubapp)
         서버(server.py, 작업은 한 번에 하나씩, 결과 화면 /play/…, WebVTT 자막 /media/.../subs.vtt)
-        └─ worker.py  작업 하나(LangGraph 상태 그래프, job_graph.py)
+        └─ worker.py  작업 하나(단계를 순서대로 실행)
              받기(yt-dlp) → 분리(RoFormer) → 받아쓰기(WhisperX) → 번역(LLM API)
              → 목소리(MOSS-TTS 4B) → 길이·소리 섞기(CPU) → 입모양(VidDub 2스텝) → 마무리
 ```
 
 섞기(`pipeline/mix.py`)와 번역(`pipeline/translate/`)은 `dub` 환경에서 직접 부른다. 분리(`pipeline/separate.py`)·받아쓰기(`pipeline/transcribe.py`)는 `front` 환경(`DUBAPP_FRONT_PY`), 목소리 합성(`pipeline/tts.py`)은 `moss` 환경(`DUBAPP_MOSS_PY`), 립싱크(VidDub 의 `scripts/infer_shots.py`)는 `viddub` 환경(`DUBAPP_VIDDUB_PY`) 파이썬으로 각각 서브프로세스 실행한다.
 
-## 에이전트 구조
+## 구조
 
-도구를 스스로 고르며 여러 번 도는 **에이전트는 시작 전 대화 하나**다. 번역은 정해진 순서로 LLM 을 2~4번 부르는 **LLM 단계**다: 번역단이 대본 전체를 한 번에 옮기고, 독립 검사자 둘(CED → CETC)이 모두 치명적 오류라고 본 줄만 번역자가 고친다. 대본을 대화로 고치는 단계는 두지 않는다(사용자는 대본을 보기만 한다).
+LLM 은 번역에만 쓴다. 정해진 순서로 2~4번 부르는 **LLM 단계**이고, 도구를 스스로 고르는 에이전트는 없다. 번역단이 대본 전체를 한 번에 옮기고, 독립 검사자 둘(CED → CETC)이 모두 치명적 오류라고 본 줄만 번역자가 고친다. 사용자는 대본을 보기만 한다.
 
 LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키가 없습니다'를 띄운다).
 
 | | 모델 |
 |---|---|
-| 에이전트(시작 전 대화) | `claude-sonnet-5-5`, 추론 medium |
 | LLM 단계(번역) | `claude-haiku-5-5`, 추론(thinking) 끔(수업 조건상 추론형 모델 금지) |
-
-**에이전트**(ReAct 도구 고리, LangChain `create_agent`)
-
-| 에이전트 | 하는 일 | 파일 |
-|---|---|---|
-| 시작 전 대화 | 영상 정보·챕터, 자막 하이브리드 검색(BM25 + multilingual-e5, RRF), 장기 기억(지난 입모양 설정)을 보고 구간·입모양을 정해 시작 | `agents/intake_agent.py`, `agents/media_tools.py`, `memory.py` |
 
 **LLM 단계**(정해진 순서로 묻기, 프롬프트는 `pipeline/translate/prompts/` 의 txt)
 
@@ -42,19 +35,19 @@ LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키�
 
 | 부분 | 기법 | 파일 |
 |---|---|---|
-| 작업 실행 | LangGraph 상태 그래프, SQLite 체크포인터(실행 기록) | `job_graph.py`, `worker.py` |
-| 대본 보기 | 대화 기록 파일(`chat.json`), 대본 보기(LLM 없음) | `chat_log.py` |
-| 공통 | 미들웨어(모델 호출·도구 호출 상한, 오래된 도구 결과 지우기, 매번 다시 만드는 시스템 프롬프트, 대화 한 차례 마감), JSONL 추적, Claude API 호출 | `agents/agent_kit.py`, `tracing.py`, `llm.py` |
+| 작업 실행 | 단계를 순서대로 실행, 끝난 단계는 `state.json` 으로 건너뜀 | `worker.py` |
+| 대본 보기 | 번역된 대본 보기(LLM 없음) | `chat_log.py` |
+| 웹 화면 | 결과 재생 화면과 더빙 목록(HTML·CSS) | `pages.py` |
 
-- **LLM**: Claude API(Anthropic SDK). 모델은 위 "에이전트 구조"의 표이고 `DUBAPP_CLAUDE_*` 로 바꾼다(아래 "환경변수"). 도구 고리는 API 의 도구 호출을 그대로 쓰고(`llm.ClaudeChat`), 번역은 답 글에서 마지막 JSON 배열을 읽는다. 에이전트는 부를 때마다 시스템 프롬프트를 다시 만들고 오래된 도구 결과를 지우므로, 지난 thinking 블록은 다시 보내지 않는다.
-- **이어 하기**: 그래프는 멈추지 않고 끝까지 돈다. 실패하거나 취소한 작업을 다시 시작하면 처음부터 돌되 끝난 단계는 `state.json` 의 `done` 으로 건너뛴다.
+- **LLM**: Claude API(Anthropic SDK). 번역 모델은 `DUBAPP_CLAUDE_MODEL` 로 바꾼다. 번역은 답 글에서 마지막 JSON 배열을 읽는다.
+- **이어 하기**: 작업은 멈추지 않고 끝까지 돈다. 실패하거나 취소한 작업을 다시 시작하면 처음부터 돌되 끝난 단계는 `state.json` 의 `done` 으로 건너뛴다.
 - **입모양(VidDub 2스텝)**: 원본을 25fps 로 바꾸고, 배경음을 뺀 더빙 목소리로 VidDub 환경의 `scripts/infer_shots.py` 를 띄운다. 화면이 바뀌는 곳에서 장면을 나눠 장면마다 얼굴을 추적하고, 입 둘레만 원본에 합성한다. 얼굴이 잡히지 않은 프레임은 원본 그대로 둔다. 공개 모델의 스텝 수는 2로 고정이다.
 - **분리·받아쓰기(앞단 환경)**: `pipeline/separate.py`(Mel-Band RoFormer, audio-separator)와 `pipeline/transcribe.py`(WhisperX large-v3-turbo float16, 이어서 wav2vec2 낱말 정렬)를 앞단 환경 파이썬(`DUBAPP_FRONT_PY`, torch 2.8)으로 띄운다. 받아쓰기는 분리 전 원본 소리로 한다(공식 자막 기준 측정을 원본 소리로 했음). 정렬된 문장 시각으로 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과 목표 음절 수(x 4.9)를 정하고, 분리한 목소리에서 SNR 이 가장 높은 문장을 참고 목소리로 자른다.
 - **목소리(MOSS-TTS 4B)**: `pipeline/tts.py` 를 MOSS 환경 파이썬으로 띄운다. 12GB 카드에 언어 모델(bf16 약 7.8GiB)과 소리 코덱을 같이 올리지 않도록 세 번에 나눈다(코덱으로 화자 대표 참고 음성 코드 만들기 → 언어 모델로 대사 생성 → 코덱으로 소리 복원). 기본 참고 전략은 `speaker_first`(화자별 최적 발화 구간 ≤10초로 음색 통일, SHA-256 중복 인코딩 방지)이며 `segment_first` 도 지원한다. 줄 길이는 허용 시간(`allowed_duration_sec`)을 자연 발화 가드와 함께 토큰(초 x 12.5)으로 준다. 생성 캐시(`work/s4_moss/`)는 원본·모델 지문이 바뀌면 통째로 비우고, 세 번 다 빈 소리가 나온 줄은 짧은 무음으로 채운다.
 
 ## 처음 한 번
 
-1. **서버**: 도커로 띄운다. Claude API 키를 `.env` 에 넣고 `docker compose up -d`(자세한 순서는 [docker/README.md](../docker/README.md) 의 "처음 한 번"). 번역과 대화 에이전트가 이 키로 LLM 을 부른다.
+1. **서버**: 도커로 띄운다. Claude API 키를 `.env` 에 넣고 `docker compose up -d`(자세한 순서는 [docker/README.md](../docker/README.md) 의 "처음 한 번"). 번역이 이 키로 LLM 을 부른다.
 2. **크롬 확장 올리기**(0.7.0): 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** → `extension` 폴더 선택.
    확장 파일이 바뀌면 같은 화면에서 이 확장의 **새로고침(↻)** 을 누르고 유튜브 탭도 새로고침한다(누르지 않으면 옛 서비스 워커가 그대로 돌아 사이드 패널이 비어 보일 수 있다).
 
@@ -70,8 +63,8 @@ LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키�
 
 - 실패하거나 취소하면 사이드 패널에 상태가 나오고, 대본 전에는 마이크, 대본 뒤에는 **이어서** 버튼으로 끝난 단계를 건너뛰고 이어서 만든다. 진행 중에는 **취소**할 수 있다.
 - 분리·받아쓰기도 그래픽카드를 짧게 쓰며, 목소리(MOSS-TTS)·입모양(VidDub) 단계가 GPU 를 주로 사용한다.
-- 끝나면 새 탭 열기는 영상 탭이나 대화창이 그 작업을 보고 있으면 바로, 그사이 다른 영상으로 넘어갔거나 대화창을 닫았으면 확장의 서비스 워커가 30초마다 확인해서 연다(최대 12시간 지켜봄). 크롬 정책상 처음 보는 사이트의 소리 있는 자동 재생은 막힐 수 있어서, 탭이 열린 뒤 재생 버튼을 한 번 눌러야 할 수 있다.
-- 결과 주소의 `?t=` 값은 서버를 켤 때마다 바뀐다. 서버를 다시 켰으면 열려 있던 결과 탭은 막히므로 더빙 목록(`/`)이나 대화창에서 다시 연다.
+- 끝나면 새 탭 열기는 영상 탭이나 더빙 창이 그 작업을 보고 있으면 바로, 그사이 다른 영상으로 넘어갔거나 더빙 창을 닫았으면 확장의 서비스 워커가 30초마다 확인해서 연다(최대 12시간 지켜봄). 크롬 정책상 처음 보는 사이트의 소리 있는 자동 재생은 막힐 수 있어서, 탭이 열린 뒤 재생 버튼을 한 번 눌러야 할 수 있다.
+- 결과 주소의 `?t=` 값은 서버를 켤 때마다 바뀐다. 서버를 다시 켰으면 열려 있던 결과 탭은 막히므로 더빙 목록(`/`)이나 더빙 창에서 다시 연다.
 
 ## 작업 폴더
 
@@ -85,12 +78,9 @@ LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키�
 | `state.json` | 단계별 결과 경로와 끝난 단계 목록 |
 | `progress.json`, `progress_ls.json` | 진행 상황(립싱크 끔/켬 따로) |
 | `log.txt` | 전체 로그 |
-| `chat.json` | 대화 기록(시작 전 요구사항 대화 포함) |
 | `.lock`, `owner.json` | 지금 이 폴더를 쓰는 실행기(프로세스 번호·생성 시각·립싱크 여부). 서버를 다시 켜도 돌던 작업을 알아보고, 취소할 때 엉뚱한 프로세스를 끄지 않게 한다 |
 | `work/manifest_<단계>.json` | 문장별 원문·대사(`translated_ko`)·검사단 기록(`cetc`, `translation_before_revision`, `asr_suspect`)·합성 길이 |
 | `work/s3_translate/log.json` | 번역단·검사단에 보낸 프롬프트와 받은 답 전문, 검사 판정(CED·CETC), 토큰·비용 |
-| `graph.sqlite` | 작업 그래프 체크포인트(실행 기록) |
-| `work/trace.jsonl` | 단계·에이전트·LLM·도구 호출 기록(한 줄에 하나, 시간·토큰·고른 도구) |
 | `work/s6_lipsync/` | 입모양용 더빙 목소리(`dub_vocals.wav`), 합성한 영상(`lipsync_raw.mp4`), 장면별 기록(`lipsync_raw.shots.json`) |
 | `work/s1_preprocess/roformer/` | 분리한 목소리(`vocals.wav`)와 배경음(`no_vocals.wav`) |
 | `work/s2_asr/` | 받아쓰기 결과(`asr.json`: 줄 목록·참고 목소리, `whisperx.json`: 낱말 시각까지 든 정렬 결과) |
@@ -99,13 +89,6 @@ LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키�
 | `result.mp4`, `result_ls.mp4` | 결과(립싱크 끔/켬) |
 
 받은 원본 영상은 `/data/jobs/_src/<영상id>/` 에 한 번만 받아 두고 구간은 이 PC에서 자른다. 화질은 짧은 변 1080 까지 h264 를 고른다(가로 영상 1920x1080, 쇼츠 1080x1920). yt-dlp 의 구간 받기(`--download-sections`)는 영상 쪽이 HTTP 400 으로 끊겨 소리만 남는 일이 있어서 쓰지 않는다.
-
-## 요구사항 받기 에이전트(`intake_agent.py`)
-
-더빙을 시작하기 전 대화. 영상 종류(youtube·shorts)·제목·길이·지금 위치·이 영상에서 이미 만든 구간을 같이 보내고, 에이전트가 답만 하거나(answer) 구간·입모양 여부를 정해 시작한다(start). 말투·용어 같은 번역 요구는 받지 않는다. 시작하면 작업을 차례에 넣어 멈추지 않고 결과 영상까지 만든다. 시작 전 대화는 `/data/jobs/_intake/<영상id>/chat.json` 에 있다가 작업이 시작되면 그 작업의 `chat.json` 으로 옮겨진다. 실측 약 5초.
-
-- 이미 만들었거나 만드는 중인 구간을 다시 요청하면 새로 돌리지 않고 그 작업으로 옮긴다. 만들다 멈춘 구간이면 끝난 단계를 건너뛰고 이어서 만든다.
-- 10분이 넘는 구간은 서버가 한 번 더 막는다. 바로 앞 답이 같은 구간의 경고였고 사용자가 괜찮다고 해야 시작한다.
 
 ## 대본 보기(크롬 사이드 패널)
 
@@ -140,10 +123,8 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 | 이름 | 기본값 |
 |---|---|
 | `DUB_PORT`(`.env`) | 8765. 호스트 쪽 포트(컨테이너 안 `DUBAPP_PORT` 는 8765 고정). 바꾸면 크롬 확장 설정 화면(`options.html`)에서 저장·허용하면 선택 호스트 권한(`optional_host_permissions`)을 동적으로 요청한다 |
-| `ANTHROPIC_API_KEY`(`.env`) | 없음. Claude API 키(번역·대화 에이전트가 씀, 꼭 넣을 것) |
+| `ANTHROPIC_API_KEY`(`.env`) | 없음. Claude API 키(번역이 씀, 꼭 넣을 것) |
 | `DUBAPP_CLAUDE_MODEL` | `claude-haiku-5-5`(번역, 추론 끔) |
-| `DUBAPP_CLAUDE_AGENT_MODEL` | `claude-sonnet-5-5`(시작 전 대화 에이전트) |
-| `DUBAPP_CLAUDE_AGENT_EFFORT` | `medium`(Claude API 의 `output_config.effort`: low·medium·high·xhigh·max) |
 | `DUBAPP_JOBS_DIR` | `/data/jobs`(이미지가 정함, 볼륨 `jobs`) |
 | `DUBAPP_MODELS_DIR` | `/data/cache/models`(이미지가 정함, 볼륨 `cache`) |
 | `DUBAPP_GPU_BUSY_MIB` | 5000 (다른 작업이 GPU 를 이보다 많이 쓰면 시작하지 않음) |
@@ -157,7 +138,7 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 | `DUBAPP_MOSS_MODEL`, `DUBAPP_MOSS_CODEC` | `OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5`, `OpenMOSS-Team/MOSS-Audio-Tokenizer-v2`(HF 이름이면 처음 쓸 때 받음, 폴더 경로도 됨) |
 | `DUBAPP_TTS_REF_STRATEGY`, `DUBAPP_TTS_TEMPERATURE`, `TOP_P`, `TOP_K`, `REPETITION_PENALTY` | `speaker_first`, `1.4`, `0.8`, `25`, `1.0`(MOSS-TTS 참고 전략·샘플링) |
 | `DUBAPP_MIX_*` | `BGM_VOLUME=0.85`, `VOCAL_VOLUME=1.15`, `DUCK_BGM=true` 등 (`pipeline/mix.py` `RemixOptions.from_env`) |
-| `DUBAPP_MOSS_REVISION`, `DUBAPP_MOSS_CODEC_REVISION`, `DUBAPP_EMBED_REVISION` | 없음(선택형 HF 커밋 SHA 고정, 프리페치·런타임 모두 반영) |
+| `DUBAPP_MOSS_REVISION`, `DUBAPP_MOSS_CODEC_REVISION` | 없음(선택형 HF 커밋 SHA 고정, 프리페치·런타임 모두 반영) |
 
 ## 한계
 

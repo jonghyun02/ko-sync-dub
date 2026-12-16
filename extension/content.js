@@ -1,7 +1,7 @@
-// 유튜브 영상·쇼츠 오른쪽 아래에 '한국어 더빙' 버튼을 붙인다. 누르면 크롬 사이드 패널(더빙 창)이 열리고,
-// 그 창의 마이크로 더빙을 시작해 대본과 결과(영상 위, 새 탭, 자막)를 본다. 버튼은 진행 상태를 보여 준다.
-// 유튜브는 Trusted Types 정책이라 innerHTML 을 쓰지 않고 요소를 직접 만든다.
-// 버튼과 결과 화면은 플레이어(일반 #movie_player, 쇼츠 #shorts-player) 안에 넣는다.
+// 유튜브 영상·쇼츠 오른쪽 아래에 '한국어 더빙' 버튼을 붙입니다. 누르면 크롬 사이드 패널(더빙 창)이 열리고,
+// 그 창의 마이크로 더빙을 시작해 대본과 결과(영상 위, 새 탭, 자막)를 봅니다. 버튼은 진행 상태를 보여 줍니다.
+// 유튜브는 Trusted Types 정책이라 innerHTML 을 쓰지 않고 요소를 직접 만듭니다.
+// 버튼과 결과 화면은 플레이어(일반 #movie_player, 쇼츠 #shorts-player) 안에 넣습니다.
 (() => {
   if (window.__ksdLoaded) return;
   window.__ksdLoaded = true;
@@ -16,7 +16,7 @@
   let mountTimer = null;
   const EXT_ORIGIN = new URL(chrome.runtime.getURL('')).origin;  // 결과 재생 화면(확장 페이지)에만 메시지를 보낼 때
   let ui = null;
-  // 작업 id(<영상 id>_<시작>-<끝>)에서 영상 id. 영상 id 에도 '_' 가 들어가므로 앞에서 자르지 않고 뒤의 구간을 뗀다
+  // 작업 id(<영상 id>_<시작>-<끝>)에서 영상 id. 영상 id 에도 '_' 가 들어가므로 앞에서 자르지 않고 뒤의 구간을 뗍니다
   const vidOf = (jobId) => String(jobId).replace(/_\d+-(?:\d+|end)$/, '');
 
   // ------------------------------------------------------------ 도우미
@@ -64,8 +64,8 @@
     return m ? { vid: m[1], kind: 'shorts' } : null;
   }
 
-  // 버튼·결과 화면을 넣을 유튜브 플레이어. 쇼츠 페이지에도 숨은 #movie_player 가 있고 그 반대도 있어서 종류로 고른다.
-  // 쇼츠는 #shorts-player 하나를 넘길 때마다 다음 영상 자리로 옮겨 쓴다.
+  // 버튼·결과 화면을 넣을 유튜브 플레이어. 쇼츠 페이지에도 숨은 #movie_player 가 있고 그 반대도 있어서 종류로 고릅니다.
+  // 쇼츠는 #shorts-player 하나를 넘길 때마다 다음 영상 자리로 옮겨 씁니다.
   function playerFor(kind) {
     if (kind === 'youtube') return document.querySelector('#movie_player');
     if (kind === 'shorts') return document.querySelector('#shorts-player');
@@ -138,7 +138,7 @@
     ui.btn.setAttribute('aria-label', tip);
   }
 
-  // ------------------------------------------------------------ 사이드 패널(대화창)과 연결
+  // ------------------------------------------------------------ 사이드 패널(더빙 창)과 연결
   function reportCurrent(job) {
     S.title = S.vid ? videoTitle() : '';
     try {
@@ -147,13 +147,13 @@
   }
 
   function openChatPanel() {
-    mount();  // 누른 순간의 영상으로 맞춘 뒤 연다
+    mount();  // 누른 순간의 영상으로 맞춘 뒤 엽니다
     reportCurrent(S.job ? { ...S.job } : null);
     try {
-      // 사용자가 누른 흐름 안에서만 열 수 있으므로 기다리지 않고 바로 보낸다
+      // 사용자가 누른 흐름 안에서만 열 수 있으므로 기다리지 않고 바로 보냅니다
       chrome.runtime.sendMessage({ type: 'ksd-open-panel' }, (resp) => {
         if (chrome.runtime.lastError || !resp?.ok) {
-          showTip('대화창을 열지 못했어요. 크롬 오른쪽 위 확장 아이콘(퍼즐 모양)에서 이 확장을 누르면 열립니다.');
+          showTip('더빙 창을 열지 못했어요. 크롬 오른쪽 위 확장 아이콘(퍼즐 모양)에서 이 확장을 누르면 열립니다.');
         }
       });
     } catch (e) {
@@ -194,7 +194,7 @@
 
   function update(st) {
     setBtn(st);
-    // 완료 시 새 탭 열기는 background.js 의 callApi -> trackState -> openDone 이 처리한다
+    // 완료 시 새 탭 열기는 background.js 의 callApi -> trackState -> openDone 이 처리합니다
     if (st.state === 'done') {
       const head = `${st.title ? st.title + ' · ' : ''}${rangeText(st)} · 입모양 ${st.lipsync ? 'O' : 'X'}`;
       S.result = { title: head };
@@ -204,7 +204,7 @@
     if (st.state !== 'running' && st.state !== 'queued') stopPoll();
   }
 
-  // 응답을 받은 뒤에 다음 확인을 건다(요청이 겹쳐 늦게 온 '진행 중'이 '완료'를 덮지 않게, 실패 시 지수 백오프)
+  // 응답을 받은 뒤에 다음 확인을 겁니다(요청이 겹쳐 늦게 온 '진행 중'이 '완료'를 덮지 않게, 실패 시 지수 백오프)
   function startPoll() {
     stopPoll();
     const job = S.job;
@@ -253,18 +253,18 @@
     if (sender.id !== chrome.runtime.id || !msg) return false;
     if (msg.type === 'ksd-video-info') {
       mount();  // 스크롤한 지 1초가 안 됐어도 지금 영상 기준으로(옛 영상 id 에 새 영상 길이가 실리지 않게)
-      // 대화창이 보던 영상에서 넘어갔으면 moved: 대화창이 '다시 보내 달라'고 안내한다
+      // 더빙 창이 보던 영상에서 넘어갔으면 moved: 더빙 창이 '다시 보내 달라'고 안내합니다
       sendResponse(!S.vid ? null : msg.vid === S.vid ? videoInfo() : { moved: true });
       return false;
     }
-    if (msg.type === 'ksd-reattach') {  // 확장 설정에서 서버를 바꿈: 새 서버 기준으로 이 영상의 작업을 다시 찾는다
+    if (msg.type === 'ksd-reattach') {  // 확장 설정에서 서버를 바꿈: 새 서버 기준으로 이 영상의 작업을 다시 찾습니다
       if (S.vid) onVideoChange(S.vid, S.kind);
       return false;
     }
     if (typeof msg.job_id !== 'string') return false;
-    // 쇼츠 스와이프 직후(<1초)에도 지금 영상 기준으로 비교해 옛 작업 명령이 새 영상에 적용되지 않게 한다
+    // 쇼츠 스와이프 직후(<1초)에도 지금 영상 기준으로 비교해 옛 작업 명령이 새 영상에 적용되지 않게 합니다
     mount();
-    // 패널이 보고 있는 작업이 지금 영상의 것이 아니면(다른 영상으로 옮긴 뒤) 무시한다
+    // 패널이 보고 있는 작업이 지금 영상의 것이 아니면(다른 영상으로 옮긴 뒤) 무시합니다
     if (vidOf(msg.job_id) !== S.vid) return false;
     if (msg.type === 'ksd-seek' && Number.isFinite(msg.t)) {
       const wantKey = `${msg.job_id}:${msg.lipsync ? 1 : 0}`;
@@ -295,7 +295,7 @@
         .catch(() => sendResponse({ ok: false }));
       return true;
     } else if (msg.type === 'ksd-detach') {
-      // 사이드 패널에서 취소함: 이 탭을 작업 없는 상태로 되돌려 패널이 시작 전 화면(구간 선택)으로 가게 한다
+      // 사이드 패널에서 취소함: 이 탭을 작업 없는 상태로 되돌려 패널이 시작 전 화면(구간 선택)으로 가게 합니다
       if (S.job?.id === msg.job_id && !!S.job.lipsync === !!msg.lipsync) {
         S.attachSeq += 1;  // 비행 중인 attachById 가 다시 붙이지 않게
         S.job = null;
@@ -347,7 +347,7 @@
       showTip('확장 프로그램이 다시 로드됐습니다. 페이지를 새로고침하세요.');
       return false;
     }
-    // 작업 정보·비밀 값(?t=)·자막은 서비스 워커가 1회용 토큰(oid)으로 player.html 에 직접 전달한다
+    // 작업 정보·비밀 값(?t=)·자막은 서비스 워커가 1회용 토큰(oid)으로 player.html 에 직접 전달합니다
     const frame = h('iframe', {
       class: 'ksd-overlay',
       src: `${playerUrl}?oid=${encodeURIComponent(resp.oid)}`,
@@ -389,7 +389,7 @@
     closeOverlay();
     setBtn(null);
     reportCurrent(null);
-    // 이 영상에 돌고 있는 작업이 있으면 버튼에 진행률을 보여 주고 대화창도 그 작업으로
+    // 이 영상에 돌고 있는 작업이 있으면 버튼에 진행률을 보여 주고 더빙 창도 그 작업으로
     const r = await api('GET', `/api/videos/${vid}`);
     if (!r.ok || S.navSeq !== navSeq || S.vid !== vid || S.kind !== kind || S.job) return;
     const jobs = r.data.jobs || [];
@@ -415,7 +415,7 @@
     if (!vid || !p) {
       if (ui?.root.isConnected) ui.root.remove();
       closeOverlay();
-      // 홈 이동이나 SPA 전환 직후 플레이어 DOM 이 아직 안 뜬 순간에도 옛 S.vid/S.job 이 남지 않게 즉시 비운다
+      // 홈 이동이나 SPA 전환 직후 플레이어 DOM 이 아직 안 뜬 순간에도 옛 S.vid/S.job 이 남지 않게 즉시 비웁니다
       if (S.vid && (!vid || vid !== S.vid || page?.kind !== S.kind)) {
         S.navSeq += 1;
         S.vid = null;
@@ -429,9 +429,9 @@
     }
     if (!ui) ui = buildUI();
     if (ui.root.parentElement !== p) p.append(ui.root);
-    // 같은 id 가 /shorts/<id> 와 /watch?v=<id> 둘 다로 열릴 수 있어서 종류가 바뀌어도 새로 붙인다
+    // 같은 id 가 /shorts/<id> 와 /watch?v=<id> 둘 다로 열릴 수 있어서 종류가 바뀌어도 새로 붙입니다
     if (vid !== S.vid || page.kind !== S.kind) onVideoChange(vid, page.kind);
-    // 쇼츠는 넘긴 뒤 제목이 늦게 바뀐다: 작업이 없는 동안 제목이 바뀌면 대화창에 다시 알린다
+    // 쇼츠는 넘긴 뒤 제목이 늦게 바뀝니다: 작업이 없는 동안 제목이 바뀌면 더빙 창에 다시 알립니다
     else if (!S.job && videoTitle() !== S.title) reportCurrent(null);
   }
 
@@ -447,7 +447,7 @@
     S.kind = null;
     S.job = null;
     S.result = null;
-    // 유튜브 홈(S.vid==null) 등에서도 tab_<id> 의 {none: true} 가 남지 않도록 항상 pagehide 를 알린다
+    // 유튜브 홈(S.vid==null) 등에서도 tab_<id> 의 {none: true} 가 남지 않도록 항상 pagehide 를 알립니다
     try {
       chrome.runtime.sendMessage({ type: 'ksd-pagehide' }).catch(() => {});
     } catch (e) { /* 확장이 다시 로드된 뒤의 옛 페이지 */ }

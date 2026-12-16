@@ -1,19 +1,25 @@
-"""TTS 단계: MOSS-TTS 4B(MOSS-TTS-Local-Transformer-v1.5)로 원본 화자 목소리를 복제해 한국어 대사를 합성한다.
+"""TTS 단계: MOSS-TTS 4B(MOSS-TTS-Local-Transformer-v1.5)로 원본 화자 목소리를 복제해 한국어 대사를 합성합니다.
 
-MOSS 전용 가상환경(torch 2.9.1 cu128, transformers 5.0.0)의 파이썬으로 따로 실행한다. 서버 쪽 실행기(worker)가
-띄우고, 진행은 <out>/progress.json 으로 알린다.
+conda 환경 moss(torch 2.9.1 cu128, transformers 5.0.0)의 파이썬으로 따로 실행합니다. 서버 쪽 실행기(worker)가
+띄우고, 진행은 <out>/progress.json 으로 알립니다.
 
+
+<실행 방법 정리>
     <MOSS 파이썬> -X utf8 pipeline/tts.py --work <작업>/work --vocals 목소리.wav --ref 참고.wav \
         [--model 모델 폴더|HF id] [--codec 코덱 폴더|HF id] [--ref-strategy speaker_first|segment_first]
 
-12GB 카드에 언어 모델(bf16 약 7.8GiB)과 소리 코덱(bf16)을 같이 올리지 않도록 세 번에 나눈다.
-  1) 코덱만 GPU: 화자 대표 참고 음성(최대 10초 최적 발화 구간, speaker_first 기본) 또는 문장 구간 참고 음성을
-     코드로 바꿔 둔다(SHA-256 중복 인코딩 방지).
-  2) 언어 모델만 GPU: 화자별 결정적 시드와 안정화된 샘플링(기본 temp=1.4), 자연 발화 가드(auto_duration_guard)가
-     적용된 네이티브 길이 토큰(12.5 Hz)으로 한국어 대사를 생성한다.
-  3) 코덱만 GPU: 생성 코드를 16비트 PCM WAV 로 되돌리고 줄마다 결과 기록(result.json)을 원자적으로 갱신한다.
 
-캐시(work/s4_moss)는 원본 목소리·참고 음성·모델·코덱 지문(source.json)이 바뀌면 통째로 비운다.
+<처리 순서 정리>
+12GB 카드에 언어 모델(bf16 약 7.8GiB)과 소리 코덱(bf16)을 같이 올리지 않도록 세 번에 나눕니다.
+  1) 코덱만 GPU: 화자 대표 참고 음성(최대 10초 최적 발화 구간, speaker_first 기본) 또는 문장 구간 참고 음성을
+     코드로 바꿔 둡니다(SHA-256 중복 인코딩 방지).
+  2) 언어 모델만 GPU: 화자별 결정적 시드와 안정화된 샘플링(기본 temp=1.4), 자연 발화 가드(auto_duration_guard)가
+     적용된 네이티브 길이 토큰(12.5 Hz)으로 한국어 대사를 생성합니다.
+  3) 코덱만 GPU: 생성 코드를 16비트 PCM WAV 로 되돌리고 줄마다 결과 기록(result.json)을 원자적으로 갱신합니다.
+
+
+<캐시 정리>
+캐시(work/s4_moss)는 원본 목소리·참고 음성·모델·코덱 지문(source.json)이 바뀌면 통째로 비웁니다.
 """
 
 from __future__ import annotations
@@ -22,7 +28,7 @@ import sys
 from pathlib import Path
 
 # 스크립트로 실행하면 pipeline/ 가 sys.path 맨 앞에 들어가 그 안 파일 이름이 다른 패키지를 가릴 수 있어서,
-# 어떤 것도 부르기 전에 그 자리를 저장소 루트로 바꾼다(pipeline 패키지로만 부름).
+# 어떤 것도 부르기 전에 그 자리를 저장소 루트로 바꿉니다(pipeline 패키지로만 부름).
 _REPO = str(Path(__file__).resolve().parents[1])
 if sys.path and Path(sys.path[0] or ".").resolve() == Path(__file__).resolve().parent:
     sys.path[0] = _REPO
@@ -107,7 +113,7 @@ def _tmp(path: Path) -> Path:
 
 
 def _replace(tmp: Path, path: Path) -> None:
-    """Windows 에서는 서버가 파일을 읽는 순간 os.replace 가 PermissionError 를 내므로 잠깐씩 다시 시도한다."""
+    """Windows 에서는 서버가 파일을 읽는 순간 os.replace 가 PermissionError 를 내므로 잠깐씩 다시 시도합니다."""
     for _ in range(40):
         try:
             os.replace(tmp, path)
@@ -150,7 +156,7 @@ def save_pt(obj: Any, path: Path) -> None:
 
 
 def load_pt(path: Path) -> Any:
-    """캐시 읽기. 윈도 일시 잠금(PermissionError)은 재시도하고, 실제 깨진 파일만 지운다."""
+    """캐시 읽기. 윈도 일시 잠금(PermissionError)은 재시도하고, 실제 깨진 파일만 지웁니다."""
     corrupt_exc = (EOFError, RuntimeError, pickle.UnpicklingError, zipfile.BadZipFile, ValueError)
     for attempt in range(10):
         try:
@@ -187,7 +193,7 @@ def write_wav_atomic(path: Path, y: np.ndarray, sr: int) -> None:
 
 
 class Progress:
-    """실행기가 읽는 진행 파일. 세 단계(참고 코드, 생성, 복원)를 0~1 로 합친다. 쓰기 실패가 합성을 멈추지 않게 한다."""
+    """실행기가 읽는 진행 파일. 세 단계(참고 코드, 생성, 복원)를 0~1 로 합칩니다. 쓰기 실패가 합성을 멈추지 않게 합니다."""
 
     WEIGHT = {"encode": (0.0, 0.2), "generate": (0.2, 0.9), "decode": (0.9, 1.0)}
 
@@ -204,7 +210,7 @@ class Progress:
 
 
 class Record:
-    """out_dir/result.json: 줄마다 {segment_id, path, gen, text, start_sec, end_sec, duration_sec, ...}. 줄마다 바로 쓴다."""
+    """out_dir/result.json: 줄마다 {segment_id, path, gen, text, start_sec, end_sec, duration_sec, ...}. 줄마다 바로 씁니다."""
 
     def __init__(self, path: Path) -> None:
         self.path = path
@@ -248,8 +254,8 @@ def _sha(obj: Any) -> str:
 
 
 def check_source(cache: Path, vocals: Path, ref: Path, model: str, codec: str) -> str:
-    """원본 목소리·참고 음성·모델·코덱 지문. 바뀌었으면(분리를 다시 돌림 등) 캐시를 통째로 비운다.
-    지문은 생성 캐시 이름에도 들어가서, 결과 기록에 남은 옛 소리도 다시 만들게 된다."""
+    """원본 목소리·참고 음성·모델·코덱 지문. 바뀌었으면(분리를 다시 돌림 등) 캐시를 통째로 비웁니다.
+    지문은 생성 캐시 이름에도 들어가서, 결과 기록에 남은 옛 소리도 다시 만들게 됩니다."""
     key = moss_source_key(vocals, ref, model, codec)
     if read_json(cache / "source.json").get("key") == key:
         return key
@@ -303,7 +309,7 @@ def gen_name(
     repetition_penalty: float = MOSS_DEFAULT_REPETITION_PENALTY,
     language: str = "ko",
 ) -> str:
-    """생성 캐시 이름: 대사·길이·시드·참고 음성·샘플링 설정이 같을 때만 예전 생성을 다시 쓴다."""
+    """생성 캐시 이름: 대사·길이·시드·참고 음성·샘플링 설정이 같을 때만 예전 생성을 다시 씁니다."""
     items: list[Any] = [
         seg.get("translated_ko", ""),
         target,
@@ -323,7 +329,7 @@ def gen_name(
 
 
 def _ensure_mono_pcm16_wav(src_path: Path, out_wav: Path, target_sr: int = MIX_OUTPUT_SAMPLE_RATE) -> Path:
-    """참고 음성 분석/추출을 위해 입력 WAV 를 16비트 모노 PCM WAV(가능하면 48kHz)로 준비한다."""
+    """참고 음성 분석/추출을 위해 입력 WAV 를 16비트 모노 PCM WAV(가능하면 48kHz)로 준비합니다."""
     if is_valid_wav_file(out_wav):
         return out_wav
     out_wav.parent.mkdir(parents=True, exist_ok=True)
@@ -354,7 +360,7 @@ def _ensure_mono_pcm16_wav(src_path: Path, out_wav: Path, target_sr: int = MIX_O
 
 
 def _concat_pcm16_windows(wav_path: Path, windows: list[tuple[float, float]]) -> bytes | None:
-    """짧은 세그먼트 구간 여러 개를 150ms 무음 간격으로 이어 하나의 모노 PCM16 WAV 바이트로 만든다."""
+    """짧은 세그먼트 구간 여러 개를 150ms 무음 간격으로 이어 하나의 모노 PCM16 WAV 바이트로 만듭니다."""
     valid = [(s, e) for s, e in windows if e - s > 0.05]
     if not valid:
         return None
@@ -393,7 +399,7 @@ def _concat_pcm16_windows(wav_path: Path, windows: list[tuple[float, float]]) ->
 
 
 def extract_segment_vocal_slice(vocals_pcm_wav: Path, start_sec: float, end_sec: float) -> bytes | None:
-    """단일 문장 구간에서 3초 이상(최대 10초 최적 구간) 명료한 참고 음성을 자른다."""
+    """단일 문장 구간에서 3초 이상(최대 10초 최적 구간) 명료한 참고 음성을 자릅니다."""
     dur = max(0.0, float(end_sec) - float(start_sec))
     if dur < MIN_SEGMENT_REF_DURATION_SEC or not vocals_pcm_wav.is_file():
         return None
@@ -412,7 +418,7 @@ def extract_speaker_references_from_vocals(
     segs: list[dict[str, Any]],
     cache: Path,
 ) -> tuple[Path, dict[str, bytes]]:
-    """화자별로 가장 깨끗하고 일관된 대표 참고 음성(<=10초, 목표 8초)을 추출한다."""
+    """화자별로 가장 깨끗하고 일관된 대표 참고 음성(<=10초, 목표 8초)을 추출합니다."""
     vocals_pcm = _ensure_mono_pcm16_wav(vocals_wav, cache / "vocals_48k.wav")
 
     by_speaker: dict[str, list[dict[str, Any]]] = {}
@@ -479,8 +485,8 @@ def extract_speaker_references_from_vocals(
 
 
 def _prepare_global_ref_bytes(ref_wav: Path, cache: Path, vocals_pcm: Path | None = None) -> bytes:
-    """전역 참고 음성(--ref)을 16비트 모노 PCM WAV(<=10초 최적 구간)로 정규화한다.
-    --ref 가 너무 짧거나 무음이면 vocals_pcm 의 최적 발화 구간으로 폴백한다."""
+    """전역 참고 음성(--ref)을 16비트 모노 PCM WAV(<=10초 최적 구간)로 정규화합니다.
+    --ref 가 너무 짧거나 무음이면 vocals_pcm 의 최적 발화 구간으로 폴백합니다."""
     raw = b""
     dur = 0.0
     rms = 0.0
@@ -528,7 +534,7 @@ def _wav_bytes_to_mono_tensor(wav_bytes: bytes) -> tuple[torch.Tensor, int]:
 
 
 def _resolve_hf_codec(codec: str) -> str:
-    """DUBAPP_MOSS_CODEC_REVISION 이 지정된 HF 코덱 repo 를 로컬 스냅샷 경로로 해석한다."""
+    """DUBAPP_MOSS_CODEC_REVISION 이 지정된 HF 코덱 repo 를 로컬 스냅샷 경로로 해석합니다."""
     codec_rev = (os.environ.get("DUBAPP_MOSS_CODEC_REVISION") or "").strip()
     if not codec or not codec_rev:
         return codec
@@ -600,9 +606,9 @@ def phase_encode(
     *,
     ref_strategy: str = MOSS_DEFAULT_REF_STRATEGY,
 ) -> dict[str, Any]:
-    """화자 대표 참고 음성(speaker_first 기본) 또는 문장별 참고 음성을 RVQ 코드로 인코딩한다.
+    """화자 대표 참고 음성(speaker_first 기본) 또는 문장별 참고 음성을 RVQ 코드로 인코딩합니다.
 
-    동일 WAV 바이트는 SHA-256 키로 중복 인코딩하지 않고 재사용한다.
+    동일 WAV 바이트는 SHA-256 키로 중복 인코딩하지 않고 재사용합니다.
     """
     meta = read_json(cache / "ref_meta.json")
     if not isinstance(meta, dict):
@@ -618,7 +624,7 @@ def phase_encode(
     if todo or ref_strategy == "speaker_first":
         vocals_pcm, speaker_refs = extract_speaker_references_from_vocals(vocals_wav, segs, cache)
 
-    # speaker_first 모드에서 화자 대표 참고 음성이 바뀐 기존 캐시 문장이 있으면 함께 갱신해 음색 일관성을 유지한다
+    # speaker_first 모드에서 화자 대표 참고 음성이 바뀐 기존 캐시 문장이 있으면 함께 갱신해 음색 일관성을 유지합니다
     if ref_strategy == "speaker_first":
         todo_ids = {int(s["segment_id"]) for s in todo}
         for s in segs:
@@ -731,10 +737,10 @@ def phase_encode(
 
 
 def _build_user_message_safe(processor: Any, **kwargs: Any) -> Any:
-    """processor 판 차이에 대비해 tokens/instruction 미지원 시 단계적으로 제거해 호출한다.
+    """processor 판 차이에 대비해 tokens/instruction 미지원 시 단계적으로 제거해 호출합니다.
 
     tokens=None 은 기본 인자로 그대로 넘겨(기존 MOSS-TTS 및 오프라인 모의 프로세서 호환),
-    TypeError 가 날 때만 tokens → instruction 순으로 제거한다.
+    TypeError 가 날 때만 tokens → instruction 순으로 제거합니다.
     """
     msg_kwargs = {k: v for k, v in kwargs.items() if k == "tokens" or v is not None}
     while True:
@@ -767,7 +773,7 @@ def phase_generate(
     top_k: int = MOSS_DEFAULT_TOP_K,
     repetition_penalty: float = MOSS_DEFAULT_REPETITION_PENALTY,
 ) -> dict[int, Path]:
-    """대사를 오디오 코드로 생성한다. 돌려주는 것은 문장 번호 → 생성 캐시 파일."""
+    """대사를 오디오 코드로 생성합니다. 돌려주는 것은 문장 번호 → 생성 캐시 파일."""
     lang_code = (language or "ko").strip().lower().split("-")[0]
     lang_name = LANG_MAP.get(lang_code, "Korean")
     ref_meta = read_json(cache / "ref_meta.json")
@@ -799,7 +805,7 @@ def phase_generate(
         if cached is None:
             todo.append(s)
         elif bool(cached.get("failed")) and bool(str(s.get("translated_ko") or "").strip()):
-            # 이전 시도에서 빈 오디오로 실패한 비어있지 않은 대사는 재시도 시 새 시드 라운드로 다시 생성한다
+            # 이전 시도에서 빈 오디오로 실패한 비어있지 않은 대사는 재시도 시 새 시드 라운드로 다시 생성합니다
             prior_failed[sid] = int(cached.get("retry_round") or 0) + 1
             todo.append(s)
     if not todo:
@@ -893,7 +899,7 @@ def phase_generate(
 
 
 def _decode_entry(processor: Any, g: dict[str, Any]) -> np.ndarray:
-    """생성 캐시 항목을 float32 모노 파형으로 복원한다(공개 decode 우선, 내부 _parse_audio_codes 폴백)."""
+    """생성 캐시 항목을 float32 모노 파형으로 복원합니다(공개 decode 우선, 내부 _parse_audio_codes 폴백)."""
     wav_np: np.ndarray | None = None
 
     if "gen_ids" in g and hasattr(processor, "decode"):
@@ -947,7 +953,7 @@ def phase_decode(
     ref_strategy: str = MOSS_DEFAULT_REF_STRATEGY,
     temperature: float = MOSS_DEFAULT_TEMPERATURE,
 ) -> None:
-    """코드를 소리로 복원한다. 같은 생성으로 이미 만든 소리는 건너뛴다."""
+    """코드를 소리로 복원합니다. 같은 생성으로 이미 만든 소리는 건너뜁니다."""
     todo = [
         s
         for s in segs
@@ -980,7 +986,7 @@ def phase_decode(
                 if len(y) <= 1:
                     failed = True
                     y = np.zeros(int(0.2 * sr), dtype=np.float32)
-                    # 디코드 실패(빈/NaN 파형)도 생성 캐시에 failed 표기를 남겨 다음 재시도 시 새 시드로 재생성한다
+                    # 디코드 실패(빈/NaN 파형)도 생성 캐시에 failed 표기를 남겨 다음 재시도 시 새 시드로 재생성합니다
                     save_pt(
                         {
                             "failed": True,
@@ -1112,7 +1118,7 @@ def main() -> int:
         f"MOSS-TTS | 문장 {len(segs)} | 전략 {args.ref_strategy} | temp={args.temperature} | "
         f"길이 지정 {'끔' if args.no_duration else '켬'} (가드 {'끔' if args.no_duration_guard else '켬'})"
     )
-    rec.only(all_ids)  # 대본에서 없어진 줄의 기록은 버린다
+    rec.only(all_ids)  # 대본에서 없어진 줄의 기록은 버립니다
     if not segs:
         return 0
 

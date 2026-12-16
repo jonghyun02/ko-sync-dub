@@ -1,11 +1,15 @@
-"""컨테이너 첫 실행 때 모델 가중치 받기. 이미 있으면 건너뛰고, 받은 것은 볼륨에 남는다.
+"""컨테이너를 처음 켤 때 모델 가중치를 받습니다. 이미 있으면 건너뛰고, 받은 것은 볼륨에 남습니다.
 
+
+<실행 방법 정리>
     python docker/fetch_models.py --what lipsync   립싱크: VidDub 2스텝, Wan2.1-VACE 1.3B, whisper-small
     python docker/fetch_models.py --what all       위 + 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo, 정렬 wav2vec2)·
-                                                   목소리(MOSS-TTS 4B)·자막 검색(e5)
+                                                   목소리(MOSS-TTS 4B)
 
-VidDub 가중치는 DUBAPP_VIDDUB_WEIGHTS 아래에 VidDub 이 찾는 폴더 이름 그대로 둔다. 앞단(분리·받아쓰기) 모델은 그 환경의
-파이썬(DUBAPP_FRONT_PY)으로 받아서, 실제로 쓰는 라이브러리와 같은 방식·같은 캐시에 둔다.
+
+<모델을 두는 곳 정리>
+VidDub 가중치는 DUBAPP_VIDDUB_WEIGHTS 아래에 VidDub 이 찾는 폴더 이름 그대로 둡니다. 앞단(분리·받아쓰기) 모델은 그 환경의
+파이썬(DUBAPP_FRONT_PY)으로 받아서, 실제로 쓰는 라이브러리와 같은 방식·같은 캐시에 둡니다.
 """
 
 from __future__ import annotations
@@ -25,7 +29,7 @@ def _env_or(name: str, default: str) -> str:
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
 VIDDUB_WEIGHTS = Path(_env_or("DUBAPP_VIDDUB_WEIGHTS", "/data/cache/viddub"))
-# (폴더, HF 이름, 고정한 커밋, {받을 파일: 바이트 크기}, 함께 받을 작은 파일). 크기는 받다 끊긴 파일을 알아보는 데 쓴다
+# (폴더, HF 이름, 고정한 커밋, {받을 파일: 바이트 크기}, 함께 받을 작은 파일). 크기는 받다 끊긴 파일을 알아보는 데 씁니다
 VIDDUB_MODELS = (
     ("VidDub", "AIPeanutman/VidDub", "1d0209596ba8babc185246b5067126ff687316f0",
      {"dit/diffusion_pytorch_model.safetensors": 2_838_077_384,
@@ -63,7 +67,7 @@ def _opt_rev(env_name: str) -> str | None:
 
 
 def _snapshot_cached(repo_id: str, *, revision: str | None = None, allow_patterns: list[str] | None = None) -> None:
-    """로컬 캐시에 있으면 네트워크에 묻지 않고 통과한다(오프라인 기동 지원)."""
+    """로컬 캐시에 있으면 네트워크에 묻지 않고 통과합니다(오프라인 기동 지원)."""
     from huggingface_hub import snapshot_download
 
     kw: dict = {"repo_id": repo_id}
@@ -83,7 +87,7 @@ def _size_mismatch(folder: Path, files: dict[str, int]) -> list[str]:
 
 
 def fetch_viddub() -> None:
-    """립싱크(VidDub 2스텝) 가중치. 다 있으면 네트워크에 묻지 않고, 끊겼으면 빠진 파일만 이어 받는다."""
+    """립싱크(VidDub 2스텝) 가중치. 다 있으면 네트워크에 묻지 않고, 끊겼으면 빠진 파일만 이어 받습니다."""
     from huggingface_hub import snapshot_download
 
     for sub, repo, revision, files, extra in VIDDUB_MODELS:
@@ -115,12 +119,6 @@ def fetch_moss() -> None:
             log(f"  폴더로 준 모델이라 받지 않음: {repo}")
         else:
             _snapshot_cached(repo, revision=rev)
-
-
-def fetch_embedder() -> None:
-    """자막 의미 검색 임베딩 모델(multilingual-e5-small)."""
-    log("자막 검색(multilingual-e5-small) 확인/받는 중")
-    _snapshot_cached("intfloat/multilingual-e5-small", revision=_opt_rev("DUBAPP_EMBED_REVISION"))
 
 
 def fetch_front_asr() -> None:
@@ -179,7 +177,7 @@ def fetch_front_asr() -> None:
 
 
 def fetch_front_separator() -> None:
-    """분리 모델(Mel-Band RoFormer). 이미 받아 두었으면 네트워크 없이 통과한다."""
+    """분리 모델(Mel-Band RoFormer). 이미 받아 두었으면 네트워크 없이 통과합니다."""
     log("분리(Mel-Band RoFormer) 확인/받는 중")
     code = (
         f"import sys; from pathlib import Path; sys.path.insert(0, {str(REPO_ROOT)!r})\n"
@@ -214,13 +212,13 @@ def main() -> int:
     args = ap.parse_args()
     steps = [fetch_viddub]
     if args.what == "all":
-        steps += [fetch_moss, fetch_embedder, fetch_front_asr, fetch_front_separator]
+        steps += [fetch_moss, fetch_front_asr, fetch_front_separator]
     ok = True
     try:
         for step in steps:
             try:
                 step()
-            except Exception as e:  # 하나가 실패해도 나머지는 받는다
+            except Exception as e:  # 하나가 실패해도 나머지는 받습니다
                 ok = False
                 log(f"실패: {step.__name__}: {type(e).__name__}: {e}")
     except KeyboardInterrupt:

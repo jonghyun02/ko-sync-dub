@@ -1,12 +1,16 @@
-"""1단계: Mel-Band RoFormer(Kim, vocals_mel_band_roformer.ckpt) 로 목소리와 배경음을 나눈다(audio-separator).
+"""1단계: Mel-Band RoFormer(Kim, vocals_mel_band_roformer.ckpt) 로 목소리와 배경음을 나눕니다(audio-separator).
 
-앞단 환경(docker/conda/front-requirements.txt)에서 실행기(server/worker.py)가 띄운다.
+앞단 환경(docker/conda/front-requirements.txt)에서 실행기(server/worker.py)가 띄웁니다.
 
+
+<실행 방법 정리>
     python pipeline/separate.py --input work/input/raw_44k.wav --out work/s1_preprocess/roformer
                                 [--model vocals_mel_band_roformer.ckpt] [--model-dir models/audio-separator]
 
-- 목소리(vocals.wav)는 참고 목소리 고르기와 MOSS-TTS 의 줄별 참고 음성에, 배경음(no_vocals.wav)은 더빙 소리와 섞는 데 쓴다.
-- 모델 파일은 처음 쓸 때 --model-dir 에 받는다(약 0.9GB, 그 뒤로는 그대로 씀).
+
+<결과를 쓰는 곳 정리>
+- 목소리(vocals.wav)는 참고 목소리 고르기와 MOSS-TTS 의 줄별 참고 음성에, 배경음(no_vocals.wav)은 더빙 소리와 섞는 데 씁니다.
+- 모델 파일은 처음 쓸 때 --model-dir 에 받습니다(약 0.9GB, 그 뒤로는 그대로 씀).
 결과: <out>/vocals.wav, <out>/no_vocals.wav (44.1kHz 스테레오), <out>/result.json
 """
 
@@ -27,7 +31,7 @@ import os  # noqa: E402
 import time  # noqa: E402
 
 from pipeline.config import SEPARATOR_MODEL  # noqa: E402
-from pipeline.utils import configure_windows_console, register_windows_cuda_dll_dirs  # noqa: E402
+from pipeline.utils import configure_windows_console  # noqa: E402
 
 # 이 모델의 두 갈래 이름(판에 따라 Instrumental 이나 Other)을 고정 파일 이름으로
 STEM_NAMES = {"Vocals": "vocals", "Instrumental": "no_vocals", "Other": "no_vocals"}
@@ -42,16 +46,13 @@ def separate(input_wav: Path, out_dir: Path, model: str, model_dir: Path, *, dev
         raise FileNotFoundError(f"입력 오디오 파일이 없습니다: {input_wav}")
     if device == "cpu":
         os.environ["CUDA_VISIBLE_DEVICES"] = ""
-    else:
-        register_windows_cuda_dll_dirs()
-    import torch  # noqa: F401  (윈도에서 cuDNN 을 먼저 올림)
     from audio_separator.separator import Separator
 
     out_dir.mkdir(parents=True, exist_ok=True)
     model_dir.mkdir(parents=True, exist_ok=True)
     for name in ("vocals.wav", "no_vocals.wav", "result.json"):
         (out_dir / name).unlink(missing_ok=True)  # 지난 결과가 남아 성공처럼 보이지 않게
-    # use_soundfile: 기본 pydub 쓰기는 한 시간 넘는 소리에서 메모리가 모자란다(audio-separator 안내). 결과는 같은 16비트 wav
+    # use_soundfile: 기본 pydub 쓰기는 한 시간 넘는 소리에서 메모리가 모자랍니다(audio-separator 안내). 결과는 같은 16비트 wav
     sep = Separator(output_dir=str(out_dir), model_file_dir=str(model_dir), output_format="WAV", sample_rate=44100,
                     use_soundfile=True)
     log(f"Mel-Band RoFormer ({model}) 불러오는 중, 모델 폴더 {model_dir}")

@@ -1,4 +1,4 @@
-# 'moss' conda 환경: 목소리 합성(MOSS-TTS 4B, pipeline/tts.py). dub 과 torch·transformers 판이 달라 환경을 나눈다.
+# 'moss' conda 환경: 목소리 합성(MOSS-TTS 4B, pipeline/tts.py). dub 과 torch·transformers 판이 달라 환경을 나눕니다.
 # 판은 moss-requirements.txt(개발 PC 의 MOSS 가상환경과 같은 판).
 #   conda env create -f docker/conda/moss.yml
 name: moss

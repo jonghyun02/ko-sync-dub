@@ -17,7 +17,7 @@ note left
 end note
 |#F2FFF0|더빙 서버 (도커 컨테이너)|
 :작업 접수 (한 번에 하나씩)
-worker.py 가 LangGraph 그래프로 실행;
+worker.py 가 단계를 순서대로 실행;
 note right
   끝난 단계는 건너뛰고 이어 하기
   환경 넷: dub · front · moss · viddub

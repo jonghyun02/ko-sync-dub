@@ -1,14 +1,18 @@
-"""1차 번역 보정 (리듬 맞추기): 1차 번역을 원화자의 '말한 시간'과 '쉬는 자리'에 맞게 고쳐 쓴다.
+"""1차 번역 보정 (리듬 맞추기): 1차 번역을 원화자의 '말한 시간'과 '쉬는 자리'에 맞게 고쳐 씁니다.
 
-1차 번역(translator.run) 바로 뒤에 한 번 부른다. 근거·값의 출처는 같은 폴더 README.md.
+1차 번역(translator.run) 바로 뒤에 한 번 부릅니다. 근거·값의 출처는 같은 폴더 README.md.
 
+
+<처리 순서 정리>
   ① 재기 (API 없음): 분리된 목소리(vocals.wav)와 낱말 시각(whisperx.json)으로 줄마다
-     쉼 → 말한 시간 T → 원화자 빠르기 → 한국어 목표 음절 수를 잰다.
-  ② 고쳐 쓰기 (Claude 1번): 너무 긴 줄('줄이기')과 중간에 쉬는 줄('쉼 맞추기')만 후보 2개(short, fit)를 받는다.
+     쉼 → 말한 시간 T → 원화자 빠르기 → 한국어 목표 음절 수를 잽니다.
+  ② 고쳐 쓰기 (Claude 1번): 너무 긴 줄('줄이기')과 중간에 쉬는 줄('쉼 맞추기')만 후보 2개(short, fit)를 받습니다.
   ③ 고르기 (로컬): 뜻 점수(COMET-QE)가 1차보다 많이 떨어지지 않고, 1차보다 길지 않고, 말투가 같은 후보 중
      목표에 가장 가까운 것. 1차보다 나아지지 않으면 1차 그대로.
-  ④ TTS 용 글: 쉼 표시(/)를 쉼표로 바꾼다 (한국어로 끊으면 어색한 자리는 띄어쓰기만).
+  ④ TTS 용 글: 쉼 표시(/)를 쉼표로 바꿉니다 (한국어로 끊으면 어색한 자리는 띄어쓰기만).
 
+
+<부르는 방법 정리>
 코드에서:
     from pipeline.translate.rhythm import run_rhythm
     rows2, log2 = run_rhythm(llm, rows, "work/s2_asr/whisperx.json", "vocals.wav", context=context_from_log(log))
@@ -108,7 +112,7 @@ def _read(p) -> Any:
 
 def load_words(words) -> list[dict]:
     """낱말 시각 → [{start, end, text, words:[{w, start, end}]}] (초). 팀 whisperx.json({start,end,word}, 초)과
-    01_asr.json({w,start_ms,end_ms}, 밀리초) 둘 다 받는다. 시각이 없는 낱말은 뺀다."""
+    01_asr.json({w,start_ms,end_ms}, 밀리초) 둘 다 받습니다. 시각이 없는 낱말은 뺍니다."""
     segs = _read(words)
     segs = segs.get("segments", segs) if isinstance(segs, dict) else segs
     out = []
@@ -209,7 +213,7 @@ def _silent_runs(db, a, b, min_len):
 
 
 def measure(rows: list[dict], words, vocals_wav, key: str) -> dict:
-    """줄마다 쉼·말한 시간·빠르기·목표 음절·할 일(줄이기/쉼 맞추기/그대로)을 잰다. API 없음."""
+    """줄마다 쉼·말한 시간·빠르기·목표 음절·할 일(줄이기/쉼 맞추기/그대로)을 잽니다. API 없음."""
     if not rows:
         return {"lang": "en", "speaker_avg_sps": 0.0, "lines": []}
     import librosa
@@ -278,7 +282,7 @@ SLOT_TOL = 0.6   # [설정] slot 파일 낱말이 번역 줄 시간 밖으로 �
 
 
 def _slot_words(slot) -> tuple[list[dict], dict]:
-    """slot 파일 낱말 목록(구간 번호·쉼 표시 포함)과 구간별 slot 값. 쉼 자리는 파일의 pauses 목록을 그대로 따른다."""
+    """slot 파일 낱말 목록(구간 번호·쉼 표시 포함)과 구간별 slot 값. 쉼 자리는 파일의 pauses 목록을 그대로 따릅니다."""
     words, segs = [], {}
     for si, s in enumerate(_read(slot).get("segments") or []):
         sl = s.get("slot") or {}
@@ -298,15 +302,15 @@ def _slot_words(slot) -> tuple[list[dict], dict]:
 
 
 def measure_slot(rows: list[dict], slot, key: str, vocals_wav=None) -> dict:
-    """measure 와 같은 모양으로, 목표 음절·쉼·할 일을 01_asr_slot.json 의 값(syl_target·syl_max·speech_ms·pauses)으로 정한다.
-    API·오디오 없음. 계산식 숫자는 코드에 두지 않고 파일 값을 읽는다.
+    """measure 와 같은 모양으로, 목표 음절·쉼·할 일을 01_asr_slot.json 의 값(syl_target·syl_max·speech_ms·pauses)으로 정합니다.
+    API·오디오 없음. 계산식 숫자는 코드에 두지 않고 파일 값을 읽습니다.
 
-    번역 줄이 slot 구간과 1:1 이면 그 구간의 syl_target·syl_max 가 그대로 들어간다. 나뉜 자리가 다르면 낱말을 가장 가까운
-    번역 줄에 붙이고, 구간 값을 그 줄이 차지하는 말한 시간 비율만큼 나눠 더한다. 말한 시간 = 낱말 길이 + 쉼(pauses)이 아닌 틈.
-    낱말이 없는 줄은 줄 시간 × 파일 전체 평균 비율(음절/말한 시간)로 정한다.
+    번역 줄이 slot 구간과 1:1 이면 그 구간의 syl_target·syl_max 가 그대로 들어갑니다. 나뉜 자리가 다르면 낱말을 가장 가까운
+    번역 줄에 붙이고, 구간 값을 그 줄이 차지하는 말한 시간 비율만큼 나눠 더합니다. 말한 시간 = 낱말 길이 + 쉼(pauses)이 아닌 틈.
+    낱말이 없는 줄은 줄 시간 × 파일 전체 평균 비율(음절/말한 시간)로 정합니다.
     쉼표(/) 자리 = 파일 pauses 중 KEEP 초 이상이고 머뭇거림이 아닌 곳. vocals_wav 를 주면 그중 목소리도 실제로
-    멈춘 곳(KEEP 초 이상 조용한 구간이 그 틈 ±0.2초 안에 있음)만 남긴다 (낱말 시각만으로 찍힌 쉼을 거름).
-    줄이기 = 1차 음절이 최대(syl_max)보다 많을 때. slot 값에는 화자 빠르기 조정이 없어서 빠르기는 '보통'으로 둔다."""
+    멈춘 곳(KEEP 초 이상 조용한 구간이 그 틈 ±0.2초 안에 있음)만 남깁니다 (낱말 시각만으로 찍힌 쉼을 거름).
+    줄이기 = 1차 음절이 최대(syl_max)보다 많을 때. slot 값에는 화자 빠르기 조정이 없어서 빠르기는 '보통'으로 둡니다."""
     if not rows:
         return {"lang": "en", "speaker_avg_sps": None, "ruler": "slot", "lines": []}
     allw, segs = _slot_words(slot)
@@ -413,7 +417,7 @@ def last_json_array(text: str, required_keys: tuple[str, ...] | list[str] | None
 
 
 def context_from_log(log: dict) -> str:
-    """translator.run 기록에서 번역단의 맥락 분석(응답의 1번 섹션)을 꺼낸다 (translator.translate 와 같은 방법)."""
+    """translator.run 기록에서 번역단의 맥락 분석(응답의 1번 섹션)을 꺼냅니다 (translator.translate 와 같은 방법)."""
     if "context" in log:
         return log["context"]
     for c in log.get("calls", []):
@@ -499,7 +503,7 @@ _FORMALITY_HEAD_RE = re.compile(r"(?:1-4[.)]|Formality|Speech[-\s]levels?)", re.
 
 
 def key_terms(context: str) -> list[str]:
-    """1차 번역가가 맥락 분석 1-3(이름·용어 목록)에 적어 둔 한국어 고유명사/핵심어 표기를 꺼낸다."""
+    """1차 번역가가 맥락 분석 1-3(이름·용어 목록)에 적어 둔 한국어 고유명사/핵심어 표기를 꺼냅니다."""
     all_lines = context.splitlines()
     start_idx = next((i for i, ln in enumerate(all_lines) if _LEXICAL_HEAD_RE.search(ln)), None)
     if start_idx is not None:
@@ -527,7 +531,7 @@ def key_terms(context: str) -> list[str]:
 
 
 def must_keep(ko_1st: str, terms: list[str]) -> list[str]:
-    """1차 줄에 있는 핵심어 (이름·용어 목록의 표기 + 숫자 표현). 후보에서 하나라도 빠지면 탈락시킨다.
+    """1차 줄에 있는 핵심어 (이름·용어 목록의 표기 + 숫자 표현). 후보에서 하나라도 빠지면 탈락시킵니다.
     [실험] 아폴로 4편에서 보정 후보가 "아폴로 십일 호" 를 통째로 지웠는데 뜻 점수(COMET-QE)는 이를 못 거름."""
     flat = re.sub(r"\s", "", ko_1st)
     found = [t for t in terms if re.sub(r"\s", "", t) in flat]
@@ -579,7 +583,7 @@ _AUX_HEAD = re.compile(
 
 def for_tts(t: str) -> str:
     """쉼 표시(/) 자리를 쉼표로. 이미 문장부호가 있으면 / 만 지움.
-    팀 dubsel 은 쉼표·연결어미로 끝나는 어절에서 덩어리를 우선 자르고, 덩어리 사이를 원문 쉼 시각에 둔다.
+    팀 dubsel 은 쉼표·연결어미로 끝나는 어절에서 덩어리를 우선 자르고, 덩어리 사이를 원문 쉼 시각에 둡니다.
     [실험] 한국어로 끊으면 어색한 자리는 쉼표 없이 띄어쓰기만:
       관형격 '-의' 뒤, 목적격 '-을/-를' 뒤("말을, 건네며" ✗), 보조용언 앞("하고 / 나면" ✗)."""
     t = re.sub(r"^\s*/\s*|\s*/\s*$", "", str(t or "").strip())
@@ -622,9 +626,9 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
     words: 낱말 시각 (work/s2_asr/whisperx.json 경로나 그 내용). vocals_wav: 분리된 목소리.
     돌려주는 줄: translation_ko 는 TTS 에 넘길 최종 글(쉼표 포함), translation_ko_1st 는 1차, translation_ko_pauses 는
     쉼 표시(/) 글(바뀐 줄만), rhythm 은 이 줄의 빠르기·목표·선택 결과.
-    mock=True 면 API·뜻 검사 없이 흐름만 확인한다(결과를 쓰지 말 것).
-    response 를 주면 Claude 를 부르지 않고 그 답(예전 기록의 response)으로 다시 고른다 (고르기 규칙만 바꿨을 때, 비용 0).
-    slot 에 01_asr_slot.json (경로나 내용)을 주면 목표 음절·줄이기 판단을 그 파일 값(syl_target·syl_max)으로 한다. 없으면 measure 그대로.
+    mock=True 면 API·뜻 검사 없이 흐름만 확인합니다(결과를 쓰지 말 것).
+    response 를 주면 Claude 를 부르지 않고 그 답(예전 기록의 response)으로 다시 고릅니다 (고르기 규칙만 바꿨을 때, 비용 0).
+    slot 에 01_asr_slot.json (경로나 내용)을 주면 목표 음절·줄이기 판단을 그 파일 값(syl_target·syl_max)으로 합니다. 없으면 measure 그대로.
     slot_pauses: "slot"(기본)이면 쉼표 자리도 파일의 pauses(KEEP 초 이상, 머뭇거림 제외), "audio" 면 소리 분석(measure_mix)."""
     from pipeline.translate.translator import find_source_key   # 원문 칸 이름 찾기는 1차와 같게
 

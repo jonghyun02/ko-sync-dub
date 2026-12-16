@@ -1,5 +1,7 @@
-"""더빙 파이프라인 단계(구조도 순서). 서버의 작업 그래프(server/job_graph.py)가 단계마다 부른다.
+"""더빙 파이프라인 단계입니다(구조도 순서). 서버의 작업 실행기(server/worker.py)가 단계마다 부릅니다.
 
+
+<단계별 파일 정리>
     media.py        ffmpeg 로 소리와 무음 영상 나누기
     separate.py     Mel-Band RoFormer 목소리·배경음 분리 (앞단 환경에서 실행)
     transcribe.py   WhisperX large-v3-turbo 전사 + 낱말 단위 정렬, 참고 목소리 고르기 (앞단 환경에서 실행)

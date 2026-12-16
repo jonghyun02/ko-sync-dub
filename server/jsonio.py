@@ -1,7 +1,7 @@
 """서버와 worker 가 같이 쓰는 JSON 파일 읽기·쓰기.
 
-Windows 에서는 다른 쪽이 파일을 열어 둔 순간 os.replace 가 PermissionError(WinError 5)를 낸다.
-진행 파일은 1.5초마다 읽히므로 짧게 다시 시도한다.
+Windows 에서는 다른 쪽이 파일을 열어 둔 순간 os.replace 가 PermissionError(WinError 5)를 냅니다.
+진행 파일은 1.5초마다 읽히므로 짧게 다시 시도합니다.
 """
 
 from __future__ import annotations
@@ -14,7 +14,7 @@ from pathlib import Path
 
 
 def replace_file_retry(src: Path, dst: Path, attempts: int = 40, delay: float = 0.05) -> None:
-    """Windows 에서 다른 쪽이 파일을 잠깐 열어 둔 동안 os.replace 를 짧게 재시도한다."""
+    """Windows 에서 다른 쪽이 파일을 잠깐 열어 둔 동안 os.replace 를 짧게 재시도합니다."""
     for _ in range(max(1, attempts)):
         try:
             os.replace(src, dst)

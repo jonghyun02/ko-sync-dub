@@ -1,7 +1,7 @@
 #!/bin/sh
 # front conda 환경의 파이썬(서버가 DUBAPP_FRONT_PY 로 부름: pipeline/separate.py·transcribe.py).
 # WhisperX(ctranslate2)가 이 환경(torch 2.8 cu128)의 cuBLAS·cuDNN 을 찾도록 nvidia 라이브러리 경로를 앞에 붙이고
-# 다른 conda 환경 경로만 제거한다(호스트·런타임 주입 경로는 보존).
+# 다른 conda 환경 경로만 제거합니다(호스트·런타임 주입 경로는 보존).
 ENV_DIR=/opt/conda/envs/front
 LIBS=""
 for d in "$ENV_DIR"/lib/python*/site-packages/nvidia/*/lib; do
