@@ -1,8 +1,0 @@
-# 더빙 파이프라인(pipeline/)이 서버 환경(dub)에서 쓰는 패키지 목록. 실제 설치는 판을 고정한 docker/conda/dub-requirements.txt 로 합니다.
-# 분리·받아쓰기(front-requirements.txt)와 목소리 합성(moss-requirements.txt)은 torch 판이 달라 따로 만든 conda 환경에서 돕니다.
-
-torch
-numpy
-anthropic>=1.0.0,<2.0.0
-soundfile
-librosa
