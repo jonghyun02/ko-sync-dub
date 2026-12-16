@@ -20,31 +20,37 @@ end note
 worker.py 가 단계를 순서대로 실행;
 note right
   끝난 단계는 건너뛰고 이어 하기
-  환경 넷: dub · front · moss · viddub
+  환경 다섯: dub · front · dubsel · moss · viddub
 end note
 :받기: yt-dlp 다운로드 + 구간 자르기;
 :분리: Mel-Band RoFormer (front)
-목소리 · 배경음;
-:전사: WhisperX large-v3-turbo (front)
-원본 소리 + 낱말 단위 정렬;
+목소리 · 배경음
++ htdemucs 목소리 (dubsel 용);
 note right
-  분리한 목소리 → 참고 음성
-  분리한 배경음 → 섞기
+  RoFormer 목소리 → 참고 음성
+  RoFormer 배경음 → 섞기
+  htdemucs 목소리 → dubsel
 end note
-:번역단: 대본 전체를 한 번에 번역\n(긴 대본은 구간을 나눔)
+:전사: WhisperX large-v3-turbo (front)
+원본 소리 + 낱말 단위 정렬
+→ 칸 정보 (말한 시간 · 쉼 자리 · 음절 수);
+:번역단: 대본 전체를 한 번에 번역
+(긴 대본은 구간을 나눔)
 (줄마다 목표 음절 수에 가깝게);
 note right
   Claude API, Haiku 5.5 (추론 끔)
 end note
 :검사단: CED 오류 줄 찾기 → CETC 유형 확인
 → 둘 다 오류라고 본 줄만 수정;
-note right #EEEEEE
-  <b>별도 실행 모듈 (자동 실행 안 됨)</b>
-  rhythm: 말한 시간 · 쉼에 맞춰 고쳐 쓰기
-  dubsel: 원본 쉼 자리에서 덩어리로 나누기
+:dubsel: 덩어리 나누기 (dubsel)
+원본 쉼 자리에서 덩어리로 나누고
+덩어리마다 시작 시점 · 목표 길이에 맞춰 고쳐 쓰기;
+note right
+  Gemini (바꿔 쓰기) · CometKiwi (의미 검사)
+  덩어리 하나 = 목소리 한 줄
 end note
 :목소리: MOSS-TTS 4B (moss)
-확정 대본 + 원래 화자 목소리 복제;
+덩어리 대본 + 원래 화자 목소리 복제;
 :섞기 (CPU)
 48kHz 배치 · 음량 정규화
 배경음 더킹;
