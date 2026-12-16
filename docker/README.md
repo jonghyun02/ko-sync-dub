@@ -80,7 +80,7 @@ conda activate latentsync             # 입모양 쪽 환경
   docker compose -f compose.yaml -f compose.tailscale.yaml up -d
 
   # 2) 처음 한 번 로그인 (.env 에 태그 없는 TS_AUTHKEY 를 넣지 않은 경우)
-  docker compose -f compose.yaml -f compose.tailscale.yaml exec tailscale tailscale up
+  docker compose -f compose.yaml -f compose.tailscale.yaml exec tailscale tailscale up --accept-dns=false
 
   # 3) 노트북 접속 주소 확인 ('[Tailscale] 계정 ...' 아래 MagicDNS 주소와 /extension.zip 안내 출력)
   docker compose -f compose.yaml -f compose.tailscale.yaml logs -f dub

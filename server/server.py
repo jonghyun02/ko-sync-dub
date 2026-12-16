@@ -921,7 +921,7 @@ def remote_notice() -> None:
         first = names[0] if ":" not in names[0] else f"[{names[0]}]"
         print(f"    노트북 크롬에서 http://{first}:{PORT}/extension.zip 를 받아 압축을 풀어 확장으로 올리면 이 PC 로 연결됩니다.")
     else:
-        hint = (" (.env 에 태그 없는 TS_AUTHKEY 를 넣거나 `docker compose -f compose.yaml -f compose.tailscale.yaml exec tailscale tailscale up`)"
+        hint = (" (.env 에 태그 없는 TS_AUTHKEY 를 넣거나 `docker compose -f compose.yaml -f compose.tailscale.yaml exec tailscale tailscale up --accept-dns=false`)"
                 if SIDECAR else "")
         print(f"[Tailscale] 아직 연결 전입니다({ts['error'] or '로그인 필요'}). 로그인하면 1분 안에 노트북에서도 쓸 수 있습니다"
               f"(서버를 다시 켤 필요 없음){hint}.")
