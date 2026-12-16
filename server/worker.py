@@ -411,6 +411,24 @@ def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
     save_manifest(work, "asr", manifest)
     st["ref_wav"] = str(ref)
     st["segments"] = len(manifest)
+    prog.update(0.9, "칸 정보(말한 시간·쉼 자리·음절 수) 만드는 중")
+    make_slot(work, st)
+
+
+def make_slot(work: Path, st: dict) -> None:
+    """받아쓰기 결과(s2_asr/whisperx.json)와 분리한 목소리로 dubsel 칸 정보 s2_asr/01_asr_slot.json 을 만듭니다
+    (pipeline/dubsel/dubsel_service/integration/make_slot.py, 앞단 환경). 음성 검출(silero-vad)은 CPU 로 돕니다."""
+    from config import FRONT_PY, SLOT_SCRIPT
+
+    out = work / "s2_asr" / "01_asr_slot.json"
+    out.unlink(missing_ok=True)  # 지난 결과가 남아 성공처럼 보이지 않게
+    cmd = [str(FRONT_PY), "-X", "utf8", "-u", str(SLOT_SCRIPT),
+           "--whisperx", str((work / "s2_asr" / "whisperx.json").resolve()),
+           "--vocals", str(Path(st["vocals_wav"]).resolve()), "--out", str(out.resolve())]
+    rc = run_streaming(cmd, env=_non_llm_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))
+    if rc != 0 or not out.is_file():
+        raise StageError(f"칸 정보(s2_asr/01_asr_slot.json) 만들기가 실패했습니다(exit {rc}). 로그를 확인하세요.")
+    st["asr_slot"] = str(out)
 
 
 # 번역 단계 안의 진행 표시: 번역단이 대본 전체를 한 번에 옮기는 데 시간이 가장 오래 걸립니다

@@ -16,3 +16,6 @@ transformers==4.57.6
 pandas==3.1.2
 numpy==2.4.6
 nltk==3.10.4
+# 칸 정보(dubsel make_slot.py): 계약 파일 검사(pydantic)와 음성 검출(silero-vad)
+pydantic==2.14.4
+silero-vad==6.3

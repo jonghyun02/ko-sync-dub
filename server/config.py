@@ -106,13 +106,16 @@ VIDDUB_SCRIPT = VIDDUB_DIR / "scripts" / "infer_shots.py"
 FRONT_PY = _repo_path_preserve_symlink(_env_str("DUBAPP_FRONT_PY", "/usr/local/bin/front-python"))
 SEPARATE_SCRIPT = PIPELINE_DIR / "separate.py"
 ASR_SCRIPT = PIPELINE_DIR / "transcribe.py"
+# 받아쓰기 직후 칸 정보(01_asr_slot.json: 문장마다 말한 시간·쉼 자리·한국어 음절 수 범위)를 만드는 dubsel 도구. 앞단 환경에서 돕니다
+SLOT_SCRIPT = PIPELINE_DIR / "dubsel" / "dubsel_service" / "integration" / "make_slot.py"
 # RoFormer 모델 파일을 받아 두는 곳(처음 분리할 때 약 0.9GB 받음)
 SEPARATOR_MODEL_DIR = _repo_path(_env_str("DUBAPP_SEPARATOR_MODELS", str(REPO_DIR / "models" / "audio-separator")))
 
 
 def front_missing() -> list[str]:
     """분리·받아쓰기에 필요한데 없는 것(없으면 그 단계에서 멈춤)."""
-    need = {"앞단 환경 파이썬": FRONT_PY, "분리 도구": SEPARATE_SCRIPT, "받아쓰기 도구": ASR_SCRIPT}
+    need = {"앞단 환경 파이썬": FRONT_PY, "분리 도구": SEPARATE_SCRIPT, "받아쓰기 도구": ASR_SCRIPT,
+            "칸 정보 도구": SLOT_SCRIPT}
     return [f"{name}: {path}" for name, path in need.items() if not Path(path).exists()]
 
 
