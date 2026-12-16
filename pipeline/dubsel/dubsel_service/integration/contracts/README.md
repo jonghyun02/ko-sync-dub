@@ -8,7 +8,7 @@
 |---|---|---|---|
 | `media_info.json` | `pstts.media_info.v1` (이 폴더) | 본인(F-S0) | 본인(K01), B |
 | `01_asr.json` | `pstts.asr.v1` (dubsel) | 본인(F-S9) | 본인(K01, D1), A(참고) |
-| `01_asr_slot.json` | `pstts.asr.v1` + `slot`·`slot_meta` (`01_asr_slot.v1.schema.json`, 이 폴더) | 본인(Ha_v1, 입력 신호; integration/make_slot.py) | A(1차 번역) |
+| `01_asr_slot.json` | `pstts.asr.v1` + `slot`·`slot_meta` (`01_asr_slot.v1.schema.json`, 이 폴더) | 본인(Ha_v1, 입력 신호; integration/make_slot.py `--asr`·`--whisperx`) | A(1차 번역) |
 | `audio/vocals_16k.wav` | — (wav) | 본인(F-S9) | 본인(D1) |
 | `audio/bgm_48k.wav` | — (wav) | 본인(F-S2) | B |
 | `audio/vocals_48k.wav` (= enhanced_48k.wav 복사) | — (wav) | 본인(PACK_B) | B(음량 기준) |

@@ -1,15 +1,22 @@
-"""01_asr.json 과 16 kHz 목소리 wav 로 01_asr_slot.json 을 만든다.
+"""받아쓰기 결과와 16 kHz 목소리 wav 로 01_asr_slot.json 을 만든다.
 
 구간마다 `slot`(말하는 시간, 쉼 목록, 한국어 음절 수 목표·하한·상한, 쉼 표시 원문)을 붙이고 맨 위에 `slot_meta` 를 둔다.
 쉼과 말하는 시간은 dubsel 의 C1(음성 검출 + 쉼 덩어리)과 같은 함수로 구하고, 설정은 config/default.yaml 에서
 c1 블록만 integration/config/service.yaml 값으로 바꿔 쓴다.
 
+입력은 둘 중 하나:
+  --asr 01_asr.json          dubsel 01 형식
+  --whisperx whisperx.json   팀 서버 받아쓰기({"segments":[{start,end,text,words:[{start,end,word}]}]}, 시각은 초, 화자 없음)
+
 사용: python make_slot.py --asr 01_asr.json --vocals vocals_16k.wav --out 01_asr_slot.json
+      python make_slot.py --whisperx whisperx.json --vocals vocals.wav --out 01_asr_slot.json
 """
 import argparse
 import json
 import math
+import os
 import sys
+import tempfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]          # dubsel_service/
@@ -85,11 +92,49 @@ def segment_slot(seg, wav, cfg, per_syl, counts):
     return slot
 
 
-def make_slot(asr_path, vocals_path):
+def _ms(seconds):
+    """초를 ms 정수로(반올림)."""
+    return round(seconds * 1000)
+
+
+def whisperx_to_asr(whisperx_path, vocals_path):
+    """팀 서버 whisperx.json 을 01_asr.json 형식(dict)으로 바꾼다. 시각이 없는 문장·낱말은 뺀다."""
+    data = json.loads(Path(whisperx_path).read_text(encoding="utf-8"))
+    segments = []
+    for seg in data.get("segments", []):
+        if seg.get("start") is None or seg.get("end") is None:
+            continue
+        words = []
+        for w in seg.get("words", []):
+            if w.get("start") is None or w.get("end") is None:
+                continue
+            words.append({"w": str(w.get("word", "")).strip(), "start_ms": _ms(w["start"]), "end_ms": _ms(w["end"]), "aligned": True})
+        segments.append({"seg_id": f"s{len(segments) + 1:04d}", "speaker_id": "SPK_00", "start_ms": _ms(seg["start"]),
+                         "end_ms": _ms(seg["end"]), "text": seg.get("text", ""), "words": words})
+    return {"schema": "pstts.asr.v1", "clip_id": "clip", "sample_rate": 16000, "vocals_path": Path(vocals_path).name,
+            "segments": segments}
+
+
+def make_slot(asr_path, vocals_path, whisperx_path=None, save_asr=None):
     cfg = make_config()
     per_syl = ms_per_syllable(cfg)
-    raw = json.loads(Path(asr_path).read_text(encoding="utf-8"))
-    asr = adapters.load_asr(asr_path)
+    tmp = None
+    if whisperx_path is not None:
+        raw = whisperx_to_asr(whisperx_path, vocals_path)
+        if save_asr is not None:
+            Path(save_asr).parent.mkdir(parents=True, exist_ok=True)
+            Path(save_asr).write_text(json.dumps(raw, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
+        fd, tmp = tempfile.mkstemp(suffix=".json")
+        os.close(fd)
+        Path(tmp).write_text(json.dumps(raw, ensure_ascii=False), encoding="utf-8")
+        asr_path = tmp
+    else:
+        raw = json.loads(Path(asr_path).read_text(encoding="utf-8"))
+    try:
+        asr = adapters.load_asr(asr_path)
+    finally:
+        if tmp is not None:
+            os.remove(tmp)
     wav = load_wav_16k(vocals_path)
     counts = {"empty_chunk": 0, "no_speech": 0}
     segments = []
@@ -105,11 +150,14 @@ def make_slot(asr_path, vocals_path):
 
 def main():
     ap = argparse.ArgumentParser(description="01_asr_slot.json 만들기")
-    ap.add_argument("--asr", required=True, help="01_asr.json")
-    ap.add_argument("--vocals", required=True, help="16 kHz 목소리 wav")
+    src = ap.add_mutually_exclusive_group(required=True)
+    src.add_argument("--asr", help="01_asr.json")
+    src.add_argument("--whisperx", help="팀 서버 받아쓰기 whisperx.json")
+    ap.add_argument("--vocals", required=True, help="목소리 wav(표본율 상관없음, 내부에서 16 kHz 로 바꿈)")
     ap.add_argument("--out", required=True, help="출력 01_asr_slot.json")
+    ap.add_argument("--save-asr", default=None, help="(선택) --whisperx 변환 결과 01_asr.json 도 저장")
     a = ap.parse_args()
-    doc, counts = make_slot(a.asr, a.vocals)
+    doc, counts = make_slot(a.asr, a.vocals, whisperx_path=a.whisperx, save_asr=a.save_asr)
     out = Path(a.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     out.write_text(json.dumps(doc, ensure_ascii=False, indent=1) + "\n", encoding="utf-8", newline="\n")
