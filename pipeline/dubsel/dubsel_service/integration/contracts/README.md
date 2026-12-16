@@ -1,5 +1,7 @@
 # 파일 계약 표
 
+> main 에는 입력단(F-*)·`run_e2e.py`·`pack_a.py`·`pack_b.py` 와 그 결과(`handoff_A/B`, `b_return/`, `e2e_summary.json`, `run_cost.json`)가 없다. 서버가 쓰는 것은 `01_asr_slot`·`refs`·`04`·`05` 와 검사기 `check.py` 의 `contract_report` 뿐이다. 아래는 팀원 원문 그대로다.
+
 - 스키마: JSON Schema draft 2020-12. `schema` 필드는 `const: "pstts.<이름>.v1"`. 추가 필드 허용(`additionalProperties` 미지정). 모든 `*_ms` 는 정수 ≥ 0.
 - 같은 폴더의 `*.v1.schema.json` 11개가 이 저장소(H)에서 새로 정의한 계약이다. `01·02·03·04·05` 는 dubsel 이 이미 가진 스키마(`dubsel/io/schemas.py`)를 쓴다(수정 금지).
 - 생산자·소비자 표기: 본인 = 입력단(F) + H 실행 + 검사, A = 1차 번역, B = TTS·렌더·리믹스·출력.

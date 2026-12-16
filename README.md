@@ -17,7 +17,7 @@
 
 전 과정은 작업 실행기(`server/worker.py`)가 단계를 순서대로 돌린다. 멈추지 않고 끝까지 진행하고, 실패하거나 취소한 작업을 다시 시작하면 끝난 단계는 건너뛴다.
 
-번역 단계는 Claude API 를 쓴다(`.env` 의 `ANTHROPIC_API_KEY`, 모델 `claude-haiku-5-5`). 키가 없으면 'API 키가 없습니다'를 띄운다. dubsel 단계는 `.env` 의 `GEMINI_API_KEY` 와 `HF_TOKEN`(CometKiwi 모델 약관 동의 후 받기, 컨테이너를 켤 때 미리 받음)을 쓴다. 둘 중 하나가 없거나 dubsel 이 실패·시간 초과(기본 30분)되면 원래 번역으로 목소리를 만들고 사이드 패널에 경고를 띄운다. 자세한 구조는 [server/README.md](server/README.md) 의 "구조".
+번역 단계는 Claude API 를 쓴다(`.env` 의 `ANTHROPIC_API_KEY`, 모델 `claude-haiku-5-5`). 키가 없으면 'API 키가 없습니다'를 띄운다. dubsel 단계는 `.env` 의 `GEMINI_API_KEY` 와 `HF_TOKEN`(CometKiwi 모델 약관 동의 후 받기, 컨테이너를 켤 때 미리 받음)을 쓴다. `GEMINI_API_KEY` 가 없거나, `HF_TOKEN` 이 없어 CometKiwi 를 받지 못했거나, dubsel 이 실패·시간 초과(기본 30분)되면 원래 번역으로 목소리를 만들고 사이드 패널에 경고를 띄운다. 자세한 구조는 [server/README.md](server/README.md) 의 "구조".
 
 ## 폴더
 
@@ -40,7 +40,7 @@
 |---|---|---|
 | `ANTHROPIC_API_KEY` | 번역(Claude Haiku 5.5) | 작업이 멈춤(꼭 필요) |
 | `GEMINI_API_KEY` | dubsel 의 길이 맞춰 바꿔 쓰기 | dubsel 을 건너뛰고 원래 번역으로 더빙 |
-| `HF_TOKEN` | dubsel 의 의미 검사 모델 [CometKiwi](https://huggingface.co/Unbabel/wmt22-cometkiwi-da)(그 페이지에서 약관 동의한 계정의 토큰) | dubsel 을 건너뛰고 원래 번역으로 더빙 |
+| `HF_TOKEN` | dubsel 의 의미 검사 모델 [CometKiwi](https://huggingface.co/Unbabel/wmt22-cometkiwi-da)를 받을 때(그 페이지에서 약관 동의한 계정의 토큰) | 모델을 아직 받지 않았으면 dubsel 이 실패해 원래 번역으로 더빙(한 번 받아 두면 없어도 됨) |
 
 ### 처음 한 번 (이 순서대로 입력)
 
@@ -59,7 +59,7 @@ notepad .env
 # 4. 이미지 받기(또는 직접 빌드: docker compose build, 약 30~60분)
 docker compose pull
 
-# 5. 서버 켜기(첫 실행은 모든 모델 약 44.5GB 를 받은 뒤 뜸)
+# 5. 서버 켜기(첫 실행은 모든 모델 약 45GB 이상을 받은 뒤 뜸)
 docker compose up -d
 
 # 6. 준비 확인: 로그에 '더빙 서버 준비'가 나오면 Ctrl+C 로 빠져나옴(docker compose ps 가 healthy 여도 됨)
@@ -82,7 +82,7 @@ docker compose down       # 끄기(결과 영상과 받은 모델은 남음)
 
 유튜브 받기가 403 등으로 실패하면 yt-dlp 가 낡은 것이다. `docker compose exec dub python -m pip install -U yt-dlp` 로 올린 뒤 다시 시도한다(컨테이너를 지우면 이미지의 판으로 돌아감).
 
-`docker compose ps` 가 `unhealthy` 면 `docker compose logs dub` 와 `curl http://127.0.0.1:8765/api/health` 의 `error` 를 본다(작업 실행 루프가 멈췄거나 작업 폴더 남은 공간이 2GB 보다 적을 때).
+`docker compose ps` 가 `unhealthy` 면 `docker compose logs dub` 와 `curl http://127.0.0.1:8765/api/health`(`DUB_PORT` 를 바꿨으면 그 포트)의 `error` 를 본다. 작업 실행 루프가 멈췄거나, 작업 폴더 남은 공간이 2GB 보다 적거나, 작업 폴더를 확인하거나 쓸 수 없을 때 이렇게 된다.
 
 막힐 때와 그 밖의 명령은 [docker/README.md](docker/README.md).
 

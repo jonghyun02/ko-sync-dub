@@ -44,12 +44,12 @@ LLM 은 번역(Claude)과 dubsel 의 길이 맞춰 바꿔 쓰기(Gemini)에 쓴�
 - **LLM**: Claude API(Anthropic SDK). 번역 모델은 `DUBAPP_CLAUDE_MODEL` 로 바꾼다. 번역은 답 글에서 마지막 JSON 배열을 읽는다.
 - **이어 하기**: 작업은 멈추지 않고 끝까지 돈다. 실패하거나 취소한 작업을 다시 시작하면 처음부터 돌되 끝난 단계는 `state.json` 의 `done` 으로 건너뛴다.
 - **입모양(VidDub 2스텝)**: 원본을 25fps 로 바꾸고, 배경음을 뺀 더빙 목소리로 VidDub 환경의 `scripts/infer_shots.py` 를 띄운다. 화면이 바뀌는 곳에서 장면을 나눠 장면마다 얼굴을 추적한다. 다시 그릴 범위(마스크)는 VidDub 학습 때처럼 81프레임마다 새로 잡아 옷과 배경으로 번지지 않게 하고, 원본 턱과 생성한 턱을 모두 감싼 바깥에서 두 화면의 차이가 가장 작은 길을 따라 잘라 붙인다. 얼굴이 잡히지 않은 프레임은 원본 그대로 둔다. 공개 모델의 스텝 수는 2로 고정이다.
-- **분리·받아쓰기(앞단 환경)**: `pipeline/separate.py`(Mel-Band RoFormer, audio-separator)와 `pipeline/transcribe.py`(WhisperX large-v3-turbo float16, 이어서 wav2vec2 낱말 정렬)를 앞단 환경 파이썬(`DUBAPP_FRONT_PY`, torch 2.8)으로 띄운다. 받아쓰기는 분리 전 원본 소리로 한다(공식 자막 기준 측정을 원본 소리로 했음). 정렬된 문장 시각으로 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과 목표 음절 수(x 4.9)를 정하고, 분리한 목소리에서 SNR 이 가장 높은 문장을 참고 목소리로 자른다.
+- **분리·받아쓰기(앞단 환경)**: `pipeline/separate.py`(Mel-Band RoFormer, audio-separator)와 `pipeline/transcribe.py`(WhisperX large-v3-turbo float16, 이어서 wav2vec2 낱말 정렬)를 앞단 환경 파이썬(`DUBAPP_FRONT_PY`, torch 2.8)으로 띄운다. 받아쓰기는 분리 전 원본 소리로 한다(공식 자막 기준 측정을 원본 소리로 했음). 정렬된 문장 시각으로 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과 목표 음절 수(x 4.9)를 정하고, 분리한 목소리에서 품질 점수(말소리 비율·음량·길이·SNR)가 가장 높은 문장(10초 이하)을 참고 목소리로 자른다.
 - **목소리(MOSS-TTS 4B)**: `pipeline/tts.py` 를 MOSS 환경 파이썬으로 띄운다. 12GB 카드에 언어 모델(bf16 약 7.8GiB)과 소리 코덱을 같이 올리지 않도록 세 번에 나눈다(코덱으로 화자 대표 참고 음성 코드 만들기 → 언어 모델로 대사 생성 → 코덱으로 소리 복원). 기본 참고 전략은 `speaker_first`(화자별 최적 발화 구간 ≤10초로 음색 통일, SHA-256 중복 인코딩 방지)이며 `segment_first` 도 지원한다. 줄 길이는 허용 시간(`allowed_duration_sec`)을 자연 발화 가드와 함께 토큰(초 x 12.5)으로 준다. 생성 캐시(`work/s4_moss/`)는 원본·모델 지문이 바뀌면 통째로 비우고, 세 번 다 빈 소리가 나온 줄은 짧은 무음으로 채운다.
 
 ## 처음 한 번
 
-1. **서버**: 도커로 띄운다. Claude API 키를 `.env` 에 넣고 `docker compose up -d`(자세한 순서는 [docker/README.md](../docker/README.md) 의 "처음 한 번"). 번역이 이 키로 LLM 을 부른다.
+1. **서버**: 도커로 띄운다. `.env` 에 키(Claude 는 꼭, Gemini·Hugging Face 는 dubsel 용)를 넣고 `docker compose up -d`(자세한 순서는 [루트 README](../README.md) 의 "실행").
 2. **크롬 확장 올리기**(0.7.0): 크롬 주소창에 `chrome://extensions` 입력 → 오른쪽 위 **개발자 모드** 켜기 → **압축해제된 확장 프로그램을 로드합니다** → `extension` 폴더 선택.
    확장 파일이 바뀌면 같은 화면에서 이 확장의 **새로고침(↻)** 을 누르고 유튜브 탭도 새로고침한다(누르지 않으면 옛 서비스 워커가 그대로 돌아 사이드 패널이 비어 보일 수 있다).
 
@@ -83,9 +83,13 @@ LLM 은 번역(Claude)과 dubsel 의 길이 맞춰 바꿔 쓰기(Gemini)에 쓴�
 | `.lock`, `owner.json` | 지금 이 폴더를 쓰는 실행기(프로세스 번호·생성 시각·립싱크 여부). 서버를 다시 켜도 돌던 작업을 알아보고, 취소할 때 엉뚱한 프로세스를 끄지 않게 한다 |
 | `work/manifest_<단계>.json` | 문장별 원문·대사(`translated_ko`)·검사단 기록(`cetc`, `translation_before_revision`, `asr_suspect`)·합성 길이 |
 | `work/s3_translate/log.json` | 번역단·검사단에 보낸 프롬프트와 받은 답 전문, 검사 판정(CED·CETC), 토큰·비용 |
+| `work/s3b_dubsel/` | dubsel 에 넘긴 파일(01·refs·04)과 dubsel 결과(`dubsel/05_script_final.json`), 실행 기록(`runs/`) |
+| `work/manifest_translate_seg.json` | dubsel 을 넣기 전 원래(줄 단위) 번역 대본. dubsel 이 실패하면 이 대본으로 목소리를 만든다 |
+| `work/s5_post_mix/` | 섞기 결과와 배경음을 뺀 더빙 목소리(`dub_vocals.wav`) |
 | `work/s6_lipsync/` | 입모양용 더빙 목소리(`dub_vocals.wav`), 합성한 영상(`lipsync_raw.mp4`), 장면별 기록(`lipsync_raw.shots.json`) |
 | `work/s1_preprocess/roformer/` | 분리한 목소리(`vocals.wav`)와 배경음(`no_vocals.wav`) |
-| `work/s2_asr/` | 받아쓰기 결과(`asr.json`: 줄 목록·참고 목소리, `whisperx.json`: 낱말 시각까지 든 정렬 결과) |
+| `work/s1_preprocess/htdemucs/` | dubsel 이 읽는 목소리(`vocals.wav`) |
+| `work/s2_asr/` | 받아쓰기 결과(`asr.json`: 줄 목록·참고 목소리, `whisperx.json`: 낱말 시각까지 든 정렬 결과, `01_asr_slot.json`: dubsel 칸 정보) |
 | `work/s4_moss/` | MOSS-TTS 참고 음성(`vocals_48k.wav`, `ref_global_48k.wav`, `ref_sha_*.pt`, `ref_meta.json`, `ref_*.pt`), 생성 캐시(`gen_*.pt`), 원본 지문(`source.json`) |
 | `work/s4_tts/` | 합성한 줄 소리(`seg_*_raw.wav`), `result.json`(줄마다 생성 파일·대사·길이·참고 방식) |
 | `result.mp4`, `result_ls.mp4` | 결과(립싱크 끔/켬) |
@@ -130,7 +134,7 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 | `DUBAPP_DUBSEL_TIMEOUT` | 1800(초). 넘기면 dubsel 을 끄고 원래 번역으로 진행 |
 | `DUBAPP_DUBSEL_REQUIRED` | 0. 1 이면 dubsel 이 실패할 때 작업을 멈춤 |
 | `DUBAPP_DUBSEL_PY` | `/usr/local/bin/dubsel-python`(conda 환경 dubsel 로 실행, 이미지가 정함) |
-| `DUBAPP_HEALTH_MIN_FREE_MB` | 2048. 작업 폴더 남은 공간이 이보다 적으면 `/api/health` 가 503(unhealthy) |
+| `DUBAPP_HEALTH_MIN_FREE_MB` | 2048. 작업 폴더 남은 공간이 이보다 적으면 `/api/health` 가 503(unhealthy). 실행 루프가 멈췄거나 작업 폴더를 쓸 수 없을 때도 503 |
 | `DUBAPP_CLAUDE_MODEL` | `claude-haiku-5-5`(번역, 추론 끔) |
 | `DUBAPP_JOBS_DIR` | `/data/jobs`(이미지가 정함, 볼륨 `jobs`) |
 | `DUBAPP_MODELS_DIR` | `/data/cache/models`(이미지가 정함, 볼륨 `cache`) |

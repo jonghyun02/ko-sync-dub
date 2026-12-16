@@ -17,9 +17,9 @@ python -X utf8 -m pipeline.dubsel_bridge all --work <work> [--mock] [--allow-moc
 - `apply`: 05 의 덩어리 하나가 TTS 한 줄이 된다(`start_ms` → `start_sec`, `start_ms + target_ms` → `end_sec`, `target_ms` → `allowed_duration_sec`).
   dubsel 이 건너뛴 줄과 번역 실패로 뺀 줄은 원래 줄 그대로 둔다. 원래 대본은 `manifest_translate_seg.json` 에 남기고, 줄마다 `dubsel` 항목에 원래 줄 번호·`seg_id`·덩어리 번호를 적는다.
   `--mock` 결과(배관 시험)는 `--allow-mock` 을 줘야만 넣는다.
-- 키는 저장소 맨 위 `.env` 한 곳에 둔다: `GEMINI_API_KEY`(dubsel 이 직접 찾음), `HF_TOKEN`(`run` 이 읽어 dubsel 에 환경변수로 넘김, 이미 환경변수가 있으면 그 값). `--mock` 이면 둘 다 필요 없다.
+- 키는 저장소 맨 위 `.env` 한 곳에 둔다: `GEMINI_API_KEY`·`HF_TOKEN`(환경변수에 없으면 `run`·실행기가 `.env` 에서 읽어 dubsel 에 환경변수로 넘김, 이미 환경변수가 있으면 그 값). `--mock` 이면 둘 다 필요 없다.
 - 실행기(`server/worker.py`)가 번역 다음 단계 `dubsel` 로 prepare → run → apply 를 돌린다. 실패하거나(키·환경 없음, Gemini·CometKiwi 오류) `DUBAPP_DUBSEL_TIMEOUT`(기본 1800초)을 넘기면 작업을 멈추지 않고 원래 줄 단위 번역으로 목소리를 만들며, 결과 화면(사이드 패널)에 경고를 띄운다. 예전처럼 멈추게 하려면 `DUBAPP_DUBSEL_REQUIRED=1`. dubsel 환경(Python 3.10)은 도커 이미지의 conda 환경 `dubsel`(`docker/conda/dubsel.yml`, `/usr/local/bin/dubsel-python`)이고, 도커 밖에서는 `DUBAPP_DUBSEL_PY`(또는 `DUBSEL_PY`)로 알려 준다.
-- dubsel 이 읽는 목소리(칸 정보·prepare)는 분리 단계에서 htdemucs 로 따로 뽑은 `work/s1_preprocess/htdemucs/vocals.wav` 다(dubsel 설정값이 htdemucs 목소리 기준). TTS 참고 음성·배경음은 RoFormer 결과를 쓴다.
+- dubsel 이 읽는 목소리(칸 정보·prepare)는 분리 단계에서 htdemucs 로 따로 뽑은 `work/s1_preprocess/htdemucs/vocals.wav` 다(dubsel 설정값이 htdemucs 목소리 기준). TTS 참고 음성·배경음은 RoFormer 결과를 쓴다. 서버는 이 목소리를 `prepare` 에 직접 넘긴다. 위 CLI 로 직접 돌릴 때는 `--vocals <work>/s1_preprocess/htdemucs/vocals.wav` 를 줘야 한다(생략하면 RoFormer 목소리를 씀).
 - 받아쓰기 단계 끝에서 `integration/make_slot.py` 로 칸 정보 `work/s2_asr/01_asr_slot.json` 을 만든다(앞단 환경).
 
 # 통합 담당 전달 안내 (2026-12-14, 팀원 원문)
@@ -29,7 +29,7 @@ python -X utf8 -m pipeline.dubsel_bridge all --work <work> [--mock] [--allow-moc
 본인 구간 = 입력단(영상 → 01·refs·음성 분리) + dubsel(01·04 → 05). 앞뒤 구간(번역, TTS·렌더)과는 파일로만 연결됨.
 
 ## 폴더
-- `CONTRACT.md`, `dubsel_service/integration/contracts/` : 연결 규격(필드·단위 ms·규칙), 파일별 생산자·소비자(`README.md`), 경계 파일 스키마 10개, 검사기 `check.py`
+- `CONTRACT.md`, `dubsel_service/integration/contracts/` : 연결 규격(필드·단위 ms·규칙), 파일별 생산자·소비자(`README.md`), 경계 파일 스키마 11개, 검사기 `check.py`
 - `dubsel_service/` : dubsel 실행 일체 — `dubsel/`, `config/`, `requirements/`, `pyproject.toml`, `integration/`(`run_dubsel.py`, `run_e2e.py`, `pack_a.py`, `pack_b.py`, `readmes.py`, `_util.py`, `config/service.yaml`)
 - `dubsel_frontend_v2/` : 입력단 — `frontend/`, `configs/frontend.yaml`, `schemas/`, `notebooks/frontend_v2.ipynb`, `requirements_frontend.txt`
 
