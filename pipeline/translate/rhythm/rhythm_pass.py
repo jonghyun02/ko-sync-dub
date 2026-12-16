@@ -433,6 +433,20 @@ def clean(t: str) -> str:
     return re.sub(r"\s*/\s*", " ", t).strip()
 
 
+_END = re.compile(r"[\s.!?。！？…~\"'”’)\]]*$")
+
+
+def src_breaks(src_marked: str) -> int:
+    """원문이 문장 안에서 끊기는 횟수: 쉼 표시(/)와 문장 안 쉼표류(, ; : — 、 ，；). 같은 자리의 "me, /" 는 한 번."""
+    s = _END.sub("", str(src_marked or ""))
+    return len(re.findall(r"[,;:，、；—]\s*/|[,;:，、；—]|/", s))
+
+
+def ko_commas(t: str) -> int:
+    """한국어 문장 안 쉼표 수 (맨 끝 쉼표는 문장 안 끊김이 아니라서 뺌)."""
+    return len(re.findall(r"[,，]", re.sub(r"[,，\s]+$", "", _END.sub("", str(t or "")))))
+
+
 def _has_bieup_batchim(ch: str) -> bool:
     return "가" <= ch <= "힣" and (ord(ch) - 0xAC00) % 28 == 17
 
@@ -541,11 +555,15 @@ def must_keep(ko_1st: str, terms: list[str]) -> list[str]:
 
 def choose(x: dict, cands: dict[str, str], qe: dict[str, float], must: Sequence[str] = ()) -> tuple[str, str, dict]:
     """(최종 글, 쉼 표시 글, 기록). 조건: 뜻 점수 ≥ 1차-QE_DROP, 1차보다 길지 않음(쉼 맞추기는 +1), 말투 같음,
-    1차의 핵심어(이름·용어·숫자, must)를 모두 지킴."""
+    1차의 핵심어(이름·용어·숫자, must)를 모두 지킴.
+    쉼표는 원문이 끊기는 횟수(1차 쉼표가 더 많으면 그 수)보다 많아지지 않게 합니다: 넘치면 쉼 표시만 버림."""
     rec = {"qe_1st": qe["1차"], "cands": {}, "must_keep": list(must)}
     nslash, lv = x["src_marked"].count(" /"), level(x["ko_1st"])
+    allow = max(src_breaks(x["src_marked"]), ko_commas(x["ko_1st"]))
     for k, t in cands.items():
         if t.count("/") != nslash:          # 쉼 표시 수가 원문과 다르면 표시만 버리고 문장은 씀
+            t = clean(t)
+        elif ko_commas(for_tts(t)) > allow:  # 이미 있던 쉼표 + 새 쉼표로 원문보다 더 자주 끊기면 표시만 버림
             t = clean(t)
         flat = re.sub(r"\s", "", clean(t))
         lost = [m for m in must if re.sub(r"\s", "", m) not in flat]
