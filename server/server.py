@@ -69,7 +69,8 @@ from config import (  # noqa: E402
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import kill_tree, live_owner, new_group_kwargs, process_start_time  # noqa: E402
 from access import DockerGate  # noqa: E402
-from remote import Tailnet, in_tailnet_or_local, tailnet_ip_host  # noqa: E402
+from access import TS_V4, TS_V6, norm_ip  # noqa: E402
+from remote import Tailnet, in_tailnet_or_local  # noqa: E402
 from pages import index_page, page, play_page  # noqa: E402
 import chat_log  # noqa: E402
 import llm  # noqa: E402
@@ -85,7 +86,9 @@ EXIT_LOCKED = 3  # worker: 같은 작업 폴더를 다른 worker 가 잡고 있�
 MEDIA_TOKEN = secrets.token_urlsafe(16)
 GATE = DockerGate(LOOPBACK_PUBLISHED)
 SIDECAR = bool(TAILSCALE_SOCKET)  # compose.tailscale.yaml 로 켰는지
-TAILNET = Tailnet(PORT, socket_path=TAILSCALE_SOCKET)
+# 노트북 접속을 받는지. DUBAPP_REMOTE=0 이면 사이드카로 켜도 Tailnet 을 아예 쓰지 않아(소켓 없음) main 과 같이 이 PC 만 받습니다
+REMOTE = SIDECAR and os.environ.get("DUBAPP_REMOTE", "1") != "0"
+TAILNET = Tailnet(PORT, socket_path=TAILSCALE_SOCKET if REMOTE else "")
 PROXY_HEADERS = (
     "X-Forwarded-For",
     "X-Real-IP",
@@ -98,13 +101,17 @@ _LOG_TOKEN_RE = re.compile(r"([?&]t=)[^&\s\"']+")
 
 
 def client_allowed(addr: str) -> tuple[bool, str]:
-    """요청 IP 허용 여부. 사이드카 모드는 이 PC 자신·Tailscale 대역을 반드시 Tailnet 계정 검사로만 통과시킵니다."""
-    if SIDECAR:
+    """요청 IP 허용 여부. 노트북 접속을 받을 때는 이 PC 자신·Tailscale 대역을 반드시 Tailnet 계정 검사로만 통과시킵니다."""
+    if REMOTE:
         if in_tailnet_or_local(addr):
             return TAILNET.client_ok(addr)
         if LOOPBACK_PUBLISHED:
             return GATE.client_ok(addr)
         return TAILNET.client_ok(addr)
+    if SIDECAR:  # 사이드카 망 안인데 노트북 접속을 껐으면 Tailscale 대역은 받지 않습니다
+        ip = norm_ip(addr)
+        if ip is not None and (ip in TS_V4 or ip in TS_V6):
+            return False, "노트북 접속(DUBAPP_REMOTE)이 꺼져 있습니다."
     return GATE.client_ok(addr)
 
 
@@ -750,8 +757,8 @@ class Handler(BaseHTTPRequestHandler):
             return False
         host = self.headers.get("Host", "")
         # DNS 리바인딩(남의 도메인이 이 PC 주소로 풀리게 하는 수법) 막기
-        # 사이드카 모드는 LocalAPI 로 정확한 MagicDNS·IP 를 알므로 TAILNET.host_ok 만 허용합니다
-        if not (TAILNET.host_ok(host, LOCAL_HOSTS) or (not SIDECAR and tailnet_ip_host(host, PUBLIC_PORT))):
+        # 노트북 접속을 받으면 LocalAPI 로 아는 이 PC 의 MagicDNS 전체 이름·Tailscale 주소만 더 받습니다(꺼져 있으면 main 과 같음)
+        if not TAILNET.host_ok(host, LOCAL_HOSTS):
             self._send_json(403, {"error": "허용하지 않는 Host"})
             return False
         REQ.base = f"http://{host.lower()}"
@@ -776,17 +783,20 @@ class Handler(BaseHTTPRequestHandler):
         assert RUNNER is not None
         if parts == ["api", "health"]:
             problems = RUNNER.health_problems()
-            body = {"ok": not problems, "name": socket.gethostname(), "tailscale": TAILNET.summary(),
-                    "llm": llm.describe(), **RUNNER.snapshot()}
+            body = {"ok": not problems, "name": socket.gethostname(), "llm": llm.describe(), **RUNNER.snapshot()}
+            if REMOTE:
+                body["tailscale"] = TAILNET.summary()
             if problems:  # 컨테이너 healthcheck(curl -f)가 실패로 보게 503. 확장 옵션 화면은 error 를 그대로 보여 줌
                 body.update(error=" ".join(problems), problems=problems)
             return self._send_json(503 if problems else 200, body)
+        if not parts and not REMOTE:
+            return self._send_html(index_page(MEDIA_TOKEN), head)
         if not parts:
             laptop = laptop_base()
             extra = ('<a href="/extension.zip">크롬 확장 받기(이 서버 주소가 들어 있음)</a>'
                      + (f'<div class="meta">노트북(같은 Tailscale 계정)에서는 {html.escape(laptop)} 로 엽니다.</div>' if laptop else ""))
             return self._send_html(index_page(MEDIA_TOKEN, extra), head)
-        if parts == ["extension.zip"]:
+        if parts == ["extension.zip"] and REMOTE:
             if not (EXTENSION_DIR / "manifest.json").is_file():
                 return self._send_json(404, {"error": "확장 폴더가 없습니다(compose.tailscale.yaml 로 켜면 저장소의 extension 폴더를 붙입니다)."})
             base = request_base()
@@ -946,7 +956,7 @@ class RemoteServer(ThreadingHTTPServer):
             # 이미 아는 다른 계정·태그 기기도 여기서 끊습니다(빈 연결을 잔뜩 열어 스레드를 쌓지 못하게, tailscale 은 부르지 않음)
             return not TAILNET.known_other(addr)
         # 사이드카 모드에서 호스트 127.0.0.1 포트로 들어온 이 PC 의 요청(도커 브리지 게이트웨이)도 허용
-        return SIDECAR and LOOPBACK_PUBLISHED and GATE.client_ok(addr)[0]
+        return LOOPBACK_PUBLISHED and GATE.client_ok(addr)[0]
 
     def server_bind(self) -> None:
         # HTTPServer.server_bind 의 getfqdn('::') 는 느려서 건너뜁니다. 재시작 때 TIME_WAIT 소켓 때문에 EADDRINUSE 가 나지 않게 SO_REUSEADDR 를 켭니다.
@@ -998,7 +1008,7 @@ def main() -> None:
     RUNNER = JobRunner()
     # Tailscale 사이드카로 켰으면 모든 주소에서 듣습니다(누가 보냈는지는 요청마다 Handler._allowed 가 봅니다).
     # 아직 로그인 전이어도 이렇게 열어 두면 로그인한 뒤 서버를 다시 켜지 않아도 됩니다.
-    remote = SIDECAR and os.environ.get("DUBAPP_REMOTE", "1") != "0"
+    remote = REMOTE
     if remote:
         TAILNET.refresh(min_gap=0)
         TAILNET.on_change = remote_notice

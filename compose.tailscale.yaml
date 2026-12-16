@@ -16,10 +16,9 @@ services:
   tailscale:
     image: tailscale/tailscale:stable
     hostname: ${DUB_TS_HOSTNAME:-ko-sync-dub}
-    env_file:
-      - path: .env
-        required: false
     environment:
+      # .env 전체(API 키)를 넘기지 않고 로그인 키만 넘깁니다
+      TS_AUTHKEY: ${TS_AUTHKEY:-}
       TS_STATE_DIR: /var/lib/tailscale
       TS_SOCKET: /var/run/tailscale/tailscaled.sock
       TS_USERSPACE: "false"

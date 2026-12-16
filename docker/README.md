@@ -102,7 +102,9 @@ docker compose logs -f dub
 ```
 
 노트북 크롬에서 로그에 나온 `http://<DUB_TS_HOSTNAME>.<tailnet>.ts.net:8765/extension.zip` 을 받아 압축을 풀어 올리면 설정 없이 바로 이 PC 로 연결된다.
-이미 올린 확장이라면 더빙 창 오른쪽 위 ⚙ 에서 서버 주소를 그 이름으로 바꾼다. 이 PC 에서만 쓰려면 `.env` 의 `COMPOSE_PATH_SEPARATOR`·`COMPOSE_FILE` 두 줄을 지운다.
+이미 올린 확장이라면 더빙 창 오른쪽 위 ⚙ 에서 서버 주소를 그 전체 이름(…ts.net)이나 Tailscale 주소(100.x)로 바꾼다.
+짧은 이름(`ko-sync-dub`)은 공유기의 이름 응답으로 남의 주소에 풀릴 수 있어(DNS 리바인딩) 서버가 받지 않는다.
+`.env` 에 `DUBAPP_REMOTE=0` 을 넣으면 사이드카를 켜도 노트북 접속을 받지 않는다. 사이드카에는 `.env` 중 `TS_AUTHKEY` 만 넘긴다. 이 PC 에서만 쓰려면 `.env` 의 `COMPOSE_PATH_SEPARATOR`·`COMPOSE_FILE` 두 줄을 지운다.
 
 ## 막힐 때
 

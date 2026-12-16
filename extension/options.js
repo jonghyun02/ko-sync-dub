@@ -81,7 +81,7 @@ async function runAction(fn) {
 $('save').addEventListener('click', () => runAction(async () => {
   const text = $('server').value.trim();
   const server = text ? ksdNormServer(text) : null;
-  if (text && !server) return show('주소를 알아볼 수 없어요. 예: ko-sync-dub, 100.101.102.103, http://ko-sync-dub:8765', false);
+  if (text && !server) return show('주소를 알아볼 수 없어요. 예: ko-sync-dub.tail1234.ts.net, 100.101.102.103', false);
   const target = server || (await fallbackServer());
   // 기본 주소(이 PC·server.json)라도 사용자가 크롬 확장 설정에서 권한을 껐을 수 있으므로 항상 확인·요청합니다
   if (!(await ensurePermission(target))) {

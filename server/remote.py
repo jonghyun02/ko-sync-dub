@@ -36,19 +36,8 @@ def split_host(host: str) -> tuple[str, int | None]:
         name, _, port = host.rpartition(":") if host.count(":") == 1 else (host, "", "")
     if not port:
         return name, None
-    # int() 는 '8_765', ' 8765', '+8765' 도 받으므로 숫자만
-    return name, int(port) if re.fullmatch(r"[0-9]{1,5}", port) else -1
-
-
-def tailnet_ip_host(host: str, port: int) -> bool:
-    """Host 가 Tailscale 대역의 '숫자 주소:포트' 인지(일반 도커판에서 tailscale serve --tcp 로 부를 때).
-
-    컨테이너 안에서는 이 PC 의 Tailscale 주소를 알 수 없어 대역만 봅니다. DNS 리바인딩은 도메인 이름으로 오므로
-    숫자 주소만 받으면 막힙니다.
-    """
-    name, p = split_host(host)
-    ip = norm_ip(name)
-    return p == port and ip is not None and (ip in TS_V4 or ip in TS_V6)
+    # int() 는 '8_765', ' 8765', '+8765' 도 받고 '08765' 는 같은 포트의 다른 꼴이라 0 으로 시작하지 않는 숫자만
+    return name, int(port) if re.fullmatch(r"[1-9][0-9]{0,4}", port) else -1
 
 
 def in_tailnet_or_local(addr: str) -> bool:
@@ -133,7 +122,8 @@ class Tailnet:
                     error = "이 기기가 태그된 Tailscale 기기라 원격을 열지 않습니다(사람 계정으로 로그인한 기기여야 함)."
                 else:
                     error = ""
-                    names = {dns, dns.split(".")[0], (me.get("HostName") or "").lower()} - {""}
+                    # MagicDNS 전체 이름만(짧은 이름은 공유기의 LLMNR·mDNS 응답으로 남의 주소에 풀릴 수 있어 DNS 리바인딩에 쓰임)
+                    names = {dns} - {""}
                     self_ips = {str(norm_ip(ip)) for ip in me.get("TailscaleIPs") or [] if norm_ip(ip)}
                     for peer in (st.get("Peer") or {}).values():
                         pid = peer.get("UserID")
@@ -218,7 +208,8 @@ class Tailnet:
         if host.lower() in local_hosts:
             return True
         name, port = split_host(host)
-        if port != self.port or not name:
+        # 이름·주소에 쓰는 글자만('100.64.0.1%x' 같은 영역 표시나 '/' 가 섞인 값이 결과 주소·확장 zip 에 들어가지 않게)
+        if port != self.port or not name or not re.fullmatch(r"[a-z0-9.:-]+", name):
             return False
         ip = norm_ip(name)
         name = str(ip) if ip else name  # IPv6 는 줄여 쓴 꼴이 여러 가지라 맞춰 둡니다

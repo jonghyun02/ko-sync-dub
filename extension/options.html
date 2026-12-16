@@ -27,10 +27,10 @@
   <div class="wrap">
     <h1>더빙 서버 설정</h1>
     <p class="lead">더빙을 실제로 돌리는 PC 를 고릅니다. 노트북에서 쓸 때는 두 기기 모두 같은 계정으로 Tailscale 에 로그인하고,
-      여기에 데스크톱의 Tailscale 이름이나 주소를 넣습니다.</p>
+      여기에 데스크톱의 Tailscale 전체 이름(…ts.net)이나 주소(100.x)를 넣습니다. 짧은 이름은 서버가 받지 않습니다.</p>
 
     <label class="f" for="server">서버 주소</label>
-    <input id="server" type="text" spellcheck="false" placeholder="예: ko-sync-dub, 100.101.102.103, http://ko-sync-dub.tail1234.ts.net:8765">
+    <input id="server" type="text" spellcheck="false" placeholder="예: ko-sync-dub.tail1234.ts.net, 100.101.102.103">
     <div class="hint">이름이나 주소만 적으면 http, 포트 8765 로 씁니다. 비우면 <span id="fallback"></span> 를 씁니다.</div>
 
     <label class="check"><input id="autoOpen" type="checkbox"> 더빙이 끝나면 결과 화면을 새 탭으로 열기</label>
