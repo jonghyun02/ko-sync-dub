@@ -1,4 +1,0 @@
-# Keeps the cu121 torch that setup.ps1 installs first: any package added later that wants another torch fails
-# instead of silently pulling the CPU build from PyPI. (2.5.1+cu121 satisfies ==2.5.1.)
-torch==2.5.1
-torchvision==0.20.1

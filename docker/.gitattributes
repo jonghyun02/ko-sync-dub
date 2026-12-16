@@ -4,6 +4,6 @@
 *.yml text eol=lf
 *.txt text eol=lf
 *.md text eol=lf
-latentsync-python text eol=lf
+viddub-python text eol=lf
 moss-python text eol=lf
 front-python text eol=lf

@@ -1,0 +1,26 @@
+# VidDub 립싱크 전용 환경(Python 3.11, torch 2.7.1 cu128).
+# LAW1223/VidDub requirements.txt 기반 + Blackwell(sm_120) 대응 cu128 휠.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.7.1+cu128
+torchaudio==2.7.1+cu128
+torchvision==0.22.1+cu128
+accelerate==1.10.1
+decord
+einops
+ftfy
+huggingface-hub
+imageio-ffmpeg
+librosa
+lpips
+mediapipe==0.10.21
+numpy==1.26.4
+opencv-contrib-python-headless==4.11.0.86
+pillow
+python-speech-features
+regex
+pyyaml
+safetensors
+scipy
+soundfile
+transformers==4.56.2
+tqdm

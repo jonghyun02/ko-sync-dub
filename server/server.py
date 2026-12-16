@@ -58,12 +58,11 @@ sys.path.insert(0, str(APP_DIR))
 
 from config import (  # noqa: E402
     BIND, CONTAINER, EXTENSION_DIR, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, TAILSCALE_SOCKET,
-    WORKER_SCRIPT, YTDLP_CMD, latentsync_missing, progress_name, result_name)
+    WORKER_SCRIPT, YTDLP_CMD, progress_name, result_name, viddub_missing)
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import kill_tree, live_owner, new_group_kwargs  # noqa: E402
 from remote import DockerGate, Tailnet, in_tailnet_or_local, tailnet_ip_host  # noqa: E402
 import chat_log  # noqa: E402
-import face_prep  # noqa: E402
 import intake_agent  # noqa: E402
 import llm  # noqa: E402
 
@@ -370,22 +369,6 @@ class JobRunner:
                     mark = True
         if pid_to_kill is not None:
             kill_tree(pid_to_kill)
-        if lipsync:
-            # kill_tree 대기 중 새 lipsync=True 실행이 들어오지 않았을 때만 얼굴 전처리를 끈다
-            with self.lock:
-                same_canceled_ls = (
-                    canceled_run_id is not None
-                    and self.current == (job_id, True)
-                    and self._run_id == canceled_run_id
-                    and self.canceled
-                )
-                ls_not_restarted = (
-                    (self.current != (job_id, True) or same_canceled_ls)
-                    and not any((q[0], q[1]) == (job_id, True) for q in self.queue)
-                )
-            if ls_not_restarted and face_prep.kill(job_dir / "work"):
-                print(f"[취소] {job_id} 얼굴 전처리도 껐습니다.", flush=True)
-                mark = True
         if mark:
             with self.lock:
                 # 같은 변형이 이미 새로 시작되었거나 큐에 다시 들어왔으면 progress 파일을 덮어쓰지 않는다
@@ -856,6 +839,30 @@ class Handler(BaseHTTPRequestHandler):
         line = _LOG_TOKEN_RE.sub(r"\1***", fmt % args)
         sys.stderr.write("%s %s\n" % (self.log_date_time_string(), line))
 
+    def _log_disconnect(self, err: BaseException) -> None:
+        client = self.client_address[0] if self.client_address else "?"
+        path = _LOG_TOKEN_RE.sub(r"\1***", getattr(self, "path", "") or "")
+        cmd = getattr(self, "command", None) or "?"
+        cur = RUNNER.snapshot().get("current") if RUNNER is not None else None
+        if cur:
+            job_id = cur[0] if isinstance(cur, (list, tuple)) else cur
+            tail = f" 작업 {job_id} 은(는) 계속 진행 중입니다."
+        else:
+            tail = ""
+        print(
+            f"[연결 끊김] {client} {cmd} {path} ({type(err).__name__}) — "
+            f"클라이언트가 응답 전에 연결을 닫았습니다.{tail}",
+            flush=True,
+        )
+
+    def _finish_response(self, body: bytes | None = None) -> None:
+        try:
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError) as e:
+            self._log_disconnect(e)
+
     def _send_json(self, code: int, data: dict) -> None:
         body = json.dumps(data, ensure_ascii=False).encode("utf-8")
         self.send_response(code)
@@ -863,9 +870,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        self._finish_response(None if self.command == "HEAD" else body)
 
     def _body(self) -> dict | None:
         """본문 JSON 객체. 비었으면 {}, 읽지 못하면 None."""
@@ -893,9 +898,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; "
                                                     "img-src 'self'; frame-ancestors 'none'")
-        self.end_headers()
-        if not head:
-            self.wfile.write(body)
+        self._finish_response(None if head else body)
 
     def _send_bytes(self, body: bytes, content_type: str, head: bool) -> None:
         self.send_response(200)
@@ -903,9 +906,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        if not head:
-            self.wfile.write(body)
+        self._finish_response(None if head else body)
 
     def _allowed(self) -> bool:
         """보낸 기기(이 PC·같은 Tailscale 계정의 기기)와 Host 를 본다. 통과하면 이 요청의 서버 주소를 기억한다."""
@@ -958,9 +959,7 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Disposition", 'attachment; filename="extension.zip"')
             self.send_header("Content-Length", str(len(body)))
             self.send_header("Cache-Control", "no-store")
-            self.end_headers()
-            if not head:
-                self.wfile.write(body)
+            self._finish_response(None if head else body)
             return
         if len(parts) == 3 and parts[:2] == ["api", "jobs"] and JOB_ID_RE.match(parts[2]):
             lipsync = (q.get("lipsync") or ["1"])[0] not in ("0", "false")
@@ -1065,10 +1064,10 @@ class Handler(BaseHTTPRequestHandler):
             content_len = (end - start + 1) if size > 0 else 0
             self.send_header("Content-Length", str(content_len))
             self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
-            if head or fobj is None or content_len == 0:
-                return
             try:
+                self.end_headers()
+                if head or fobj is None or content_len == 0:
+                    return
                 fobj.seek(start)
                 left = content_len
                 while left > 0:
@@ -1105,7 +1104,10 @@ class RemoteServer(ThreadingHTTPServer):
         return SIDECAR and LOOPBACK_PUBLISHED and DOCKER_GATE.client_ok(addr)[0]
 
     def server_bind(self) -> None:
-        # HTTPServer.server_bind 의 getfqdn('::') 는 느리고, 윈도의 SO_REUSEADDR 은 다른 프로세스와 포트를 나눠 쓰게 해서 건너뜀
+        # HTTPServer.server_bind 의 getfqdn('::') 는 느리고, 윈도의 SO_REUSEADDR 은 다른 프로세스와 포트를 나눠 쓰게 해서 건너뜀.
+        # 반면 리눅스(도커·사이드카 공유 네트워크)에서는 TIME_WAIT 소켓 때문에 재시작 시 EADDRINUSE 가 나므로 SO_REUSEADDR 를 켠다.
+        if os.name != "nt":
+            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         socket.socket.bind(self.socket, self.server_address)
         self.server_name, self.server_port = "localhost", self.server_address[1]
 
@@ -1146,10 +1148,10 @@ def main() -> None:
     if missing:
         print(f"[경고] PATH 에서 찾지 못한 도구: {', '.join(missing)}"
               + ("" if CONTAINER else " (ffmpeg·yt-dlp 를 설치하거나 도커로 실행하세요)"))
-    ls_missing = latentsync_missing()
+    ls_missing = viddub_missing()
     if ls_missing:
-        print("[경고] 입모양(LatentSync) 준비가 안 됐습니다. 입모양 없는 더빙은 됩니다."
-              + ("" if CONTAINER else " 입모양까지 하려면 도커로 실행하거나 DUBAPP_LATENTSYNC_DIR 에 LatentSync 1.5 를 지정하세요."))
+        print("[경고] 입모양(VidDub) 준비가 안 됐습니다. 입모양 없는 더빙은 됩니다."
+              + ("" if CONTAINER else " 입모양까지 하려면 도커로 실행하거나 DUBAPP_VIDDUB_DIR 에 VidDub 를 지정하세요."))
         for m in ls_missing:
             print(f"    없음: {m}")
     RUNNER = JobRunner()

@@ -9,15 +9,11 @@
    └─ http://127.0.0.1:8765  (docker compose 의 dub 서비스, 비-root dubapp)
         서버(server.py, 작업은 한 번에 하나씩, 결과 화면 /play/…, WebVTT 자막 /media/.../subs.vtt)
         └─ worker.py  작업 하나(LangGraph 상태 그래프, job_graph.py)
-             받기(yt-dlp) → 분리(RoFormer) → 받아쓰기(WhisperX) ─┬─ 번역(LLM API) ─┬─ [script_gate]
-                                                              └─ 얼굴 전처리* ──┘
-             → 목소리(MOSS-TTS 4B) ─┬─ 길이·소리 섞기(CPU) ─┬─ 입모양(LatentSync 1.5) → 마무리
-                                    └─ 얼굴 전처리(GPU) ────┘   (전처리 끝나기를 기다린 뒤)
-             * 원클릭 실행은 GPU 경합을 피하려 얼굴 전처리를 목소리 뒤(섞기와 병렬)로 미루고,
-               until=translate 대본 확인 모드일 때만 대기 시간 동안 미리 띄운다.
+             받기(yt-dlp) → 분리(RoFormer) → 받아쓰기(WhisperX) → 번역(LLM API) → [script_gate]
+             → 목소리(MOSS-TTS 4B) → 길이·소리 섞기(CPU) → 입모양(VidDub) → 마무리
 ```
 
-섞기(`pipeline/mix.py`)와 번역(`pipeline/translate/`)은 `dub` 환경에서 직접 부른다. 분리(`pipeline/separate.py`)·받아쓰기(`pipeline/transcribe.py`)는 `front` 환경(`DUBAPP_FRONT_PY`), 목소리 합성(`pipeline/tts.py`)은 `moss` 환경(`DUBAPP_MOSS_PY`), 립싱크(`pipeline/lipsync/`)는 `latentsync` 환경(`DUBAPP_LATENTSYNC_PY`) 파이썬으로 각각 서브프로세스 실행한다.
+섞기(`pipeline/mix.py`)와 번역(`pipeline/translate/`)은 `dub` 환경에서 직접 부른다. 분리(`pipeline/separate.py`)·받아쓰기(`pipeline/transcribe.py`)는 `front` 환경(`DUBAPP_FRONT_PY`), 목소리 합성(`pipeline/tts.py`)은 `moss` 환경(`DUBAPP_MOSS_PY`), 립싱크(`pipeline/lipsync/run_viddub.py`)는 `viddub` 환경(`DUBAPP_VIDDUB_PY`) 파이썬으로 각각 서브프로세스 실행한다.
 
 ## 에이전트 구조
 
@@ -46,13 +42,13 @@ LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키�
 
 | 부분 | 기법 | 파일 |
 |---|---|---|
-| 작업 실행 | LangGraph 상태 그래프, SQLite 체크포인터, 대본 확인 관문 `interrupt()`/`Command(resume=…)`, 얼굴 전처리 병렬 가지와 합류 | `job_graph.py`, `worker.py`, `face_prep.py` |
+| 작업 실행 | LangGraph 상태 그래프, SQLite 체크포인터, 대본 확인 관문 `interrupt()`/`Command(resume=…)` | `job_graph.py`, `worker.py` |
 | 대본 보기 | 대화 기록 파일(`chat.json`), 대본·반영 여부 보기(LLM 없음) | `chat_log.py` |
 | 공통 | 미들웨어(모델 호출·도구 호출 상한, 오래된 도구 결과 지우기, 매번 다시 만드는 시스템 프롬프트, 대화 한 차례 마감), JSONL 추적, Claude API 호출 | `agents/agent_kit.py`, `tracing.py`, `llm.py` |
 
 - **LLM**: Claude API(Anthropic SDK). 모델은 위 "에이전트 구조"의 표이고 `DUBAPP_CLAUDE_*` 로 바꾼다(아래 "환경변수"). 도구 고리는 API 의 도구 호출을 그대로 쓰고(`llm.ClaudeChat`), 번역은 답 글에서 마지막 JSON 배열을 읽는다. 에이전트는 부를 때마다 시스템 프롬프트를 다시 만들고 오래된 도구 결과를 지우므로, 지난 thinking 블록은 다시 보내지 않는다.
 - **대본 확인 관문**: 대본까지만 하는 실행(`--until translate`)은 그래프를 `script_gate` 에서 멈추고 실행기가 끝난다. 사이드 패널의 **이어서** 버튼(또는 `POST /api/jobs/<id>/render`)으로 실행기가 다시 뜨면 `graph.sqlite` 의 체크포인트에서 관문 뒤부터 이어 간다. 번역부터 다시 하는 실행은 처음부터 돌되 끝난 단계는 `state.json` 의 `done` 으로 건너뛴다.
-- **얼굴 전처리**: 대본 확인 대기(`--until translate`)에서는 받아쓰기 직후 LatentSync 가상환경으로 `pipeline/lipsync/prep_faces.py` 를 미리 띄워 캐시(`work/s6_lipsync/face_cache/`)를 만들고, 원클릭 실행에서는 MOSS-TTS 4B 와 GPU VRAM 이 겹치지 않도록 `tts` 뒤 CPU 섞기(`mix`) 단계와 병렬로 띄운다. 대본 대기 중 띄운 전처리가 아직 끝나지 않았다면 `stage_tts` 시작 전 기다린 뒤 합성한다. 취소하면 전처리도 끈다.
+- **립싱크(VidDub)**: `pipeline/lipsync/run_viddub.py` 를 `viddub` 환경 파이썬(`DUBAPP_VIDDUB_PY`, torch 2.7.1 cu128)으로 띄운다. 25fps 로 맞춘 영상을 장면 전환(hard cut)마다 분할해 VidDub 2-step 전구간 모델로 합성하고, 기본 `profile` 모드(V2 측면·턱 보호, `DUBAPP_VIDDUB_MODE` 로 변경 가능)로 입술·턱선을 합성한다. 얼굴이 없는 장면은 원본 그대로 통과한다.
 - **분리·받아쓰기(앞단 환경)**: `pipeline/separate.py`(Mel-Band RoFormer, audio-separator)와 `pipeline/transcribe.py`(WhisperX large-v3-turbo float16, 이어서 wav2vec2 낱말 정렬)를 앞단 환경 파이썬(`DUBAPP_FRONT_PY`, torch 2.8)으로 띄운다. 받아쓰기는 분리 전 원본 소리로 한다(공식 자막 기준 측정을 원본 소리로 했음). 정렬된 문장 시각으로 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과 목표 음절 수(x 4.9)를 정하고, 분리한 목소리에서 SNR 이 가장 높은 문장을 참고 목소리로 자른다.
 - **목소리(MOSS-TTS 4B)**: `pipeline/tts.py` 를 MOSS 환경 파이썬으로 띄운다. 12GB 카드에 언어 모델(bf16 약 7.8GiB)과 소리 코덱을 같이 올리지 않도록 세 번에 나눈다(코덱으로 화자 대표 참고 음성 코드 만들기 → 언어 모델로 대사 생성 → 코덱으로 소리 복원). 기본 참고 전략은 `speaker_first`(화자별 최적 발화 구간 ≤10초로 음색 통일, SHA-256 중복 인코딩 방지)이며 `segment_first` 도 지원한다. 줄 길이는 허용 시간(`allowed_duration_sec`)을 자연 발화 가드와 함께 토큰(초 x 12.5)으로 준다. 생성 캐시(`work/s4_moss/`)는 원본·모델 지문이 바뀌면 통째로 비우고, 세 번 다 빈 소리가 나온 줄은 짧은 무음으로 채운다.
 
@@ -73,7 +69,7 @@ LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키�
    - 결과 화면에는 영상 파일 받기, 원본 영상, 더빙 목록(`/`, 다 만든 더빙 전체) 링크가 있다.
 
 - 실패하거나 취소하면 사이드 패널에 상태가 나오고, 대본 전에는 마이크, 대본 뒤에는 **이어서** 버튼으로 끝난 단계를 건너뛰고 이어서 만든다. 진행 중에는 **취소**할 수 있다.
-- 분리·받아쓰기도 그래픽카드를 짧게 쓰며, 목소리(MOSS-TTS)·입모양(LatentSync) 단계가 GPU 를 주로 사용한다.
+- 분리·받아쓰기도 그래픽카드를 짧게 쓰며, 목소리(MOSS-TTS)·입모양(VidDub) 단계가 GPU 를 주로 사용한다.
 - 끝나면 새 탭 열기는 영상 탭이나 대화창이 그 작업을 보고 있으면 바로, 그사이 다른 영상으로 넘어갔거나 대화창을 닫았으면 확장의 서비스 워커가 30초마다 확인해서 연다(최대 12시간 지켜봄). 크롬 정책상 처음 보는 사이트의 소리 있는 자동 재생은 막힐 수 있어서, 탭이 열린 뒤 재생 버튼을 한 번 눌러야 할 수 있다.
 - 결과 주소의 `?t=` 값은 서버를 켤 때마다 바뀐다. 서버를 다시 켰으면 열려 있던 결과 탭은 막히므로 더빙 목록(`/`)이나 대화창에서 다시 연다.
 
@@ -95,7 +91,7 @@ LLM 은 Claude API 하나다(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키�
 | `work/s3_translate/log.json` | 번역단·검사단에 보낸 프롬프트와 받은 답 전문, 검사 판정(CED·CETC), 토큰·비용 |
 | `graph.sqlite` | 작업 그래프 체크포인트(대본 확인에서 멈춘 자리, 실행 기록) |
 | `work/trace.jsonl` | 단계·에이전트·LLM·도구 호출 기록(한 줄에 하나, 시간·토큰·고른 도구) |
-| `work/face_prep.json`, `work/s6_lipsync/face_cache/` | 따로 띄운 얼굴 전처리(pid·생성 시각)와 그 캐시 |
+| `work/s6_lipsync/viddub/` | VidDub 25fps 작업 파일(`video25.mp4`), 진행률(`progress.json`), 장면 기록(`shots.json`) |
 | `work/s1_preprocess/roformer/` | 분리한 목소리(`vocals.wav`)와 배경음(`no_vocals.wav`) |
 | `work/s2_asr/` | 받아쓰기 결과(`asr.json`: 줄 목록·참고 목소리, `whisperx.json`: 낱말 시각까지 든 정렬 결과) |
 | `work/s4_moss/` | MOSS-TTS 참고 음성(`vocals_48k.wav`, `ref_global_48k.wav`, `ref_sha_*.pt`, `ref_meta.json`, `ref_*.pt`), 생성 캐시(`gen_*.pt`), 원본 지문(`source.json`) |
@@ -151,19 +147,21 @@ curl -X POST http://127.0.0.1:8765/api/jobs -H "X-Dubapp: 1" -H "Content-Type: a
 | `DUBAPP_CLAUDE_AGENT_EFFORT` | `medium`(Claude API 의 `output_config.effort`: low·medium·high·xhigh·max) |
 | `DUBAPP_JOBS_DIR` | `/data/jobs`(이미지가 정함, 볼륨 `jobs`) |
 | `DUBAPP_MODELS_DIR` | `/data/cache/models`(이미지가 정함, 볼륨 `cache`) |
-| `DUB_FETCH_MODELS`(`.env`) | `lipsync`(기본 약 5.5GB) / `all`(약 19GB 추가 프리페치) / `none` |
+| `DUB_FETCH_MODELS`(`.env`) | `lipsync`(VidDub 기본 약 25.5GB) / `all`(약 19GB 추가 프리페치) / `none` |
 | `DUBAPP_GPU_BUSY_MIB` | 5000 (다른 작업이 GPU 를 이보다 많이 쓰면 시작하지 않음) |
-| `DUBAPP_LATENTSYNC_DIR` | `/opt/LatentSync`(이미지가 정함, 가중치는 볼륨 `latentsync`) |
+| `DUBAPP_VIDDUB_DIR` | `/opt/VidDub`(이미지가 정함) |
+| `DUBAPP_VIDDUB_WEIGHTS` | `/opt/VidDub/weights`(이미지가 정함, 볼륨 `viddub`) |
+| `DUBAPP_VIDDUB_PY` | `/usr/local/bin/viddub-python`(conda 환경 viddub 으로 실행, 이미지가 정함) |
+| `DUBAPP_VIDDUB_RUNNER` | `pipeline/lipsync/run_viddub.py` |
+| `DUBAPP_VIDDUB_MODE` | `profile`(V2 측면·턱 보호 기본) / `mouth` / `jaw` / `raw` |
 | `DUBAPP_YTDLP` | PATH 의 `yt-dlp`(conda 환경 dub) |
-| `DUBAPP_LATENTSYNC_PY` | `/usr/local/bin/latentsync-python`(conda 환경 latentsync 로 실행, 이미지가 정함) |
-| `DUBAPP_LATENTSYNC_RUNNER`, `DUBAPP_LATENTSYNC_PREP` | `pipeline/lipsync/` 의 실행 도구 |
 | `DUBAPP_FRONT_PY` | `/usr/local/bin/front-python`(conda 환경 front 로 실행, 이미지가 정함): 분리·받아쓰기 |
 | `DUBAPP_SEPARATOR_MODELS` | `/data/cache/audio-separator`(이미지가 정함, RoFormer 모델 파일 약 0.9GB) |
 | `DUBAPP_MOSS_PY` | `/usr/local/bin/moss-python`(conda 환경 moss 로 실행, 이미지가 정함) |
 | `DUBAPP_MOSS_MODEL`, `DUBAPP_MOSS_CODEC` | `OpenMOSS-Team/MOSS-TTS-Local-Transformer-v1.5`, `OpenMOSS-Team/MOSS-Audio-Tokenizer-v2`(HF 이름이면 처음 쓸 때 받음, 폴더 경로도 됨) |
 | `DUBAPP_TTS_REF_STRATEGY`, `DUBAPP_TTS_TEMPERATURE`, `TOP_P`, `TOP_K`, `REPETITION_PENALTY` | `speaker_first`, `1.4`, `0.8`, `25`, `1.0`(MOSS-TTS 참고 전략·샘플링) |
 | `DUBAPP_MIX_*` | `BGM_VOLUME=0.85`, `VOCAL_VOLUME=1.15`, `DUCK_BGM=true` 등 (`pipeline/mix.py` `RemixOptions.from_env`) |
-| `DUBAPP_MOSS_REVISION`, `DUBAPP_MOSS_CODEC_REVISION`, `DUBAPP_VAE_REVISION`, `DUBAPP_EMBED_REVISION`, `DUBAPP_LATENTSYNC_REVISION` | 없음(선택형 HF 커밋 SHA 고정, 프리페치·런타임 모두 반영) |
+| `DUBAPP_MOSS_REVISION`, `DUBAPP_MOSS_CODEC_REVISION`, `DUBAPP_EMBED_REVISION`, `DUBAPP_VIDDUB_REVISION`, `DUBAPP_WAN_VACE_REVISION`, `DUBAPP_WHISPER_SMALL_REVISION` | 없음(선택형 HF 커밋 SHA 고정, 프리페치·런타임 모두 반영) |
 
 ## 한계
 

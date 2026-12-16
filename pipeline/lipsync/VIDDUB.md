@@ -1,8 +1,11 @@
-# 한국어 TTS에 VidDub 측면 보호 적용하기
+# 한국어 TTS에 VidDub 립싱크·측면 보호 적용하기
 
-[마스크 구현과 수식](../../../VidDub/docs/PROFILE_COMPOSITING.md) · [핵심 함수](../../../VidDub/viddub/full_context/shot_composite.py) · [실행 명령 코드](viddub_job.py) · [원본 추적과 합성](viddub_protect.py)
+[실행기 코드](run_viddub.py) · [단독 재합성 CLI](viddub_job.py) · [원본 추적과 합성](viddub_protect.py) · [패치](viddub/ko-sync-dub.patch)
 
-한 명의 화자가 있는 완료 작업에 `--protect-profile`을 지정해 V2를 적용한다. 서버의 기본 엔진은 그대로다. 아래 명령은 `ko-sync-dub` 저장소 루트에서 실행한다. 작업 ID와 기존 렌더 경로는 실제 입력에 맞추고 출력 폴더는 실행마다 새로 지정한다.
+서버의 기본 립싱크 엔진은 **VidDub**(`run_viddub.py`)이며, 기본 합성 모드는 장면 분할 + **V2 측면·턱 보호(`DUBAPP_VIDDUB_MODE=profile`)**입니다.
+환경변수 `DUBAPP_VIDDUB_MODE`로 `profile`(기본) · `mouth` · `jaw` · `raw` 중 선택할 수 있습니다.
+
+완료된 작업 폴더에 대해 기존 렌더를 재사용하거나 보호 모드를 비교 실험하려면 아래 CLI(`viddub_job.py`)를 사용합니다. 작업 ID와 기존 렌더 경로는 실제 입력에 맞추고 출력 폴더는 실행마다 새로 지정한다.
 
 ## 기존 25fps VidDub 렌더가 있을 때
 

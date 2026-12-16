@@ -54,18 +54,10 @@ def prepare(job, out):
             fn = f"seg_{int(seg['segment_id']):04d}_synced.wav"
             shutil.copyfile(work / 's5_post_mix' / fn, stage / 's5_post_mix' / fn)
     vocals = worker.build_dub_vocals(stage, st)
-    cache = work / 's6_lipsync/face_cache'
-    done = cache / 'done.json'
-    meta = json.loads(done.read_text(encoding='utf-8')) if done.is_file() else {}
-    video = cache / 'video25.mp4'
-    if not (video.is_file() and meta.get('video_size') == source.stat().st_size
-            and meta.get('video_mtime_ns') == source.stat().st_mtime_ns
-            and meta.get('video25_bytes') == video.stat().st_size
-            and not meta.get('start') and not meta.get('duration')):
-        video = stage / 'video25.mp4'
-        subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', str(source),
-                        '-an', '-r', '25', '-c:v', 'libx264', '-crf', '16',
-                        '-pix_fmt', 'yuv420p', str(video)], check=True)
+    video = stage / 'video25.mp4'
+    subprocess.run(['ffmpeg', '-v', 'error', '-nostdin', '-y', '-i', str(source),
+                    '-an', '-r', '25', '-c:v', 'libx264', '-crf', '16',
+                    '-pix_fmt', 'yuv420p', str(video)], check=True)
     width, height, count = probe(video)
     target = round(sf.info(mix).duration * 25)
     if abs(sf.info(vocals).duration - sf.info(mix).duration) > .04:
@@ -83,8 +75,8 @@ def main():
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('--job',required=True,type=Path)
     p.add_argument('--out-dir',required=True,type=Path)
-    p.add_argument('--viddub-root',type=Path,default=ROOT.parent/'VidDub')
-    p.add_argument('--viddub-python',type=Path)
+    p.add_argument('--viddub-root',type=Path,default=worker.VIDDUB_DIR)
+    p.add_argument('--viddub-python',type=Path,default=None)
     p.add_argument('--keep-jaw',action='store_true',
                    help='Keep generated jaw motion in local shot-by-shot inference')
     protect=p.add_mutually_exclusive_group()
@@ -109,7 +101,10 @@ def main():
         return
     raw=args.rendered
     root=args.viddub_root.resolve()
-    exe=args.viddub_python or root/('.venv/Scripts/python.exe' if os.name=='nt' else '.venv/bin/python')
+    exe=args.viddub_python or (
+        worker.VIDDUB_PY if root == worker.VIDDUB_DIR.resolve()
+        else root/('.venv/Scripts/python.exe' if os.name=='nt' else '.venv/bin/python')
+    )
     if raw and probe(raw)!=(info['width'],info['height'],info['frames']):
         raise ValueError('Input render does not match the worker timeline')
     if args.protect_jaw or args.protect_profile or args.protect_chin:

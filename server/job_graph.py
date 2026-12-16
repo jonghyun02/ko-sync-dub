@@ -1,18 +1,13 @@
 """더빙 작업 하나를 LangGraph 상태 그래프로 돌린다(worker.run_job 이 부름).
 
-    download → separate → asr ─┬─ translate ──────┬─ script_gate → tts ─┬─ mix ───────┬─ lipsync → finish
-                               └─ face_prep_start ┘   (interrupt)       └─ face_prep ─┘
-                                                                          (CPU·GPU 병렬 합류)
+    download → separate → asr → translate → script_gate → tts → mix → lipsync → finish
+                                             (interrupt)
 
 - 단계 노드: worker 의 stage_* 를 그대로 부른다(시험용 실행기가 바꿔 끼운 함수도 그대로 쓰이게 부를 때 찾음).
   끝난 단계는 state.json 의 done 으로 건너뛴다(이어 하기·--from 은 예전 그대로).
 - script_gate: 대본까지만 하는 실행(--until translate)이면 interrupt() 로 그래프를 멈추고 실행기는 끝난다.
   사람이 대화창에서 대본을 다듬고 '만들기'를 하면 서버가 실행기를 다시 띄우고, 실행기는
   체크포인트(job_dir/graph.sqlite)에서 Command(resume=사람 결정)로 바로 이 관문 뒤부터 이어 간다.
-- face_prep_start: 대본 확인 멈춤(--until translate)일 때 받아쓰기 뒤 얼굴 전처리를 따로 띄운다(대기 동안 그래픽카드가 놂).
-  원클릭 실행(until 없음)에서는 MOSS-TTS 4B 와 GPU VRAM 경합을 피하려고 tts 뒤로 미룬다.
-- face_prep: tts 완료 뒤 mix(CPU)와 나란히 얼굴 전처리를 띄운다(이미 됐거나 실패했으면 재시도, 바로 돌아옴).
-  끝나기를 기다리는 것은 lipsync 단계의 앞부분.
 - 체크포인터: 노드가 끝날 때마다 그래프 상태를 SQLite 에 남겨 멈춤·이어 하기·실행 기록 보기에 쓴다.
 """
 
@@ -41,8 +36,7 @@ DEVICE_STAGES = ("separate", "asr", "tts")
 class JobState(TypedDict, total=False):
     lipsync: bool
     until: str | None
-    log: Annotated[list[str], operator.add]   # 지나간 노드(병렬 가지가 같이 씀)
-    face_prep: dict
+    log: Annotated[list[str], operator.add]   # 지나간 노드 기록
     review: dict
     result: str
 
@@ -129,22 +123,6 @@ def stage_node(key: str):
     return node
 
 
-def face_prep_start(state: JobState, runtime: Runtime[JobCtx]) -> dict:
-    """받아쓰기 뒤: 대본 확인에서 멈추는 실행(--until translate)이면 대기 시간 동안 얼굴 전처리를 미리 띄워 둔다.
-    멈추지 않고 바로 tts(MOSS-TTS 4B)로 이어지는 실행은 GPU VRAM 경합(OOM)을 피하려고 tts 뒤(mix 와 병렬)로 미룬다."""
-    c = runtime.context
-    if not state.get("lipsync") or "lipsync" in c.done:
-        return c.visit("face_prep_start:off")
-    if state.get("until") != "translate":
-        return c.visit("face_prep_start:defer")
-    try:
-        info = c.ns.face_prep_launch(c.work, c.st)
-    except Exception as e:  # noqa: BLE001  전처리는 덤이다: 실패해도 립싱크가 직접 계산한다
-        info = {"status": "failed", "why": f"{type(e).__name__}: {e}"[:300]}
-    tracing.emit("face_prep_start", **{k: v for k, v in info.items() if k in ("status", "why", "pid")})
-    return {**c.visit("face_prep_start"), "face_prep": info}
-
-
 def script_gate(state: JobState, runtime: Runtime[JobCtx]) -> dict:
     """사람 대본 확인 관문. 대본까지만 하는 실행이면 여기서 멈춘다(interrupt)."""
     c = runtime.context
@@ -160,36 +138,19 @@ def script_gate(state: JobState, runtime: Runtime[JobCtx]) -> dict:
             "lipsync": bool(decision.get("lipsync", state.get("lipsync")))}
 
 
-def face_prep(state: JobState, runtime: Runtime[JobCtx]) -> dict:
-    """목소리 합성 뒤 섞기(CPU)와 나란히: 전처리가 없거나 실패했으면 띄운다(기다리지 않고 바로 돌아옴)."""
-    c = runtime.context
-    if not state.get("lipsync") or "lipsync" in c.done:
-        return c.visit("face_prep:off")
-    try:
-        info = c.ns.face_prep_launch(c.work, c.st)
-    except Exception as e:  # noqa: BLE001
-        info = {"status": "failed", "why": f"{type(e).__name__}: {e}"[:300]}
-    tracing.emit("face_prep", **{k: v for k, v in info.items() if k in ("status", "why", "pid")})
-    return {**c.visit("face_prep"), "face_prep": info}
-
-
 def build(checkpointer=None):
     g = StateGraph(JobState, context_schema=JobCtx)
     for key in ("download", "separate", "asr", "translate", "tts", "mix", "lipsync", "finish"):
         g.add_node(key, stage_node(key))
-    g.add_node("face_prep_start", face_prep_start)
     g.add_node("script_gate", script_gate)
-    g.add_node("face_prep", face_prep)
     g.add_edge(START, "download")
     g.add_edge("download", "separate")
     g.add_edge("separate", "asr")
     g.add_edge("asr", "translate")
-    g.add_edge("asr", "face_prep_start")
-    g.add_edge(["translate", "face_prep_start"], "script_gate")
+    g.add_edge("translate", "script_gate")
     g.add_edge("script_gate", "tts")
     g.add_edge("tts", "mix")
-    g.add_edge("tts", "face_prep")
-    g.add_edge(["mix", "face_prep"], "lipsync")
+    g.add_edge("mix", "lipsync")
     g.add_edge("lipsync", "finish")
     g.add_edge("finish", END)
     return g.compile(checkpointer=checkpointer)
@@ -225,7 +186,7 @@ def run(ctx: JobCtx, *, lipsync: bool, until: str | None, from_stage: str | None
             inp: Any = Command(resume={"how": "chat_make", "lipsync": lipsync, "from": from_stage,
                                        "time": time.time()})
         else:
-            inp = {"lipsync": lipsync, "until": until, "log": [], "face_prep": {}, "review": {}}
+            inp = {"lipsync": lipsync, "until": until, "log": [], "review": {}}
         out = app.invoke(inp, THREAD, context=ctx)
         paused = bool(out.get("__interrupt__"))
         return {"paused": paused, "result": out.get("result"), "log": list(ctx.visited), "resumed": resume}

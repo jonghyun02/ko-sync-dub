@@ -17,7 +17,7 @@
 4. **대본 보기 / 확인**(LangGraph `script_gate`, `server/chat_log.py`): 번역이 끝나면 사이드 패널에 대본이 표시된다(줄을 누르면 해당 위치로 이동). API 에서 `until=translate` 를 쓰면 대본 확인에서 멈췄다가 체크포인트에서 이어 갈 수 있다.
 5. **목소리**(`pipeline/tts.py`): MOSS-TTS 4B 로 원래 화자 목소리를 복제해 확정 대본을 합성한다. 줄마다 허용 길이를 합성 길이로 준다.
 6. **섞기**(`pipeline/mix.py`): 48kHz 타임라인 배치·비대칭 헤드룸 정렬·라우드니스 정규화·배경음 사이드체인 더킹으로 섞는다.
-7. **립싱크**(`pipeline/lipsync/`): LatentSync 1.5. 얼굴 전처리는 MOSS-TTS 와 GPU VRAM 이 겹치지 않도록 섞기(CPU) 단계와 병렬로(또는 대본 확인 대기 동안) 미리 돌려 둔다.
+7. **립싱크**(`pipeline/lipsync/`): VidDub (Wan2.1-VACE 1.3B 기반 2-step 전구간 립싱크, 장면 분할 + V2 측면·턱 보호 `profile` 기본).
 
 전 과정은 작업 하나당 LangGraph 상태 그래프(`server/job_graph.py`)로 돈다. 기본 원클릭 실행은 끝까지 진행하고, `until=translate` 모드에서는 대본 확인에서 멈췄다가 체크포인트에서 이어 간다.
 
@@ -33,13 +33,13 @@
 | `pipeline/` | 더빙 단계: 받기, 분리(RoFormer), 전사(WhisperX), 번역, `dubsel` 브리지, 목소리(MOSS-TTS), 섞기 |
 | `pipeline/translate/` | 번역단 + 검사단 코드(`translator.py`)와 프롬프트(영어·중국어) |
 | `pipeline/dubsel/` | 번역 → TTS 사이 발화 덩어리 분할 모듈과 계약 검사기 |
-| `pipeline/lipsync/` | LatentSync 1.5 얼굴 전처리와 립싱크 실행 도구 |
-| `docker/`, `Dockerfile`, `compose.yaml` | 실행 환경(conda 환경 넷: dub, front, moss, latentsync) |
+| `pipeline/lipsync/` | VidDub 장면 분할·측면 보호 립싱크 실행 도구(`run_viddub.py`, `viddub_job.py`, `viddub/ko-sync-dub.patch`) |
+| `docker/`, `Dockerfile`, `compose.yaml` | 실행 환경(conda 환경 넷: dub, front, moss, viddub) |
 | `docs/` | 구조도(`pipeline.puml`, `pipeline.png`) |
 
 ## 실행
 
-준비물: NVIDIA 그래픽카드(12GB 이상 권장, MOSS-TTS 4B 가중치 약 7.8GiB), Docker Desktop(윈도는 WSL 2 기반), Claude API 키, 디스크 약 35~55GB(`DUB_FETCH_MODELS=all` 시 약 55GB).
+준비물: NVIDIA 그래픽카드(16GB 이상 권장, VidDub 16~20GB+ / MOSS-TTS 4B 약 7.8GiB), Docker Desktop(윈도는 WSL 2 기반), Claude API 키, 디스크 약 60~80GB(`DUB_FETCH_MODELS=lipsync` 약 60GB, `all` 시 약 80GB).
 
 ### 처음 한 번 (이 순서대로 입력)
 
@@ -58,7 +58,7 @@ notepad .env
 # 4. 이미지 받기(또는 직접 빌드: docker compose build, 약 30~60분)
 docker compose pull
 
-# 5. 서버 켜기(첫 실행은 입모양 가중치 약 5.5GB 를 받은 뒤 뜸)
+# 5. 서버 켜기(첫 실행은 입모양 VidDub 가중치 약 25.5GB 를 받은 뒤 뜸)
 docker compose up -d
 
 # 6. 준비 확인: 로그에 '더빙 서버 준비'가 나오면 Ctrl+C 로 빠져나옴
@@ -125,6 +125,6 @@ python pipeline/lipsync/viddub_job.py --job server/jobs/JOB_ID --rendered base.m
 
 ## 구현 상태
 
-- 환경은 torch 판이 달라 넷으로 나뉜다: 서버·번역·섞기(dub), 분리·전사(front, torch 2.8, `docker/conda/front-requirements.txt`), 목소리(moss, `docker/conda/moss-requirements.txt`), 립싱크(latentsync). 실행기는 단계마다 그 환경의 파이썬을 따로 띄운다.
+- 환경은 torch 판이 달라 넷으로 나뉜다: 서버·번역·섞기(dub), 분리·전사(front, torch 2.8, `docker/conda/front-requirements.txt`), 목소리(moss, `docker/conda/moss-requirements.txt`), 립싱크(viddub, torch 2.7.1, `docker/conda/viddub-requirements.txt`). 실행기는 단계마다 그 환경의 파이썬을 따로 띄운다.
 - 전사는 WhisperX large-v3-turbo + 낱말 단위 정렬이다. 대본이 나오기까지 사용자가 기다리므로 속도를 위해 large-v3 에서 turbo 로 바꿨다(turbo 는 디코더만 32층→4층, 인코더·정렬은 같음). 바꾸기 전 측정은 공식 자막 기준 영상 20개 낱말 오류율 WhisperX large-v3 5.19%, 유튜브 자동 자막 7.88%, 옛 faster-whisper turbo 7.80% 이고, WhisperX + turbo 는 아직 재지 않았다. 이 측정은 분리 전 원본 소리로 했기 때문에 전사 입력은 원본 소리이고, 참고 목소리는 분리한 목소리에서 자른다. 낱말 정렬을 빼면 문장 시각이 없어 목표 음절이 문장 절반 이상에서 25% 넘게 틀어진다.
 - 분리는 Mel-Band RoFormer(Kim 보컬 모델, audio-separator)다. 분리를 두는 까닭은 배경음 섞기와 MOSS 참고 음성이다(전사 정확도에는 분리가 필요 없었음).

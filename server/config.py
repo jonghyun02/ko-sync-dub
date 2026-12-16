@@ -113,21 +113,18 @@ YTDLP_SORT = "res:1080"
 THIRD_PARTY_DIR = REPO_DIR / "third_party"
 FFMPEG_DIR = THIRD_PARTY_DIR / "ffmpeg" / "bin"
 
-# 립싱크: LatentSync 1.5 (팀 비교 보고서에서 채택, VRAM 약 3.6GB)
-# 도커 이미지는 /opt/LatentSync 와 conda 환경 latentsync 를 DUBAPP_LATENTSYNC_DIR·DUBAPP_LATENTSYNC_PY 로 준다.
-# 아래 기본값은 도커 없이 직접 돌릴 때 third_party\LatentSync 에 두는 자리.
-LATENTSYNC_DIR = _repo_path(_env_str("DUBAPP_LATENTSYNC_DIR", str(THIRD_PARTY_DIR / "LatentSync")))
-LATENTSYNC_PY = _repo_path(_env_str("DUBAPP_LATENTSYNC_PY", str(LATENTSYNC_DIR / ".venv" / "Scripts" / "python.exe")))
+# 립싱크: VidDub (Wan2.1-VACE 1.3B 기반 2-step 전구간 립싱크 + 장면 분할·측면 보호)
+# 도커 이미지는 /opt/VidDub 와 conda 환경 viddub 을 DUBAPP_VIDDUB_DIR·DUBAPP_VIDDUB_PY 로 준다.
+# 아래 기본값은 도커 없이 직접 돌릴 때 third_party\VidDub 에 두는 자리.
+VIDDUB_DIR = _repo_path(_env_str("DUBAPP_VIDDUB_DIR", str(THIRD_PARTY_DIR / "VidDub")))
+VIDDUB_PY = _repo_path(_env_str("DUBAPP_VIDDUB_PY", str(VIDDUB_DIR / ".venv" / "Scripts" / "python.exe")))
+VIDDUB_WEIGHTS = _repo_path(_env_str("DUBAPP_VIDDUB_WEIGHTS", str(VIDDUB_DIR / "weights")))
 LIPSYNC_TOOLS = PIPELINE_DIR / "lipsync"
-LATENTSYNC_RUNNER = _repo_path(_env_str("DUBAPP_LATENTSYNC_RUNNER", str(LIPSYNC_TOOLS / "run_long.py")))
-# 얼굴 전처리만 따로(대본 확인 동안 미리) 하는 도구. 그 캐시는 run_long.py --face-cache 가 받아 쓴다
-LATENTSYNC_PREP = _repo_path(_env_str("DUBAPP_LATENTSYNC_PREP", str(LIPSYNC_TOOLS / "prep_faces.py")))
-LATENTSYNC_CONFIG = "configs/unet/stage2.yaml"
-LATENTSYNC_CKPT = "checkpoints_v15/latentsync_unet.pt"
-# 립싱크 실행 도구(pipeline/lipsync)는 LatentSync 폴더로 옮겨 가서 도는데, 그 위치를 이 환경변수로 받는다.
-# worker·face_prep 가 띄우는 하위 프로세스가 물려받도록 여기서 정해 둔다(밖에서 준 LATENTSYNC_DIR 은 이 값으로 덮어씀,
-# 위치는 DUBAPP_LATENTSYNC_DIR 로만 바꾼다).
-os.environ["LATENTSYNC_DIR"] = str(LATENTSYNC_DIR)
+VIDDUB_RUNNER = _repo_path(_env_str("DUBAPP_VIDDUB_RUNNER", str(LIPSYNC_TOOLS / "run_viddub.py")))
+_raw_viddub_mode = _env_str("DUBAPP_VIDDUB_MODE", "profile").lower()
+VIDDUB_MODE = _raw_viddub_mode if _raw_viddub_mode in ("profile", "mouth", "jaw", "raw") else "profile"
+os.environ["VIDDUB_DIR"] = str(VIDDUB_DIR)
+os.environ["VIDDUB_WEIGHT_ROOT"] = str(VIDDUB_WEIGHTS)
 
 
 # 앞단(분리·받아쓰기): Mel-Band RoFormer(audio-separator) + WhisperX large-v3-turbo·낱말 정렬. whisperx 가 torch 2.8 을
@@ -178,13 +175,21 @@ def moss_missing() -> list[str]:
     return [f"{name}: {path}" for name, path in need.items() if not Path(path).exists()]
 
 
-def latentsync_missing() -> list[str]:
-    """립싱크에 필요한데 없는 것(없으면 입모양 단계에서 멈춤). 도커는 컨테이너 시작 때 가중치를 받는다."""
+def viddub_missing() -> list[str]:
+    """립싱크(VidDub)에 필요한데 없는 것(없으면 입모양 단계에서 멈춤). 도커는 컨테이너 시작 때 가중치를 받는다."""
     need = {
-        "LatentSync 가상환경 파이썬": LATENTSYNC_PY,
-        "LatentSync 코드": LATENTSYNC_DIR / "latentsync",
-        "LatentSync 1.5 가중치": LATENTSYNC_DIR / LATENTSYNC_CKPT,
-        "Whisper tiny 가중치": LATENTSYNC_DIR / "checkpoints" / "whisper" / "tiny.pt",
+        "VidDub 가상환경 파이썬": VIDDUB_PY,
+        "VidDub 코드": VIDDUB_DIR / "scripts" / "infer.py",
+        "VidDub 장면 합성 패치": VIDDUB_DIR / "viddub" / "full_context" / "shot_composite.py",
+        "VidDub 설정(config.json)": VIDDUB_WEIGHTS / "VidDub" / "config.json",
+        "VidDub DiT 가중치": VIDDUB_WEIGHTS / "VidDub" / "dit" / "diffusion_pytorch_model.safetensors",
+        "VidDub VACE 가중치": VIDDUB_WEIGHTS / "VidDub" / "vace" / "diffusion_pytorch_model.safetensors",
+        "VidDub 오디오 어댑터": VIDDUB_WEIGHTS / "VidDub" / "audio_adapter" / "model.safetensors",
+        "Wan2.1-VACE 기본 가중치": VIDDUB_WEIGHTS / "Wan2.1-VACE-1.3B" / "diffusion_pytorch_model.safetensors",
+        "Wan2.1 VAE 가중치": VIDDUB_WEIGHTS / "Wan2.1-VACE-1.3B" / "Wan2.1_VAE.pth",
+        "Wan2.1 T5 인코더": VIDDUB_WEIGHTS / "Wan2.1-VACE-1.3B" / "models_t5_umt5-xxl-enc-bf16.pth",
+        "Wan2.1 T5 토크나이저": VIDDUB_WEIGHTS / "Wan2.1-VACE-1.3B" / "google" / "umt5-xxl",
+        "Whisper-small 가중치": VIDDUB_WEIGHTS / "whisper-small" / "model.safetensors",
     }
     return [f"{name}: {path}" for name, path in need.items() if not path.exists()]
 

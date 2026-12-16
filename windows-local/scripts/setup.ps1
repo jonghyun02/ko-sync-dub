@@ -6,18 +6,18 @@ dubapp 설치(윈도 + NVIDIA GPU). 저장소를 받은 그대로 한 번 실행
   2. 저장소 가상환경(.venv): torch cu128, 서버·번역·섞기 패키지 (docker\conda\dub-requirements.txt)
   3. uv, deno, 최신 yt-dlp
   4. ffmpeg(PATH 에 없으면 third_party\ffmpeg 에 받음)
-  5. LatentSync 1.5(third_party\LatentSync): 코드(고정 커밋), 파이썬 3.10 가상환경, torch cu121, 패키지, 가중치
+  5. VidDub(third_party\VidDub): 코드(고정 커밋 + ko-sync-dub 패치), 파이썬 3.11 가상환경, torch 2.7.1 cu128, 패키지, 가중치(약 25.5GB)
   6. 앞단 가상환경(third_party\front\.venv): torch 2.8.0 cu128, WhisperX 3.8.6, audio-separator(Mel-Band RoFormer)
      (docker\conda\front-requirements.txt + constraints-front.txt)
   7. MOSS-TTS 4B 가상환경(third_party\MOSS-TTS\.venv): torch 2.9.1 cu128, transformers 5.0.0 (docker\conda\moss-requirements.txt)
   8. Claude API 키(ANTHROPIC_API_KEY) 확인
 
-받는 양은 처음에 약 25GB 이상(가상환경 넷의 파이썬 패키지, 그중 앞단 환경이 설치 뒤 약 8GB, LatentSync 가중치 약 5GB, ffmpeg 약 0.2GB).
+받는 양은 처음에 약 45GB 이상(가상환경 넷의 파이썬 패키지, VidDub·Wan2.1-VACE·whisper-small 가중치 약 25.5GB, ffmpeg 약 0.2GB).
 pip·uv 내려받기 캐시도 third_party 아래(.pip-cache, .uv-cache)에 두어 C: 가 아닌 저장소 드라이브를 쓴다.
 목소리·받아쓰기·분리 모델(MOSS-TTS 약 16GB, WhisperX large-v3 약 3GB, RoFormer 약 0.9GB)은 첫 더빙 때 받는다
 (HF 캐시는 사용자 폴더, RoFormer 는 저장소 models\audio-separator). 앞단 환경을 이미 만들어 두었으면 DUBAPP_FRONT_PY, 이미 받아 둔
 MOSS 가중치·가상환경이 있으면 DUBAPP_MOSS_MODEL·DUBAPP_MOSS_CODEC·DUBAPP_MOSS_PY 를 windows-local\local.cmd 에 적는다.
-LatentSync 를 이미 다른 곳에 설치했으면 DUBAPP_LATENTSYNC_DIR(와 DUBAPP_LATENTSYNC_PY)를 windows-local\local.cmd 에 적는다.
+VidDub 를 이미 다른 곳에 설치했으면 DUBAPP_VIDDUB_DIR(와 DUBAPP_VIDDUB_PY·DUBAPP_VIDDUB_WEIGHTS)를 windows-local\local.cmd 에 적는다.
 저장소 경로에 공백·한글·( ) 는 되지만 [ ] 는 cuDNN 이 DLL 을 못 불러와 안 되므로 처음에 멈춘다(파일 다루기는 -LiteralPath).
 #>
 param([switch]$FromServer)   # 2_run_dub_server.cmd 가 부를 때(끝 안내를 줄임)
@@ -31,8 +31,8 @@ $env:PYTHONIOENCODING = 'utf-8'
 $env:PIP_DISABLE_PIP_VERSION_CHECK = '1'
 $env:HF_HUB_DISABLE_SYMLINKS_WARNING = '1'
 
-$SetupVersion = 5   # 설치 단계가 바뀌면 올린다(2_run_dub_server.cmd 의 SETUP_VER 도 같이). 옛 표시면 setup 을 다시 돈다
-$Here = $PSScriptRoot                  # windows-local\scripts: 이 설치에만 쓰는 고정 목록·휠·마무리 스크립트
+$SetupVersion = 6   # 설치 단계가 바뀌면 올린다(2_run_dub_server.cmd 의 SETUP_VER 도 같이). 옛 표시면 setup 을 다시 돈다
+$Here = $PSScriptRoot                  # windows-local\scripts: 이 설치에만 쓰는 고정 목록·마무리 스크립트
 $Win = Split-Path -Parent $Here       # windows-local: 실행 파일(.cmd)
 $Repo = Split-Path -Parent $Win
 $Third = Join-Path $Repo 'third_party'
@@ -40,12 +40,10 @@ $SetupOk = Join-Path $Third '.setup_ok'
 $Venv = Join-Path $Repo '.venv'
 $DubPy = Join-Path $Venv 'Scripts\python.exe'
 $DubScripts = Join-Path $Venv 'Scripts'
-$LsCommit = 'a229c3948406bc2cf6eaf4873e662e70c6a04746'   # bytedance/LatentSync, 2026-12-01 에 설치해 검증한 판
-$TorchCu121 = 'https://download.pytorch.org/whl/cu121'
+$VidDubCommit = '175ec80a7b02292c0d374f2c9cdc4374cc1efea8'   # LAW1223/VidDub 고정 커밋
+$VidDubPatch = Join-Path $Repo 'pipeline\lipsync\viddub\ko-sync-dub.patch'
 $UvVersion = '0.13.13'
 $DenoVersion = '2.9.8'
-$InsightfaceWheel = Join-Path $Here 'insightface-0.7.3-cp310-cp310-win_amd64.whl'
-$InsightfaceSha256 = 'FE2FA6D519959196876AB9E1D9E205FEA7568666EFBA54A3C674B0C55F9AC189'
 # FFmpeg-Builds(옛 BtbN) GPL 빌드(rubberband·libx264 포함). 릴리스 가지 빌드를 먼저, 그 가지가 내려가면 master 를 받는다
 $FfmpegUrls = @(
     'https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/latest/ffmpeg-n8.1-latest-win64-gpl-8.1.zip',
@@ -215,90 +213,81 @@ try {
         Fail "PATH 의 ffmpeg 에 libx264 인코더가 없습니다(립싱크·결과 영상에 필요): $ff  이 ffmpeg 를 PATH 에서 빼고 setup 을 다시 실행하면 libx264 가 든 빌드를 third_party\ffmpeg 에 받습니다."
     }
 
-    # ------------------------------------------------------------------ LatentSync 1.5
-    Step 'LatentSync 1.5(입모양)'
-    $LsDir = if ($env:DUBAPP_LATENTSYNC_DIR) { Resolve-RepoPath $env:DUBAPP_LATENTSYNC_DIR } else { Join-Path $Third 'LatentSync' }
-    $LsPyGiven = [bool]$env:DUBAPP_LATENTSYNC_PY
-    $LsPy = if ($LsPyGiven) { Resolve-RepoPath $env:DUBAPP_LATENTSYNC_PY } else { Join-Path $LsDir '.venv\Scripts\python.exe' }
-    $Marker = Join-Path $LsDir '.dubapp_commit'
-    Note "위치: $LsDir"
-    if ("$LsDir $LsPy" -match '[\[\]]') { Fail "LatentSync 경로에 [ 나 ] 가 있습니다(cuDNN 이 DLL 을 불러오지 못함): $LsDir" }
+    # ------------------------------------------------------------------ VidDub
+    Step 'VidDub(입모양)'
+    $VidDubDir = if ($env:DUBAPP_VIDDUB_DIR) { Resolve-RepoPath $env:DUBAPP_VIDDUB_DIR } else { Join-Path $Third 'VidDub' }
+    $VidDubWeights = if ($env:DUBAPP_VIDDUB_WEIGHTS) { Resolve-RepoPath $env:DUBAPP_VIDDUB_WEIGHTS } else { Join-Path $VidDubDir 'weights' }
+    $VidDubPyGiven = [bool]$env:DUBAPP_VIDDUB_PY
+    $VidDubPy = if ($VidDubPyGiven) { Resolve-RepoPath $env:DUBAPP_VIDDUB_PY } else { Join-Path $VidDubDir '.venv\Scripts\python.exe' }
+    $Marker = Join-Path $VidDubDir '.dubapp_commit'
+    Note "위치: $VidDubDir (가중치: $VidDubWeights)"
+    if ("$VidDubDir $VidDubPy $VidDubWeights" -match '[\[\]]') { Fail "VidDub 경로에 [ 나 ] 가 있습니다(cuDNN 이 DLL 을 불러오지 못함): $VidDubDir" }
 
     $have = if (Test-File $Marker) { (Get-Content -LiteralPath $Marker -Raw).Trim() } else { '' }
-    $ownClone = (-not $have) -and (Test-Dir (Join-Path $LsDir '.git')) -and (Test-File (Join-Path $LsDir 'latentsync\whisper\audio2feature.py'))
+    $patched = Test-File (Join-Path $VidDubDir 'viddub\full_context\shot_composite.py')
+    $ownClone = (-not $have) -and (Test-Dir (Join-Path $VidDubDir '.git')) -and (Test-File (Join-Path $VidDubDir 'scripts\infer.py'))
     if ($ownClone) {
-        $git = Get-Command git -ErrorAction SilentlyContinue
-        $head = if ($git) { (& $git.Source -C $LsDir rev-parse HEAD 2>$null | Out-String).Trim() } else { '' }
-        if ($head -and $head -ne $LsCommit) {
-            Warn "이미 있는 LatentSync git 클론이 검증한 커밋과 다릅니다($($head.Substring(0, 7)), 검증한 판 $($LsCommit.Substring(0, 7))). 코드는 건드리지 않고 그대로 씁니다."
+        if (-not $patched) {
+            $git = Get-Command git -ErrorAction SilentlyContinue
+            if (-not $git) { Fail 'VidDub 패치(ko-sync-dub.patch)를 적용하려면 git 이 필요합니다.' }
+            Note 'ko-sync-dub 패치 적용 중'
+            Invoke-Checked $git.Source @('-C', $VidDubDir, 'apply', '--whitespace=nowarn', $VidDubPatch)
         }
-        Ok '코드(이미 있는 git 클론을 그대로 씀)'
-    } elseif ($have -ne $LsCommit) {
-        Note "코드 받는 중(bytedance/LatentSync $($LsCommit.Substring(0, 7)))"
-        $tmp = Join-Path $Third '_latentsync_tmp'
+        Ok '코드(이미 있는 git 클론 + 패치 확인)'
+    } elseif ($have -ne $VidDubCommit -or -not $patched) {
+        $git = Get-Command git -ErrorAction SilentlyContinue
+        if (-not $git) { Fail 'VidDub 패치(ko-sync-dub.patch)를 적용하려면 git 이 필요합니다.' }
+        Note "코드 받는 중(LAW1223/VidDub $($VidDubCommit.Substring(0, 7)))"
+        $tmp = Join-Path $Third '_viddub_tmp'
         Remove-Tree $tmp
         New-Dir $tmp
-        $zip = Join-Path $tmp 'latentsync.zip'
-        if (-not (Get-File "https://codeload.github.com/bytedance/LatentSync/zip/$LsCommit" $zip)) { Fail 'LatentSync 코드를 받지 못했습니다.' }
+        $zip = Join-Path $tmp 'viddub.zip'
+        if (-not (Get-File "https://codeload.github.com/LAW1223/VidDub/zip/$VidDubCommit" $zip)) { Fail 'VidDub 코드를 받지 못했습니다.' }
         Invoke-Checked 'tar.exe' @('-xf', $zip, '-C', $tmp)
-        $src = Join-Path $tmp "LatentSync-$LsCommit"
-        if (-not (Test-Dir $src)) { Fail "압축 안에 LatentSync-$LsCommit 폴더가 없습니다." }
-        New-Dir $LsDir
-        Move-Tree $src $LsDir
+        $src = Join-Path $tmp "VidDub-$VidDubCommit"
+        if (-not (Test-Dir $src)) { Fail "압축 안에 VidDub-$VidDubCommit 폴더가 없습니다." }
+        Note 'ko-sync-dub 패치 적용 중'
+        Invoke-Checked $git.Source @('-C', $src, 'apply', '--whitespace=nowarn', $VidDubPatch)
+        New-Dir $VidDubDir
+        Move-Tree $src $VidDubDir
         Remove-Tree $tmp
-        Write-Ascii $Marker $LsCommit   # 다 옮긴 뒤에만 쓴다(끊기면 다음에 다시 받음)
-        Ok '코드'
+        Write-Ascii $Marker $VidDubCommit   # 다 옮긴 뒤에만 쓴다(끊기면 다음에 다시 받음)
+        Ok '코드 + 패치'
     } else {
-        Ok '코드'
+        Ok '코드 + 패치'
     }
 
-    # 파이썬 파일은 있는데 실행이 안 되면(가상환경을 다른 PC·계정에서 복사, uv 가 받은 파이썬을 지움 등) 새로 만든다
-    if ((Test-File $LsPy) -and -not (Test-Quiet $LsPy @('-c', 'import sys')) -and -not $LsPyGiven) {
-        Note 'LatentSync 가상환경이 깨져 있어 새로 만듭니다.'
-        Remove-Item -LiteralPath $LsPy -Force -ErrorAction SilentlyContinue
+    if ((Test-File $VidDubPy) -and -not (Test-Quiet $VidDubPy @('-c', 'import sys')) -and -not $VidDubPyGiven) {
+        Note 'VidDub 가상환경이 깨져 있어 새로 만듭니다.'
+        Remove-Item -LiteralPath $VidDubPy -Force -ErrorAction SilentlyContinue
     }
-    if (-not (Test-File $LsPy)) {
-        if ($LsPyGiven) { Fail "DUBAPP_LATENTSYNC_PY 가 가리키는 파이썬이 없습니다: $LsPy" }
-        Note '파이썬 3.10 가상환경 만드는 중(uv 가 파이썬 3.10 도 받음)'
-        Invoke-Checked $Uv @('venv', '--clear', '--managed-python', '--python', '3.10', (Join-Path $LsDir '.venv'))
+    if (-not (Test-File $VidDubPy)) {
+        if ($VidDubPyGiven) { Fail "DUBAPP_VIDDUB_PY 가 가리키는 파이썬이 없습니다: $VidDubPy" }
+        Note '파이썬 3.11 가상환경 만드는 중'
+        Invoke-Checked $Uv @('venv', '--clear', '--managed-python', '--python', '3.11', (Join-Path $VidDubDir '.venv'))
     }
-    if (-not (Test-Quiet $LsPy @('-c', 'import sys'))) { Fail "LatentSync 파이썬이 실행되지 않습니다: $LsPy" }
-    Ok $LsPy
+    if (-not (Test-Quiet $VidDubPy @('-c', 'import sys'))) { Fail "VidDub 파이썬이 실행되지 않습니다: $VidDubPy" }
+    Ok $VidDubPy
 
-    if (-not (Test-Quiet $LsPy @('-c', "import torch, sys; sys.exit(0 if torch.__version__ == '2.5.1+cu121' else 1)"))) {
-        # CPU 판 등 다른 2.5.1 이 깔려 있으면 uv 가 '이미 만족'으로 넘기므로 다시 깔게 한다
-        Note 'torch 2.5.1(cu121) 설치 중'
-        Invoke-Checked $Uv @('pip', 'install', '--python', $LsPy, '--reinstall-package', 'torch', '--reinstall-package', 'torchvision',
-            'torch==2.5.1', 'torchvision==0.20.1', '--index-url', $TorchCu121)
-        if (-not (Test-Quiet $LsPy @('-c', "import torch, sys; sys.exit(0 if torch.__version__ == '2.5.1+cu121' else 1)"))) {
-            Fail 'torch 2.5.1+cu121 을 설치했는데도 확인되지 않습니다.'
+    $vdReady = $env:DUBAPP_VIDDUB_DIR -and (Test-Quiet $VidDubPy @('-c', "import torch, transformers, mediapipe, cv2, decord; import sys; sys.exit(0 if torch.cuda.is_available() else 1)"))
+    if ($vdReady) {
+        Ok '패키지(이미 있는 환경 그대로)'
+    } else {
+        Note '패키지 확인(torch 2.7.1 cu128, mediapipe, transformers 4.56.2)'
+        Invoke-Checked $Uv @('pip', 'install', '--python', $VidDubPy, '--index-strategy', 'unsafe-best-match',
+            '-r', (Join-Path $Repo 'docker\conda\viddub-requirements.txt'))
+        # mediapipe 가 GUI 판 opencv-contrib-python 을 함께 설치하므로 headless 4.11 로 정리한다
+        $cvOk = "import sys, cv2, cv2.version as v; sys.exit(0 if cv2.__version__ == '4.11.0' and v.headless else 1)"
+        if (-not (Test-Quiet $VidDubPy @('-c', $cvOk))) {
+            $null = & $Uv pip uninstall --python $VidDubPy opencv-contrib-python opencv-python 2>&1
+            Invoke-Checked $Uv @('pip', 'install', '--python', $VidDubPy, '--no-deps', '--reinstall-package',
+                'opencv-contrib-python-headless', 'opencv-contrib-python-headless==4.11.0.86')
         }
-    }
-    Ok 'torch 2.5.1+cu121'
-
-    # 다른 곳에 설치해 둔 LatentSync(DUBAPP_LATENTSYNC_DIR)가 불러지면 다른 작업도 쓰는 환경이라 패키지를 바꾸지 않는다
-    $lsReady = $env:DUBAPP_LATENTSYNC_DIR -and (Test-Quiet $LsPy @('-c', 'import torch, diffusers, insightface, cv2, decord'))
-    if ($lsReady) { Ok '패키지(이미 있는 환경 그대로)' } else {
-    Note '패키지 확인(이 PC 에서 돌던 판으로 고정)'
-    Invoke-Checked $Uv @('pip', 'install', '--python', $LsPy, '-r', (Join-Path $Here 'requirements-latentsync.txt'),
-        '-c', (Join-Path $Here 'constraints-torch.txt'))
-    # opencv-python(face-alignment 가 요구)과 headless 가 같은 cv2 폴더를 쓴다. 검증한 상태(headless 4.11)로 맞춘다
-    $cvOk = "import sys, cv2, cv2.version as v; sys.exit(0 if cv2.__version__ == '4.11.0' and v.headless else 1)"
-    if (-not (Test-Quiet $LsPy @('-c', $cvOk))) {
-        Invoke-Checked $Uv @('pip', 'install', '--python', $LsPy, '--reinstall-package', 'opencv-python-headless',
-            'opencv-python-headless==4.11.0.86')
-    }
-    if (-not (Test-Quiet $LsPy @('-c', 'import insightface'))) {
-        # PyPI 에는 소스만 있어 C++ 빌드 도구가 필요하므로, 같은 소스(insightface 0.7.3 sdist)로 미리 빌드한 휠을 쓴다
-        $hash = (Get-FileHash -Algorithm SHA256 -LiteralPath $InsightfaceWheel).Hash
-        if ($hash -ne $InsightfaceSha256) { Fail "insightface 휠의 sha256 이 다릅니다: $hash" }
-        Invoke-Checked $Uv @('pip', 'install', '--python', $LsPy, '--no-deps', $InsightfaceWheel)
-    }
-    Ok '패키지'
+        Ok '패키지'
     }
 
-    Note '가중치 확인(처음이면 약 5GB 받음)'
-    Invoke-Checked $LsPy @((Join-Path $Here 'setup_latentsync.py'), $LsDir)
+    Note '가중치 확인(처음이면 약 25.5GB 받음)'
+    Invoke-Checked $VidDubPy @((Join-Path $Here 'setup_viddub.py'), $VidDubDir, $VidDubWeights)
 
     # ------------------------------------------------------------------ 앞단(분리·받아쓰기)
     Step '앞단 환경(Mel-Band RoFormer 분리, WhisperX 받아쓰기)'

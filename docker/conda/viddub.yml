@@ -1,0 +1,10 @@
+# 'viddub' conda 환경: 입모양 합성(VidDub, Wan2.1-VACE 1.3B 2-step). dub·front·moss 와 torch·transformers 판이 달라 환경을 나눈다.
+#   conda env create -f docker/conda/viddub.yml
+name: viddub
+channels:
+  - conda-forge
+dependencies:
+  - python=3.11
+  - pip
+  - pip:
+      - -r viddub-requirements.txt

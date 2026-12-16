@@ -235,6 +235,173 @@ def test_sidecar_client_allowed() -> None:
         srv_mod.SIDECAR, srv_mod.CONTAINER, srv_mod.LOOPBACK_PUBLISHED, srv_mod.TAILNET, srv_mod.DOCKER_GATE, remote.own_networks = saved
 
 
+def test_handler_disconnect_log() -> None:
+    """응답 전송 중 클라이언트가 연결을 끊으면 트레이스백 대신 한 줄 안내 로그(토큰 마스킹·진행 작업 표시)를 남긴다."""
+    import contextlib
+    import io
+    import server as srv_mod
+
+    class _FakeRunner:
+        def __init__(self, current):
+            self._current = current
+
+        def snapshot(self) -> dict:
+            return {"current": self._current, "queue": []}
+
+    class _BrokenWfile:
+        def write(self, _data: bytes) -> int:
+            raise BrokenPipeError(32, "Broken pipe")
+
+    def run_case(current, path: str) -> str:
+        h = object.__new__(srv_mod.Handler)
+        h.client_address = ("::ffff:100.79.23.10", 58979, 0, 0)
+        h.command = "GET"
+        h.path = path
+        h.wfile = _BrokenWfile()
+        h.end_headers = lambda: None
+        saved_runner = srv_mod.RUNNER
+        srv_mod.RUNNER = _FakeRunner(current)
+        buf = io.StringIO()
+        try:
+            with contextlib.redirect_stdout(buf):
+                h._finish_response(b'{"ok": true}')
+        finally:
+            srv_mod.RUNNER = saved_runner
+        return buf.getvalue()
+
+    out_busy = run_case(["iqm-XEqpayc_0-end", True], "/media/iqm-XEqpayc_0-end/subs.vtt?t=SECRET_TOKEN&dl=1")
+    assert "[연결 끊김]" in out_busy and "BrokenPipeError" in out_busy, out_busy
+    assert "작업 iqm-XEqpayc_0-end 은(는) 계속 진행 중입니다." in out_busy, out_busy
+    assert "SECRET_TOKEN" not in out_busy and "?t=***" in out_busy, out_busy
+
+    out_idle = run_case(None, "/api/jobs/iqm-XEqpayc_0-end/chat?lipsync=1")
+    assert "[연결 끊김]" in out_idle and "계속 진행 중입니다." not in out_idle, out_idle
+
+
+def test_translator_chunking_and_autosplit() -> None:
+    """긴 대본 구간 분할, 앞 구간 맥락 이어받기, max_tokens 자동 재분할, 1문장 잘림 오류 유지를 검증한다."""
+    import re
+    from pipeline.translate import translator as tr
+
+    segs = [
+        {"segment_id": i, "speaker_id": "SPEAKER_00", "target_ko_syllables": 6, "source_en": f"Line number {i}."}
+        for i in range(1, 6)
+    ]
+
+    # 1) 구간 분할(2+2+1) + 앞 구간 맥락 전달 + 검사단 로그 누적 + 번역/검사 max_tokens 자동 재분할
+    seen_translate_prompts: list[str] = []
+    chunk_events: list[tuple[int, int]] = []
+    truncated_once = {"translate": False, "ced": False}
+
+    def fake_llm(prompt: str, max_tokens: int) -> dict:
+        if "# Transcript (" in prompt:
+            seen_translate_prompts.append(prompt)
+            ids = [int(m) for m in re.findall(r"^\[(\d+)\]\s*\|", prompt, re.M)]
+            # 첫 번째 2문장 구간 번역은 일부러 max_tokens 잘림을 유도해 1+1 자동 분할 검증
+            if len(ids) == 2 and ids == [1, 2] and not truncated_once["translate"]:
+                truncated_once["translate"] = True
+                return {"text": "1. Context\n잘린 응답...", "stop_reason": "max_tokens"}
+            rows = [{"segment_id": i, "translation_ko": f"{i}번 대사"} for i in ids]
+            return {
+                "text": "1. Context\n장르: 강연, 화자: 발표자(합쇼체)\n2. Local context\n[1] -\n5. Final\n" + json.dumps(rows, ensure_ascii=False),
+                "stop_reason": "end_turn",
+            }
+        # CED / CETC / fix 판별: 프롬프트 고유 문구로 구분
+        if "- NOT:" in prompt:
+            return {"text": '[{"segment_id": 3, "label": "NAM", "reason": "이름 오역"}]', "stop_reason": "end_turn"}
+        if "Fix only the reported problem" in prompt:
+            return {"text": '[{"segment_id": 3, "translation_ko": "고친 삼번 대사"}]', "stop_reason": "end_turn"}
+        # CED
+        ids = [int(m) for m in re.findall(r"^\[(\d+)\]\s*\|", prompt, re.M)]
+        if ids == [3, 4] and not truncated_once["ced"]:
+            truncated_once["ced"] = True
+            return {"text": "[{", "stop_reason": "max_tokens"}
+        if 3 in ids:
+            return {"text": '[{"segment_id": 3, "error": "이름 확인"}]', "stop_reason": "end_turn"}
+        return {"text": "[]", "stop_reason": "end_turn"}
+
+    out, log = tr.run(
+        fake_llm,
+        segs,
+        lang="en",
+        say=lambda _: None,
+        max_chunk_segs=2,
+        on_chunk=lambda i, n: chunk_events.append((i, n)),
+    )
+    assert chunk_events == [(1, 3), (2, 3), (3, 3)], chunk_events
+    assert log["chunks"] == 3, log["chunks"]
+    assert truncated_once["translate"] and truncated_once["ced"], truncated_once
+    assert [r["translation_ko"] for r in out] == ["1번 대사", "2번 대사", "고친 삼번 대사", "4번 대사", "5번 대사"]
+    assert out[2]["translation_before_revision"] == "3번 대사"
+    assert out[2]["cetc"]["label"] == "NAM"
+    assert len(log["ced"]) == 1 and len(log["cetc"]) == 1 and log["before_fix"] == {"3": "3번 대사"}
+    assert "장르: 강연" in log["context"]
+    # 첫 번째 호출에는 앞 구간 맥락 블록이 없고, 뒤 구간 호출에는 포함되어야 한다
+    assert "# Context from earlier part" not in seen_translate_prompts[0]
+    assert "# Context from earlier part" in seen_translate_prompts[-1]
+    assert "장르: 강연" in seen_translate_prompts[-1]
+
+    # 2) 단일 문장에서는 자동 분할이 불가능하므로 기존대로 TranslateError("잘렸어요") 유지
+    for stage_answers in (
+        [{"text": "cut", "stop_reason": "max_tokens"}],
+        [{"text": '[{"segment_id": 1, "translation_ko": "안녕"}]', "stop_reason": "end_turn"},
+         {"text": "[]", "stop_reason": "max_tokens"}],
+    ):
+        ans = list(stage_answers)
+        try:
+            tr.run(lambda _p, max_tokens: ans.pop(0), segs[:1], lang="en", say=lambda _: None)
+            raise AssertionError("1문장 max_tokens 잘림이 통과됨")
+        except tr.TranslateError as e:
+            assert "잘렸어요" in str(e), e
+
+
+def test_viddub_config_graph_and_runner() -> None:
+    """VidDub 전용 설정·단순화된 작업 그래프·run_viddub 합성/진행률 기록기를 검증한다."""
+    import job_graph
+    from pipeline.lipsync import run_viddub as rv
+
+    assert config.VIDDUB_MODE in rv.VALID_MODES
+    assert config.VIDDUB_RUNNER.is_file()
+    assert not hasattr(config, "latentsync_missing")
+    assert isinstance(config.viddub_missing(), list)
+
+    # 그래프에 face_prep 노드가 없고 mix → lipsync → finish 가 바로 연결되어야 한다
+    g = job_graph.build()
+    nodes = set(g.get_graph().nodes)
+    assert "face_prep" not in nodes and "face_prep_start" not in nodes, nodes
+    assert {"download", "separate", "asr", "translate", "script_gate", "tts", "mix", "lipsync", "finish"} <= nodes
+
+    # _ProgressWriter 와 _CompositeWriter(profile·jaw·mouth·raw) 동작 검증
+    with tempfile.TemporaryDirectory(prefix="dubapp_viddub_") as td:
+        prog_path = Path(td) / "progress.json"
+        written: list[list] = []
+
+        class _Sink:
+            def write(self, frames) -> None:
+                written.append(list(frames))
+
+        pw = rv._ProgressWriter(_Sink(), prog_path, frames_total=4, shots_total=2, mode="profile")
+        calls: list[tuple] = []
+
+        def fake_paste(src, gen, lm, rendered=None, *, keep_jaw=False, keep_profile=False):
+            calls.append((src, gen, lm, rendered, keep_jaw, keep_profile))
+            return f"blend:{gen}"
+
+        cw = rv._CompositeWriter(pw, ["s0", "s1"], ["lm0", "lm1"], "profile", fake_paste, lambda _f: (None,))
+        cw.write(["g0", "g1"])
+        pw.finish_shot()
+        pw.write(["p2", "p3"], synced=False)
+        pw.finish_shot()
+        pw.flush("done")
+
+        assert calls == [("s0", "g0", "lm0", None, False, True), ("s1", "g1", "lm1", None, False, True)], calls
+        assert written == [["blend:g0", "blend:g1"], ["p2", "p3"]], written
+        d = json.loads(prog_path.read_text(encoding="utf-8"))
+        assert d["phase"] == "done" and d["mode"] == "profile"
+        assert d["frames_done"] == 4 and d["frames_synced"] == 2 and d["frames_passthrough"] == 2
+        assert d["shots_done"] == 2 and d["shots_total"] == 2
+
+
 def main() -> int:
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
     failed = 0

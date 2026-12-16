@@ -7,8 +7,10 @@ rem as ANSI in Notepad if a path has Korean letters (a UTF-8 file turns them int
 rem Claude API key (required for translation and intake agent; Windows local does not read .env):
 rem set "ANTHROPIC_API_KEY=sk-ant-..."
 
-rem LatentSync already installed somewhere else (setup then only fills in what is missing there):
-rem set "DUBAPP_LATENTSYNC_DIR=D:\path\to\LatentSync"
+rem VidDub already installed somewhere else (setup then only fills in what is missing there):
+rem set "DUBAPP_VIDDUB_DIR=D:\path\to\VidDub"
+rem set "DUBAPP_VIDDUB_WEIGHTS=D:\path\to\VidDub\weights"
+rem set "DUBAPP_VIDDUB_MODE=profile"
 
 rem Front env (Mel-Band RoFormer separation + WhisperX ASR, torch 2.8) made somewhere else:
 rem set "DUBAPP_FRONT_PY=D:\path\to\front\.venv\Scripts\python.exe"

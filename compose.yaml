@@ -27,8 +27,8 @@ services:
       - "127.0.0.1:${DUB_PORT:-8765}:8765"
     volumes:
       - jobs:/data/jobs                        # 작업 폴더(결과 영상·대본·대화·기억)
-      - cache:/data/cache                      # Hugging Face·torch 모델 캐시(MOSS-TTS, WhisperX, RoFormer, VAE)
-      - latentsync:/opt/LatentSync/checkpoints # LatentSync 1.5 가중치·얼굴 검출 모델
+      - cache:/data/cache                      # Hugging Face·torch 모델 캐시(MOSS-TTS, WhisperX, RoFormer)
+      - viddub:/opt/VidDub/weights             # VidDub 가중치(Wan2.1-VACE-1.3B·VidDub·whisper-small, 약 25.5GB)
     shm_size: 2gb
     security_opt:
       - no-new-privileges:true
@@ -45,10 +45,10 @@ services:
       interval: 30s
       timeout: 10s
       retries: 3
-      start_period: 60m   # 첫 실행은 가중치(lipsync 약 5.5GB / all 약 24.5GB)를 받은 뒤에 서버가 뜬다
+      start_period: 60m   # 첫 실행은 가중치(lipsync 약 25.5GB / all 약 44.5GB)를 받은 뒤에 서버가 뜬다
     restart: unless-stopped
 
 volumes:
   jobs:
   cache:
-  latentsync:
+  viddub:

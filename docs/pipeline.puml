@@ -40,20 +40,13 @@ end note
 note right
   사이드 패널에 대본 표시 (줄 클릭 → 이동)
   until=translate API 사용 시 script_gate 에서 멈춤
-  (대기 중 얼굴 전처리 사전 실행)
 end note
 :MOSS-TTS 4B (moss 환경, ~7.8GiB)
 확정 대본 + 화자 대표 목소리 복제;
-fork
-  :48kHz 타임라인 배치 · 비대칭 헤드룸
-  라우드니스 정규화 · BGM 사이드체인 더킹 (CPU);
-fork again
-  :얼굴 전처리 (latentsync 환경, GPU)
-  InsightFace + affine → 얼굴 캐시
-  (MOSS-TTS 와 VRAM 경합 방지);
-end fork
-:LatentSync 1.5 립싱크
-(얼굴 캐시 재사용);
+:48kHz 타임라인 배치 · 비대칭 헤드룸
+라우드니스 정규화 · BGM 사이드체인 더킹 (CPU);
+:VidDub 립싱크 (viddub 환경, GPU)
+25fps 장면 분할 + V2 측면·턱 보호 합성;
 :결과 영상 (립싱크 시 25fps, 미사용 시 원본 화질 복사) + WebVTT 자막
 결과 화면 (/play/…) 준비;
 -> Tailscale;
