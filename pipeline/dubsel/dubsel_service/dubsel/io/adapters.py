@@ -1,8 +1,8 @@
 """입력 파일 어댑터: 01, 02, 03, 04, p0_calibration 읽기 -> 내부 자료형.
 
-- schema 끝 숫자가 다르면 SchemaVersionError 로 실행을 거부한다.
+- schema 끝 숫자가 다르면 SchemaVersionError 로 실행을 거부합니다.
 - 01 의 초 단위 실수 시각은 asr_seconds=True(CLI --asr-seconds)일 때만 ms 정수로 변환하고
-  경고 ASR_SECONDS_CONVERTED 를 남긴다. 아니면 스키마 검사에서 거부된다.
+  경고 ASR_SECONDS_CONVERTED 를 남깁니다. 아니면 스키마 검사에서 거부됩니다.
 """
 from __future__ import annotations
 
@@ -46,7 +46,7 @@ def _validated(data: Any, cls: type, name: str):
 
 
 def _convert_asr_seconds(data: dict, warn: Warn) -> dict:
-    """01 의 단어·세그먼트 시각(초, 실수)을 정수 ms 로 바꾼다. 원본은 건드리지 않는다."""
+    """01 의 단어·세그먼트 시각(초, 실수)을 정수 ms 로 바꿉니다. 원본은 건드리지 않습니다."""
     d = copy.deepcopy(data)
     n = 0
 
@@ -69,10 +69,10 @@ def _convert_asr_seconds(data: dict, warn: Warn) -> dict:
 
 
 def load_asr(path, *, asr_seconds: bool = False, warn: Warn = None) -> AsrClip:
-    """01_asr.json -> AsrClip. asr_seconds=True 면 모든 시각 값을 초(실수)로 보고 ms 로 변환한다."""
+    """01_asr.json -> AsrClip. asr_seconds=True 면 모든 시각 값을 초(실수)로 보고 ms 로 변환합니다."""
     data = read_json(path)
     if asr_seconds:
-        # 키 이름은 *_ms 지만 값이 초 단위인 파일을 받는 옵션. 변환 전에 스키마 이름·버전은 확인한다.
+        # 키 이름은 *_ms 지만 값이 초 단위인 파일을 받는 옵션. 변환 전에 스키마 이름·버전은 확인합니다.
         pick_model(data)
         data = _convert_asr_seconds(data, warn)
     f: AsrFile = _validated(data, AsrFile, Path(path).name)
@@ -134,7 +134,7 @@ def load_analysis(path) -> tuple[str, dict, list[SegmentAnalysis]]:
 def load_calibration_file(path, cfg: Optional[Config] = None) -> Calibration:
     """p0_calibration.json -> Calibration. unit_counter_version·length_def 가 현재 설정과 다르면 중단.
 
-    (설정과 비교하는 정식 진입점은 7단계 p0_calib.predict.load_calibration 이 이 함수를 감싼다.)
+    (설정과 비교하는 정식 진입점은 7단계 p0_calib.predict.load_calibration 이 이 함수를 감쌉니다.)
     """
     c = cfg or get_default_config()
     f: CalibrationFile = _validated(read_json(path), CalibrationFile, Path(path).name)

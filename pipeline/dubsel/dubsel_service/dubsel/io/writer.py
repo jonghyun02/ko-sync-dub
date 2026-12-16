@@ -1,7 +1,7 @@
 """05 직렬화.
 
 - 실수는 cfg.output.float_digits 자리로 고정(0.5 올림), 키 순서는 고정, ensure_ascii=False, 줄바꿈 LF.
-- 저장 전에 스키마와 불변식(io/invariants)을 검사하고, 위반이 있으면 파일을 쓰지 않고 InvariantError 를 던진다.
+- 저장 전에 스키마와 불변식(io/invariants)을 검사하고, 위반이 있으면 파일을 쓰지 않고 InvariantError 를 던집니다.
 """
 from __future__ import annotations
 
@@ -24,7 +24,7 @@ def make_run_id(input_hashes: list[str], config_hash: str) -> str:
 
 
 def _fix(obj: Any, digits: int) -> Any:
-    """모든 실수를 digits 자리로 고정한다(numpy 실수도 float 로). NaN·inf 는 오류."""
+    """모든 실수를 digits 자리로 고정합니다(numpy 실수도 float 로). NaN·inf 는 오류."""
     if isinstance(obj, bool) or obj is None or isinstance(obj, (str, int)):
         return obj
     if isinstance(obj, dict):
@@ -46,7 +46,7 @@ def _uniq(items) -> list[str]:
 
 
 def chunks_of(ev, ctx) -> list[dict]:
-    """후보 평가의 투영 -> 05 chunks. 병합된 덩어리는 앞 덩어리 start, 뒤 덩어리 pause 를 쓴다."""
+    """후보 평가의 투영 -> 05 chunks. 병합된 덩어리는 앞 덩어리 start, 뒤 덩어리 pause 를 씁니다."""
     from ..selector.p_selector.projection import chunk_groups
 
     proj = ev.projection
@@ -135,7 +135,7 @@ def serialize(doc: dict, cfg) -> str:
 
 
 def write_script_final(results, ctx_info, out_path, cfg, fixed_time=None) -> str:
-    """05 을 검사한 뒤 저장하고 직렬화한 문자열을 돌려준다. 스키마·불변식 위반이면 저장하지 않고 InvariantError."""
+    """05 을 검사한 뒤 저장하고 직렬화한 문자열을 돌려줍니다. 스키마·불변식 위반이면 저장하지 않고 InvariantError."""
     from . import invariants, schemas
 
     doc = build_script_final(results, ctx_info, cfg, fixed_time)

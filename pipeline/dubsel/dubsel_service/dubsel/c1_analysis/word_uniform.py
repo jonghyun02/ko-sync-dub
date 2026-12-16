@@ -17,10 +17,10 @@ def word_phones(word: str, warnings: Optional[list] = None) -> list[str]:
 
 def fill_word_times(words, seg_start_ms: Optional[int] = None, seg_end_ms: Optional[int] = None
                     ) -> list[tuple[str, int, int]]:
-    """시각이 null 인 단어를 앞뒤 단어 사이로 보간한다. -> [(w, start_ms, end_ms)].
+    """시각이 null 인 단어를 앞뒤 단어 사이로 보간합니다. -> [(w, start_ms, end_ms)].
 
-    연속된 null 단어 묶음은 음소 수에 비례해(정수 반올림 rhu) 앞 단어 끝 ~ 뒤 단어 시작 사이를 나눈다.
-    맨 앞/맨 뒤 null 은 seg_start_ms/seg_end_ms 를 경계로 쓴다(없으면 ValueError).
+    연속된 null 단어 묶음은 음소 수에 비례해(정수 반올림 rhu) 앞 단어 끝 ~ 뒤 단어 시작 사이를 나눕니다.
+    맨 앞/맨 뒤 null 은 seg_start_ms/seg_end_ms 를 경계로 씁니다(없으면 ValueError).
     """
     n = len(words)
     start = [w.start_ms for w in words]

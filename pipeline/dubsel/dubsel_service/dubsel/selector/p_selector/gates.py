@@ -1,4 +1,4 @@
-"""게이트 래퍼. 말투·의미는 C3·C4 함수를 감싸기만 한다."""
+"""게이트 래퍼. 말투·의미는 C3·C4 함수를 감싸기만 합니다."""
 from __future__ import annotations
 
 import math
@@ -15,7 +15,7 @@ GATE_ORDER = ("style", "rate", "semantic")
 def rate_gate(projection, bounds, cfg) -> GateResult:
     """모든 k 에서 ln ρ_lo - eps_log <= ln ρ_k <= ln ρ_hi + eps_log.
 
-    예: 68.8/86 = 0.7999999999999999 는 하한 0.80 을 통과한다(eps_log 때문).
+    예: 68.8/86 = 0.7999999999999999 는 하한 0.80 을 통과합니다(eps_log 때문).
     value = 덩어리별 ρ 목록, threshold = [lo, hi].
     """
     lo, hi = float(bounds[0]), float(bounds[1])

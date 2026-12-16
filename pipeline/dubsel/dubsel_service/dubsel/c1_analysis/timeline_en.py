@@ -1,8 +1,8 @@
 """영어 클래스 시간축.
 
-좌표는 PanPhon 으로 생성한다: o = hi+ -> 0, lo+ -> 2, 그 외 1 / r = round+ -> 1, 그 외 0.
-ER 은 설정 c5.en.er_coord 로 직접 지정한다(IPA 'ɚ' 는 PanPhon 이 빈 결과를 돌려준다).
-6단계(C5)에서 c5_lip.coords 로 옮길 수 있도록 좌표 생성은 en_vowel_coords / en_glide_coords 로 분리했다.
+좌표는 PanPhon 으로 생성합니다: o = hi+ -> 0, lo+ -> 2, 그 외 1 / r = round+ -> 1, 그 외 0.
+ER 은 설정 c5.en.er_coord 로 직접 지정합니다(IPA 'ɚ' 는 PanPhon 이 빈 결과를 돌려줍니다).
+6단계(C5)에서 c5_lip.coords 로 옮길 수 있도록 좌표 생성은 en_vowel_coords / en_glide_coords 로 분리했습니다.
 """
 from __future__ import annotations
 

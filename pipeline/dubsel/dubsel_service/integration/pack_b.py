@@ -1,8 +1,8 @@
-"""패키저 B: K05 통과를 확인한 뒤 D/handoff_B/ 에 B 가 받는 파일 전부를 만든다.
+"""패키저 B: K05 통과를 확인한 뒤 D/handoff_B/ 에 B 가 받는 파일 전부를 만듭니다.
 
 handoff_B/: 05_script_final.json, refs/ + refs.json, audio/bgm_48k.wav, audio/vocals_48k.wav(← audio/enhanced_48k.wav 복사),
             media_info.json, video/source.<확장자>(원본 복사), manifest.json, README_B.md
-원본 영상은 --source-video 로 지정하거나 D/<media_info.source_video> 또는 D/source.* 에서 찾는다. 없으면 멈춘다.
+원본 영상은 --source-video 로 지정하거나 D/<media_info.source_video> 또는 D/source.* 에서 찾습니다. 없으면 멈춥니다.
 종료코드: 0 완료 / 1 K05 실패·파일 부족(패키지 안 만듦) / 2 입력 없음
 """
 from __future__ import annotations
@@ -58,7 +58,7 @@ def main(argv=None) -> int:
             return 2
         print("K05:")
         excl = {"K05-b": "배관 시험(--allow-mock)"} if args.allow_mock else None
-        # run_dubsel 의 K05 보고서(contract_report_K05.json)와 내용이 다를 수 있어 파일을 분리한다
+        # run_dubsel 의 K05 보고서(contract_report_K05.json)와 내용이 다를 수 있어 파일을 분리합니다
         _, rc = U.report_checks("k05", clip_id, checks, stats, inputs, D, args.fixed_time, excluded=excl,
                                 suffix="_PACK_B")
         if rc != 0:

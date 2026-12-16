@@ -1,11 +1,11 @@
 """통합 실행기.
 
-한 영상 폴더 D(= 입력단 출력 <RUN>/<clip_id>/)를 파일 계약 순서대로 진행한다:
+한 영상 폴더 D(= 입력단 출력 <RUN>/<clip_id>/)를 파일 계약 순서대로 진행합니다:
   K01 → PACK_A → WAIT_A → K04 → D1 → K02(02 있을 때) → D2 → K05 → PACK_B → WAIT_B → KB → V
-- 사람(A·B)의 반환 파일이 없으면 기다리지 않고 status WAIT 로 끝낸다(종료코드 0). 다시 부르면 이어서 진행.
-- 단계마다 (입력 sha256, 파라미터) 가 이전 기록과 같고 출력 파일이 기록된 sha256 그대로면 다시 돌리지 않는다(SKIPPED).
+- 사람(A·B)의 반환 파일이 없으면 기다리지 않고 status WAIT 로 끝냅니다(종료코드 0). 다시 부르면 이어서 진행.
+- 단계마다 (입력 sha256, 파라미터) 가 이전 기록과 같고 출력 파일이 기록된 sha256 그대로면 다시 돌리지 않습니다(SKIPPED).
 - 단계 FAILED → 그 자리에서 멈춤(종료코드 1).
-- --mock: D2 에 --mock-llm --mock-qe, PACK_B 에 --allow-mock 을 전달(배관 시험). 실제 LLM 은 호출하지 않는다.
+- --mock: D2 에 --mock-llm --mock-qe, PACK_B 에 --allow-mock 을 전달(배관 시험). 실제 LLM 은 호출하지 않습니다.
 출력: D/e2e_summary.json (pstts.e2e_summary.v1, 단계에 inputs·params 추가 필드), D/run_cost.json.
 """
 from __future__ import annotations

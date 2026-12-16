@@ -50,7 +50,7 @@ def cost(x: FrameToken, y: FrameToken, cfg) -> float:
 
 
 def cost_matrix(xs, ys, cfg):
-    """프레임열 xs, ys 의 비용 행렬(numpy, len(xs) x len(ys)). (클래스·좌표) 조합 단위로 캐시한다."""
+    """프레임열 xs, ys 의 비용 행렬(numpy, len(xs) x len(ys)). (클래스·좌표) 조합 단위로 캐시합니다."""
     p = _params(cfg)
     kx = [_key(t) for t in xs]
     ky = [_key(t) for t in ys]

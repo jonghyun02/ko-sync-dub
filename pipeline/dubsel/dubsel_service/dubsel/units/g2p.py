@@ -11,9 +11,9 @@ log = logging.getLogger(__name__)
 
 
 class G2PPort(ABC):
-    """한국어 발음 변환 Port. 문장 전체에 한 번 적용하고 띄어쓰기를 유지한다.
+    """한국어 발음 변환 Port. 문장 전체에 한 번 적용하고 띄어쓰기를 유지합니다.
 
-    결과의 어절 수가 원문과 다르면 어절마다 따로 적용한다.
+    결과의 어절 수가 원문과 다르면 어절마다 따로 적용합니다.
     """
 
     is_mock = False
@@ -33,7 +33,7 @@ class G2PPort(ABC):
 
 
 class IdentityG2P(G2PPort):
-    """입력 그대로 돌려준다. 테스트 전용(is_mock = True)."""
+    """입력 그대로 돌려줍니다. 테스트 전용(is_mock = True)."""
 
     is_mock = True
 
@@ -42,7 +42,7 @@ class IdentityG2P(G2PPort):
 
 
 class G2pkG2P(G2PPort):
-    """g2pK 실제 구현. 설치·초기화에 실패하면 경고 G2P_FALLBACK 을 남기고 Identity 로 대체한다."""
+    """g2pK 실제 구현. 설치·초기화에 실패하면 경고 G2P_FALLBACK 을 남기고 Identity 로 대체합니다."""
 
     def __init__(self):
         super().__init__()
@@ -59,7 +59,7 @@ class G2pkG2P(G2PPort):
 
     @property
     def is_mock(self) -> bool:  # type: ignore[override]
-        # Identity 로 대체되면 Mock 과 같은 상태이므로 실행 헤더에 mock 표시가 필요하다
+        # Identity 로 대체되면 Mock 과 같은 상태이므로 실행 헤더에 mock 표시가 필요합니다
         return self.fallback
 
     def _convert(self, text: str) -> str:
@@ -69,7 +69,7 @@ class G2pkG2P(G2PPort):
 
 
 def make_g2p(cfg, mock: bool = False) -> G2PPort:
-    """cfg.units.g2p 와 --mock-g2p 에 따라 구현을 고른다."""
+    """cfg.units.g2p 와 --mock-g2p 에 따라 구현을 고릅니다."""
     if mock or cfg.units.g2p == "identity":
         return IdentityG2P()
     return G2pkG2P()

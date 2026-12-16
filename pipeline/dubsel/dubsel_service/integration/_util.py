@@ -23,7 +23,7 @@ CALIBRATION = H / "config" / "p0_calibration.json"
 
 
 def safe_child(base: Path, rel: object) -> Path | None:
-    """base 폴더 안의 상대 경로만 허용한다(절대 경로·상위 디렉터리 탈출 차단)."""
+    """base 폴더 안의 상대 경로만 허용합니다(절대 경로·상위 디렉터리 탈출 차단)."""
     if not isinstance(rel, str) or not rel.strip():
         return None
     p = Path(rel)
@@ -62,7 +62,7 @@ def write_json(p, d) -> None:
 
 
 def run_py(args: list, log_path=None, cwd=H, timeout: float = 1800.0) -> int:
-    """파이썬 하위 프로세스(PYTHONUTF8=1). 출력은 log_path 에 저장하고 마지막 줄 몇 개만 화면에 보인다."""
+    """파이썬 하위 프로세스(PYTHONUTF8=1). 출력은 log_path 에 저장하고 마지막 줄 몇 개만 화면에 보입니다."""
     env = dict(os.environ, PYTHONUTF8="1", PYTHONIOENCODING="utf-8")
     try:
         r = subprocess.run([sys.executable, *map(str, args)], cwd=str(cwd), env=env, capture_output=True,
@@ -85,8 +85,8 @@ def run_py(args: list, log_path=None, cwd=H, timeout: float = 1800.0) -> int:
 
 def report_checks(cmd: str, clip_id, checks, stats, inputs, clip_dir: Path, fixed_time=None, excluded: dict | None = None,
                   suffix: str = ""):
-    """검사 결과를 contract_report_<cmd>.json 으로 저장하고 (보고서 경로, 종료코드) 를 돌려준다.
-    excluded = {검사 id: 사유} — 그 검사는 advisory 로 표시해 종료코드에서 뺀다(배관 시험용)."""
+    """검사 결과를 contract_report_<cmd>.json 으로 저장하고 (보고서 경로, 종료코드) 를 돌려줍니다.
+    excluded = {검사 id: 사유} — 그 검사는 advisory 로 표시해 종료코드에서 뺍니다(배관 시험용)."""
     for c in checks:
         if excluded and c["id"] in excluded and not c["passed"]:
             c["advisory"] = True

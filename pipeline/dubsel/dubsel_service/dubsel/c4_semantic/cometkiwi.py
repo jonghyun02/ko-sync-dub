@@ -20,11 +20,11 @@ E_LOAD = "QE_LOAD_FAILED"
 
 
 class QELoadError(DubselError):
-    """모델 다운로드·로드 실패. code 로 원인을 구분한다(NO_TOKEN / NO_CONSENT / NETWORK / LOAD_FAILED)."""
+    """모델 다운로드·로드 실패. code 로 원인을 구분합니다(NO_TOKEN / NO_CONSENT / NETWORK / LOAD_FAILED)."""
 
 
 def load_dotenv_token() -> None:
-    """환경변수에 HF_TOKEN 이 없으면 저장소 루트 .env 에서 읽는다(값은 출력하지 않는다)."""
+    """환경변수에 HF_TOKEN 이 없으면 저장소 루트 .env 에서 읽습니다(값은 출력하지 않습니다)."""
     if os.environ.get("HF_TOKEN"):
         return
     p = Path(__file__).resolve().parents[2] / ".env"
@@ -41,7 +41,7 @@ def load_dotenv_token() -> None:
 
 
 def classify_load_error(exc: BaseException, has_token: bool) -> QELoadError:
-    """예외 문자열로 원인을 추정한다."""
+    """예외 문자열로 원인을 추정합니다."""
     text = f"{type(exc).__name__}: {exc}"
     low = text.lower()
     if any(k in low for k in ("gated", "403", "access to model", "restricted", "agree", "accept")):
@@ -73,7 +73,7 @@ def _default_loader(model_name: str):
 
 
 class CometKiwiQE(QEPort):
-    """unbabel-comet 기반. 모델 cfg.c4.model. 로드는 첫 사용 때(지연). 실패해도 Mock 으로 대체하지 않는다."""
+    """unbabel-comet 기반. 모델 cfg.c4.model. 로드는 첫 사용 때(지연). 실패해도 Mock 으로 대체하지 않습니다."""
 
     is_mock = False
 
@@ -96,7 +96,7 @@ class CometKiwiQE(QEPort):
             self._model = self._loader(self.model_name)
         except QELoadError:
             raise
-        except Exception as e:  # noqa: BLE001 - 원인 분류 후 다시 던진다
+        except Exception as e:  # noqa: BLE001 - 원인 분류 후 다시 던집니다
             raise classify_load_error(e, has_token) from e
         return self._model
 

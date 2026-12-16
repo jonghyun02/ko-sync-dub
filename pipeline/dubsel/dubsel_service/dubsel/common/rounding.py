@@ -1,4 +1,4 @@
-"""정수 반올림 규칙(G2). 내장 round()는 계산에 쓰지 않는다."""
+"""정수 반올림 규칙(G2). 내장 round()는 계산에 쓰지 않습니다."""
 from __future__ import annotations
 
 from decimal import ROUND_FLOOR, ROUND_HALF_UP, Decimal

@@ -57,7 +57,7 @@ def _fill(ctx, n, extra: str = "") -> str:
     body = _TEMPLATE
     for k, v in values.items():
         body = body.replace("{" + k + "}", v)
-    # 출력 줄은 마지막에 넣는다(원문 안의 중괄호가 자리표시자 치환에 섞이지 않게)
+    # 출력 줄은 마지막에 넣습니다(원문 안의 중괄호가 자리표시자 치환에 섞이지 않게)
     return body.replace("@@OUT@@", extra + OUTPUT_LINE)
 
 

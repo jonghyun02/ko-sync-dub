@@ -1,9 +1,9 @@
 """OpenAI 어댑터 (공식 openai SDK, Responses API).
 
 설치된 SDK(openai 3.x)에서 확인한 시그니처: client.responses.create(model=, input=, reasoning={"effort":..},
-temperature=, text={"format": {...}}, extra_body=, ...). seed 인자는 SDK 시그니처에 없어 extra_body 로 보낸다.
+temperature=, text={"format": {...}}, extra_body=, ...). seed 인자는 SDK 시그니처에 없어 extra_body 로 보냅니다.
 모델이 temperature/seed/reasoning/구조화 출력을 받지 않으면(400) 그 인자를 빼고 다시 요청하고
-경고 LLM_PARAM_UNSUPPORTED:<인자> 를 남긴다. 결정성은 캐시로 보장한다.
+경고 LLM_PARAM_UNSUPPORTED:<인자> 를 남깁니다. 결정성은 캐시로 보장합니다.
 """
 from __future__ import annotations
 
@@ -41,7 +41,7 @@ class OpenAILLM(LLMPort):
             from openai import OpenAI
         except ImportError as e:  # pragma: no cover
             raise LLMFatalError("openai 패키지가 없습니다: requirements/c2.txt 설치 필요") from e
-        # 재시도는 상위(paraphrase_segment)의 지수 백오프가 맡는다.
+        # 재시도는 상위(paraphrase_segment)의 지수 백오프가 맡습니다.
         self.client = OpenAI(api_key=key, max_retries=0, timeout=self.timeout_s)
         self._dropped: set[str] = set()
         self._use_schema = True

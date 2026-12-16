@@ -15,7 +15,7 @@ _EPS = 1e-9
 
 
 def mae_log(pred, actual) -> float:
-    """mean |ln(ŷ/y)|. 예측이 0 이하면 아주 작은 양수로 바꾼다."""
+    """mean |ln(ŷ/y)|. 예측이 0 이하면 아주 작은 양수로 바꿉니다."""
     p = np.maximum(np.asarray(pred, dtype=float), _EPS)
     y = np.asarray(actual, dtype=float)
     return float(np.mean(np.abs(np.log(p / y))))
@@ -61,7 +61,7 @@ def _design(rows: list[dict], lang: str, g2p, cfg):
 
 def belsley_cond(X) -> float:
     """열 길이 정규화 조건 지수(최대값): 각 열을 길이 1로 나눈 뒤(중심화 없음) σmax/σmin.
-    절편 없는 모델이라 중심화하지 않는다. 0 열이 있거나 σmin=0 이면 inf."""
+    절편 없는 모델이라 중심화하지 않습니다. 0 열이 있거나 σmin=0 이면 inf."""
     X = np.asarray(X, dtype=float)
     norms = np.linalg.norm(X, axis=0)
     if X.size == 0 or np.any(norms == 0.0):

@@ -1,4 +1,4 @@
-"""문장 입모양 거리 d. 선택기가 호출한다."""
+"""문장 입모양 거리 d. 선택기가 호출합니다."""
 from __future__ import annotations
 
 from ..common import errors
@@ -12,7 +12,7 @@ _COORDS_CACHE: dict = {}
 
 
 def get_coords(cfg) -> tuple:
-    """build_coord_tables 결과를 설정(er_coord) 단위로 캐시한다."""
+    """build_coord_tables 결과를 설정(er_coord) 단위로 캐시합니다."""
     key = tuple(cfg.c5.en.er_coord)
     if key not in _COORDS_CACHE:
         _COORDS_CACHE[key] = build_coord_tables(cfg)
@@ -20,7 +20,7 @@ def get_coords(cfg) -> tuple:
 
 
 def flatten_frames(frames) -> list:
-    """영어 덩어리 frames 를 프레임당 FrameToken 목록으로 편다.
+    """영어 덩어리 frames 를 프레임당 FrameToken 목록으로 폅니다.
 
     허용 형태: FrameToken 목록 / (FrameToken, n) 쌍 목록(EnChunk.frames) / [kind, o, r, n] 목록(03 JSON).
     """
@@ -41,7 +41,7 @@ def lip_distance(en_chunks_frames, ko_chunk_texts, chunk_target_ms, w_lip, g2p, 
     """-> (d | None, d_chunks). w_lip 이 전부 0 이면 (None, [None...]).
 
     덩어리마다 G2P 발음 -> build_ko_frames -> banded_dtw. d = Σ target·d_j / Σ target (None 제외).
-    L < 음절 수(또는 한글 없음)인 덩어리는 d_j = None, 경고 DTW_SHORT 를 warnings 목록에 추가한다.
+    L < 음절 수(또는 한글 없음)인 덩어리는 d_j = None, 경고 DTW_SHORT 를 warnings 목록에 추가합니다.
     """
     n = len(ko_chunk_texts)
     if not (len(en_chunks_frames) == n == len(chunk_target_ms)):

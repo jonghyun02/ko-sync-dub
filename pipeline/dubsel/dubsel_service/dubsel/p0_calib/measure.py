@@ -1,6 +1,6 @@
 """길이 측정 쌍 만들기. 길이 = C1 speech_span_ms (length_def "span").
 
-음성은 메모리에서만 처리하고 저장하지 않는다(용량). 저장하는 것은 utt_id·텍스트·측정 길이뿐이다.
+음성은 메모리에서만 처리하고 저장하지 않습니다(용량). 저장하는 것은 utt_id·텍스트·측정 길이뿐입니다.
 """
 from __future__ import annotations
 
@@ -55,8 +55,8 @@ def _new_stats() -> dict:
 def measure_fleurs(langs, n: int, cfg, seed: int = 0, stats: dict | None = None):
     """Hugging Face google/fleurs 에서 언어별 n 개 -> [(utt_id, lang, text, duration_ms)].
 
-    streaming + 셔플 버퍼(시드 고정)로 필요한 만큼만 받는다. test 분할.
-    숫자가 든 문장·말소리가 없는 음성은 제외하고 stats[lang] 에 센다.
+    streaming + 셔플 버퍼(시드 고정)로 필요한 만큼만 받습니다. test 분할.
+    숫자가 든 문장·말소리가 없는 음성은 제외하고 stats[lang] 에 셉니다.
     """
     try:
         from datasets import Audio, load_dataset

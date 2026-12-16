@@ -4,7 +4,7 @@
 L0 생존 >= ok_min_survivors -> ok/level 0.  L0 생존 1~2 -> L1 재판정 -> relaxed/level 1.
 L0·L1 생존 0 -> L2(재의역 1회) -> L0 -> L1 재판정 -> 생존 >= 1 이면 그 단계 status/level 2.  그래도 0 -> L3 forced.
 
-모든 후보에 대해 말투·투영·속도·의미·입모양을 끝까지 계산한다(탈락해도 디버그용).
+모든 후보에 대해 말투·투영·속도·의미·입모양을 끝까지 계산합니다(탈락해도 디버그용).
 계산 순서: 말투 -> 투영 -> 의미(QE 는 후보 전체를 한 번에 배치) -> 입모양.
 """
 from __future__ import annotations
@@ -45,7 +45,7 @@ def _floor_half_up(x: float) -> int:
 
 
 def resolve_services(services, cfg):
-    """기본 부품(C3 style_gate, C5 lip_distance)을 채우고 필수 부품을 확인한다."""
+    """기본 부품(C3 style_gate, C5 lip_distance)을 채우고 필수 부품을 확인합니다."""
     if services is None:
         raise ValueError("services 가 필요하다")
     style_fn = services.style_gate or default_style_gate
@@ -87,7 +87,7 @@ def _eval_style_projection(ce: CandidateEval, ctx, services, style_fn, cfg, rc, 
             from ...c3_style.classifier import classify
             _lvl, per = classify(text, services.morph, cfg=cfg)
             ce.style_ending = per[-1]["suffix"] if per else None
-        except Exception:  # 말투 끝 표시는 디버그용이므로 실패해도 선택을 막지 않는다
+        except Exception:  # 말투 끝 표시는 디버그용이므로 실패해도 선택을 막지 않습니다
             ce.style_ending = None
         if text.split():
             ce.projection = project(text, ctx, services.morph, services.g2p, cfg)
@@ -98,7 +98,7 @@ def _eval_lip(ce: CandidateEval, ctx, services, lip_fn, cfg, rc, result) -> None
     if ce.projection is None:
         return
     w = merged_w_lip(ctx, ce.projection)
-    if all(x == 0 for x in w):  # w 가 전부 0 이면 d 를 계산하지 않는다
+    if all(x == 0 for x in w):  # w 가 전부 0 이면 d 를 계산하지 않습니다
         ce.d, ce.d_chunks = None, [None] * len(w)
         return
     with _item(rc, ctx.analysis.seg_id, ce.candidate.cand_id):
@@ -112,7 +112,7 @@ def _eval_lip(ce: CandidateEval, ctx, services, lip_fn, cfg, rc, result) -> None
 
 
 def _eval_semantic(evals, ctx, services, rc) -> None:
-    """후보 전체의 QE 를 한 번에 배치한다."""
+    """후보 전체의 QE 를 한 번에 배치합니다."""
     src = ctx.analysis.text_en
     qs = services.qe.score_batch([(src, ce.candidate.text) for ce in evals])
     if len(qs) != len(evals):
@@ -145,7 +145,7 @@ def q_ref_of(evals) -> Optional[float]:
 
 
 def judge(ce: CandidateEval, level: str, q_ref, cfg) -> dict:
-    """level("L0"|"L1")의 속도·의미 판정을 계산해 {"rate", "semantic"} GateResult 를 돌려준다(저장하지 않음)."""
+    """level("L0"|"L1")의 속도·의미 판정을 계산해 {"rate", "semantic"} GateResult 를 돌려줍니다(저장하지 않음)."""
     bounds = cfg.p3.bounds[level]
     delta = float(cfg.c4.delta[level])
     return {
@@ -155,7 +155,7 @@ def judge(ce: CandidateEval, level: str, q_ref, cfg) -> dict:
 
 
 def apply_level(evals, level: str, cfg) -> list[CandidateEval]:
-    """모든 후보에 level 판정을 기록(gates, survived, first_fail)하고 생존 후보를 돌려준다."""
+    """모든 후보에 level 판정을 기록(gates, survived, first_fail)하고 생존 후보를 돌려줍니다."""
     q_ref = q_ref_of(evals)
     for ce in evals:
         ce.gates.update(judge(ce, level, q_ref, cfg))
@@ -263,7 +263,7 @@ def run_ladder(ctx, candidates, services, cfg) -> SelectionResult:
     evals = evaluate_all(ctx, cands, services, style_fn, lip_fn, cfg, rc, result)
 
     def decide(evs) -> Optional[tuple[str, list]]:
-        """L0 -> (생존 < 최소면) L1. 생존이 1 이상인 단계를 (level, 생존목록)으로 돌려준다."""
+        """L0 -> (생존 < 최소면) L1. 생존이 1 이상인 단계를 (level, 생존목록)으로 돌려줍니다."""
         s0 = apply_level(evs, "L0", cfg)
         if len(s0) >= min_surv:
             return "L0", s0
@@ -285,7 +285,7 @@ def run_ladder(ctx, candidates, services, cfg) -> SelectionResult:
         return result
 
     # ---- L2: 재의역 1회
-    # decide() 가 마지막으로 L1 을 적용했으므로 L0 판정이 필요하면 아래에서 다시 적용한다.
+    # decide() 가 마지막으로 L1 을 적용했으므로 L0 판정이 필요하면 아래에서 다시 적용합니다.
     reparaphrased = False
     fn = services.paraphrase_fn
     if fn is None:
@@ -298,7 +298,7 @@ def run_ladder(ctx, candidates, services, cfg) -> SelectionResult:
         reparaphrased = True
         try:
             raw = fn(ctx, round=1, feedback=(chunk_texts, deltas))
-        except Exception as e:  # 재의역 실패는 L3 으로 넘어간다(오류는 기록)
+        except Exception as e:  # 재의역 실패는 L3 으로 넘어갑니다(오류는 기록)
             raw = None
             _warn(rc, result, "REPARAPHRASE_FAILED", f"{type(e).__name__}: {str(e)[:200]}", seg_id=seg_id)
         new = _new_candidates(raw, evals) if raw is not None else []
@@ -329,7 +329,7 @@ def run_ladder(ctx, candidates, services, cfg) -> SelectionResult:
             return result
 
     # ---- L3: 강제
-    apply_level(evals, "L1", cfg)  # 디버그 표의 게이트 열을 가장 느슨한 단계(L1) 기준으로 맞춘다
+    apply_level(evals, "L1", cfg)  # 디버그 표의 게이트 열을 가장 느슨한 단계(L1) 기준으로 맞춥니다
     mark_lowest_levels(evals, cfg)
     pool = [ce for ce in evals if ce.gates["style"].passed and ce.projection is not None]
     if not pool:

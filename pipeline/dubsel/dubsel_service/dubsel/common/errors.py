@@ -1,6 +1,6 @@
 """오류 코드 상수와 예외 클래스.
 
-경고 코드는 문자열 상수로 두고 rc.warn(code, ...)에 그대로 넘긴다.
+경고 코드는 문자열 상수로 두고 rc.warn(code, ...)에 그대로 넘깁니다.
 """
 from __future__ import annotations
 
@@ -35,7 +35,7 @@ E_NOT_IMPLEMENTED = "NOT_IMPLEMENTED"
 
 
 class DubselError(Exception):
-    """프로젝트 공통 예외. code 로 종류를 구분한다."""
+    """프로젝트 공통 예외. code 로 종류를 구분합니다."""
 
     code = "DUBSEL_ERROR"
 

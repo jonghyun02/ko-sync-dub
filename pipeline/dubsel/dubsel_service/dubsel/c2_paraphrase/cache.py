@@ -12,7 +12,7 @@ from typing import Optional
 class LLMCache:
     """키 = sha256(provider, model, prompt_version, 전체 프롬프트, temperature, seed). 값 = 원문 응답.
 
-    path 가 ":memory:" 이면 메모리 캐시. 호출마다 연결을 열고 닫아 프로세스 간에도 안전하다(파일 캐시일 때).
+    path 가 ":memory:" 이면 메모리 캐시. 호출마다 연결을 열고 닫아 프로세스 간에도 안전합니다(파일 캐시일 때).
     """
 
     def __init__(self, path):

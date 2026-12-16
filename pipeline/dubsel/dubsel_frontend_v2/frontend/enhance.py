@@ -83,8 +83,8 @@ def _run_df2(out_dir: Path, cfg: dict, df_python, runner, session, src: Path) ->
 
 def run_enhance(out_dir, cfg: dict, df_python, runner=None, session=None, separator=None, device=None) -> dict:
     """enhance.method: demucs (기본: 보컬 분리 + 배경음 스템 audio/bgm_48k.wav) | df2 (잡음 제거만) |
-    both(demucs -> df2). 어느 방식이든 최종 음성은 audio/enhanced_48k.wav, audio/enhanced_16k.wav 로 같다
-    (뒤 단계는 방식을 모른다). 배경음 스템은 demucs/both 일 때만 생긴다."""
+    both(demucs -> df2). 어느 방식이든 최종 음성은 audio/enhanced_48k.wav, audio/enhanced_16k.wav 로 같습니다
+    (뒤 단계는 방식을 모릅니다). 배경음 스템은 demucs/both 일 때만 생깁니다."""
     out_dir = Path(out_dir)
     audio = out_dir / "audio"
     src = audio / "mixture_48k.wav"

@@ -1,4 +1,4 @@
-"""Anthropic 어댑터 (미구현: 현재 사용자는 OpenAI 를 쓴다)."""
+"""Anthropic 어댑터 (미구현: 현재 사용자는 OpenAI 를 씁니다)."""
 from __future__ import annotations
 
 from ..llm_port import LLMPort

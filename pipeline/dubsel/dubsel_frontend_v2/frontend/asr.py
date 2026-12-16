@@ -104,8 +104,8 @@ def _ends_sentence(word: str, end_chars: str, closing_chars: str) -> bool:
 
 
 def _split_by_gap(words, gap_ms, hard_gap_ms=None, end_chars="", closing_chars=""):
-    """쉼이 gap_ms 이상이고 앞 단어가 문장 끝이면 나눈다. hard_gap_ms 이상이면 부호와 무관하게 나눈다.
-    (문장 중간의 짧은 쉼에서 자르면 번역·TTS 가 문장 조각을 받게 된다. 그 쉼은 C1 이 덩어리로 다룬다.)"""
+    """쉼이 gap_ms 이상이고 앞 단어가 문장 끝이면 나눕니다. hard_gap_ms 이상이면 부호와 무관하게 나눕니다.
+    (문장 중간의 짧은 쉼에서 자르면 번역·TTS 가 문장 조각을 받게 됩니다. 그 쉼은 C1 이 덩어리로 다룹니다.)"""
     pieces, cur = [], [words[0]]
     for prev, w in zip(words, words[1:]):
         gap = w["start_ms"] - prev["end_ms"]

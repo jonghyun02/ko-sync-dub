@@ -70,7 +70,7 @@ def _safe_name(s: str) -> str:
 
 
 class _Tee:
-    """스트림 내용을 원래 스트림과 파일에 동시에 쓴다."""
+    """스트림 내용을 원래 스트림과 파일에 동시에 씁니다."""
 
     def __init__(self, original, fileobj):
         self._orig = original
@@ -100,7 +100,7 @@ class _Tee:
 
 
 class _ItemFilter(logging.Filter):
-    """로그 레코드에 현재 item 식별자 문자열을 붙인다."""
+    """로그 레코드에 현재 item 식별자 문자열을 붙입니다."""
 
     def filter(self, record: logging.LogRecord) -> bool:
         it = _item_var.get()
@@ -114,7 +114,7 @@ class _ItemFilter(logging.Filter):
 
 
 class _ItemCtx:
-    """rc.item(...) 컨텍스트 매니저. catch=True 면 예외를 기록하고 삼킨다(그 항목만 실패 처리)."""
+    """rc.item(...) 컨텍스트 매니저. catch=True 면 예외를 기록하고 삼킵니다(그 항목만 실패 처리)."""
 
     def __init__(self, rc: "RunContext", seg_id=None, cand_id=None, catch: bool = False, **inputs):
         self.rc = rc
@@ -322,7 +322,7 @@ class RunContext:
 
     def _teardown_streams(self) -> None:
         try:
-            # 다른 곳에서 교체했다면 건드리지 않는다
+            # 다른 곳에서 교체했다면 건드리지 않습니다
             if sys.stdout is self._tee[0]:
                 sys.stdout = self._orig_streams[0]
             if sys.stderr is self._tee[1]:
@@ -420,7 +420,7 @@ class RunContext:
             self._write_inputs()
 
     def set_extra(self, key: str, value: Any) -> None:
-        """summary.json 의 extra 항목에 추가 정보를 넣는다(단계 스크립트의 테스트 결과 등)."""
+        """summary.json 의 extra 항목에 추가 정보를 넣습니다(단계 스크립트의 테스트 결과 등)."""
         self._extra[key] = value
 
     def set_status(self, status: str) -> None:
@@ -428,7 +428,7 @@ class RunContext:
         self._status_override = status
 
     def write_output(self, rel_path: str, obj_or_bytes, stage: Optional[str] = None) -> Path:
-        """outputs/<rel_path> 에 저장하고 manifest 에 올린다. dict/list 는 JSON, str 은 UTF-8 텍스트."""
+        """outputs/<rel_path> 에 저장하고 manifest 에 올립니다. dict/list 는 JSON, str 은 UTF-8 텍스트."""
         dest = self.outputs_dir / rel_path
         dest.parent.mkdir(parents=True, exist_ok=True)
         if isinstance(obj_or_bytes, (bytes, bytearray)):
@@ -442,7 +442,7 @@ class RunContext:
         return dest
 
     def copy_output(self, path, rel_path: Optional[str] = None, stage: Optional[str] = None) -> Path:
-        """다른 경로의 산출물을 outputs/ 로 사본을 둔다."""
+        """다른 경로의 산출물을 outputs/ 로 사본을 둡니다."""
         src = Path(path)
         rel = rel_path or src.name
         dest = self.outputs_dir / rel
@@ -452,7 +452,7 @@ class RunContext:
         return dest
 
     def register_output(self, rel_path: str, stage: Optional[str] = None) -> None:
-        """outputs/ 안에 다른 프로세스가 이미 만든 파일(pytest 결과 등)을 manifest 에 올린다."""
+        """outputs/ 안에 다른 프로세스가 이미 만든 파일(pytest 결과 등)을 manifest 에 올립니다."""
         self._register_output(self.outputs_dir / rel_path, rel_path, stage)
 
     # ---------------- 내부 기록 ----------------
@@ -513,7 +513,7 @@ class RunContext:
             json.dumps(env, ensure_ascii=False, indent=2, default=str) + "\n", encoding="utf-8", newline="\n")
 
     def _record_error(self, exc: BaseException, tb, skipped: bool) -> None:
-        """오류를 summary.errors, errors/<n>_<stage>.txt, run.log, events.jsonl 에 남긴다."""
+        """오류를 summary.errors, errors/<n>_<stage>.txt, run.log, events.jsonl 에 남깁니다."""
         ctx = getattr(exc, "_dubsel_ctx", None) or dict(_item_var.get())
         stage = _stage_var.get() or "-"
         frames = traceback.extract_tb(tb if tb is not None else exc.__traceback__)
@@ -546,7 +546,7 @@ class RunContext:
         except Exception:
             pass
         text = f"{type(exc).__name__}: {exc}"
-        # 단계 바깥에서 기록될 때도 오류가 난 시점의 seg_id/cand_id 를 로그에 붙인다
+        # 단계 바깥에서 기록될 때도 오류가 난 시점의 seg_id/cand_id 를 로그에 붙입니다
         token = _item_var.set(dict(ctx) if ctx else {})
         try:
             logging.getLogger("dubsel").error(f"[{module}:{func}:{line}] {text}")
@@ -556,7 +556,7 @@ class RunContext:
 
 
 def stage(name: str, n_items: Optional[int] = None):
-    """@stage("c2.validate") 데코레이터. 활성 RunContext 가 없으면 그냥 호출한다."""
+    """@stage("c2.validate") 데코레이터. 활성 RunContext 가 없으면 그냥 호출합니다."""
 
     def deco(fn):
         @functools.wraps(fn)

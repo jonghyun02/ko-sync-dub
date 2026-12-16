@@ -1,6 +1,6 @@
 """C2 실행: 03 + 04 (+ calibration) -> work/c2_candidates.json.
 
-판정·점수는 하지 않는다. 세그먼트마다 1-best(cand_id 0) + LLM 후보(1~n)를 만들어 검증·캐시한다.
+판정·점수는 하지 않습니다. 세그먼트마다 1-best(cand_id 0) + LLM 후보(1~n)를 만들어 검증·캐시합니다.
 """
 from __future__ import annotations
 
@@ -60,7 +60,7 @@ _RUNTIME: Optional[C2Runtime] = None
 
 def set_runtime(cfg, llm: LLMPort, cache: Optional[LLMCache] = None,
                 sleep: Callable[[float], None] = time.sleep) -> C2Runtime:
-    """paraphrase_segment 가 쓸 기본 설정·LLM·캐시를 지정한다(8·9단계 통합에서 한 번 호출)."""
+    """paraphrase_segment 가 쓸 기본 설정·LLM·캐시를 지정합니다(8·9단계 통합에서 한 번 호출)."""
     global _RUNTIME
     _RUNTIME = C2Runtime(cfg, llm, cache, sleep)
     return _RUNTIME
@@ -86,7 +86,7 @@ def _add_warn(result: C2Result, code: str) -> None:
 
 
 def _call_with_backoff(llm: LLMPort, prompt: str, cfg, sleep, rc):
-    """지수 백오프(대기 = backoff_base_s × 2^i, backoff_retries 회). 모두 실패하면 마지막 예외를 던진다."""
+    """지수 백오프(대기 = backoff_base_s × 2^i, backoff_retries 회). 모두 실패하면 마지막 예외를 던집니다."""
     retries = int(cfg.c2.backoff_retries)
     base = float(cfg.c2.backoff_base_s)
     for i in range(retries + 1):
@@ -104,10 +104,10 @@ def _call_with_backoff(llm: LLMPort, prompt: str, cfg, sleep, rc):
 def paraphrase_segment(ctx: SegmentContext, round: int = 0, feedback=None, *, cfg=None,  # noqa: A002
                        llm: Optional[LLMPort] = None, cache: Optional[LLMCache] = None,
                        sleep: Optional[Callable[[float], None]] = None) -> C2Result:
-    """세그먼트 하나의 후보를 생성·검증·캐시. 폴백 단계가 재의역에 호출한다(round=1, feedback=(chunk_texts, Δs)).
+    """세그먼트 하나의 후보를 생성·검증·캐시. 폴백 단계가 재의역에 호출합니다(round=1, feedback=(chunk_texts, Δs)).
 
-    cfg·llm·cache·sleep 을 생략하면 set_runtime 으로 지정한 값, 그것도 없으면 기본 설정·Real LLM·파일 캐시를 쓴다.
-    round 0: cand_id 0 = 1-best, 1~n = LLM. round >= 1: cand_id 는 n+1 부터(1-best 는 다시 넣지 않는다).
+    cfg·llm·cache·sleep 을 생략하면 set_runtime 으로 지정한 값, 그것도 없으면 기본 설정·Real LLM·파일 캐시를 씁니다.
+    round 0: cand_id 0 = 1-best, 1~n = LLM. round >= 1: cand_id 는 n+1 부터(1-best 는 다시 넣지 않습니다).
     """
     rt = _RUNTIME
     if cfg is None:
@@ -212,7 +212,7 @@ def run_paraphrase(analysis_path, translation_path, calibration_path, out_path, 
                    sleep: Optional[Callable[[float], None]] = None) -> dict:
     """클립 전체 C2 실행. -> {"out_path", "n_items", "n_skipped", "skipped", "stats"...}.
 
-    RunContext 안에서 부르면 stage·item·산출물(outputs/)이 기록된다.
+    RunContext 안에서 부르면 stage·item·산출물(outputs/)이 기록됩니다.
     """
     rc = current_run()
     out_path = Path(out_path)
