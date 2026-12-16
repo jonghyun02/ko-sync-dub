@@ -441,7 +441,8 @@ TRANSLATE_STEPS = {
 
 
 def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -> None:
-    """번역(pipeline/translate): 번역단이 대본 전체를 한 번에 옮기고, 검사단(CED → CETC → 수정)이 치명적 오류만 고칩니다.
+    """번역(pipeline/translate): 번역단이 대본을 옮기고, 검사단(CED → CETC → 수정)이 치명적 오류만 고칩니다.
+    긴 대본은 구간을 나눠 번역·검수하고, 진행률은 구간 단위로 이어서 보여 줍니다.
 
     원문 언어는 앞단(전사)이 쓴 언어(pipeline/config.py 의 ASR_LANGUAGE)를 따릅니다. 대사는 다음 단계가 읽는 translated_ko 에 넣고, 검사단 기록(cetc·
     translation_before_revision·asr_suspect)은 그 줄에 같이 남깁니다. 모델에 보낸 프롬프트·답 전문과 토큰·비용은
@@ -459,13 +460,25 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
     def say(msg: str) -> None:
         print(f"[번역] {msg.strip()}", flush=True)
 
+    chunk_state = [1, 1]  # [지금 구간, 전체 구간]
+    shown = [0.0]         # 검사가 절반으로 나뉘어 앞 단계부터 다시 돌 때 진행률이 뒤로 가지 않게
+
+    def on_chunk(idx: int, total: int) -> None:
+        chunk_state[0], chunk_state[1] = idx, total
+
     def on_step(step: str) -> None:
         frac, text = TRANSLATE_STEPS[step]
-        prog.update(frac, f"{len(manifest)}문장 {text}" if step == "translate" else text)
+        idx, total = chunk_state
+        if total > 1:
+            frac = ((idx - 1) + frac) / total
+            text = f"구간 {idx}/{total} · " + ("대본 번역 중" if step == "translate" else text)
+        shown[0] = max(shown[0], frac)
+        prog.update(shown[0], f"{len(manifest)}문장 {text}" if step == "translate" else text)
 
     try:
         llm = Claude(model=CLAUDE_MODEL, say=say)
-        rows, log = run(llm, manifest, lang=ASR_LANGUAGE, say=say, on_step=on_step)  # 앞단(전사)의 언어
+        rows, log = run(llm, manifest, lang=ASR_LANGUAGE, say=say, on_step=on_step,
+                        on_chunk=on_chunk)  # 앞단(전사)의 언어
     except TranslateError as e:
         raise StageError(str(e)) from e
     except anthropic.AuthenticationError as e:
@@ -489,7 +502,8 @@ def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -
     ):
         stale_dubsel.unlink(missing_ok=True)
     save_manifest(work, "translate", rows)
-    say(f"원문 {log['lang']}, 검사단이 고른 줄 {len(log.get('ced', []))}개 → 오류로 확인 {len(log.get('cetc', []))}개 "
+    chunks_note = f", {log['chunks']}구간" if log.get("chunks", 1) > 1 else ""
+    say(f"원문 {log['lang']}{chunks_note}, 검사단이 고른 줄 {len(log.get('ced', []))}개 → 오류로 확인 {len(log.get('cetc', []))}개 "
         f"→ 고친 줄 {len(log.get('before_fix', {}))}개, 비용 약 ${llm.cost():.4f}")
 
 

@@ -1,4 +1,4 @@
-"""번역단 + 검사단: 대본 전체를 한 번에 번역하고, 독립 검사자 둘이 모두 오류라고 본 줄만 고칩니다.
+"""번역단 + 검사단: 대본을 번역하고, 독립 검사자 둘이 모두 오류라고 본 줄만 고칩니다(긴 대본은 구간을 나눠 처리).
 
 
 <처리 순서 정리>
@@ -9,7 +9,9 @@
 
 
 <모델과 원문 언어 정리>
-모델: Claude Haiku 5.5, 추론(thinking) 끔. 영상 1개에 호출 2~4번.
+모델: Claude Haiku 5.5, 추론(thinking) 끔. 짧은 영상은 한 번에(호출 2~4번), 긴 대본은 구간을 나눠 번역·검수합니다.
+구간 나누기: MAX_CHUNK_SEGS 문장 또는 MAX_CHUNK_CHARS 글자를 넘으면 나누고, 뒤 구간에는 첫 구간의 맥락 분석을 넘깁니다.
+          그래도 응답이 max_tokens 에 걸리면 그 구간을 절반으로 나눠 다시 묻습니다(한 문장이 될 때까지).
 원문 언어: 앞단(전사)이 넘긴 lang 을 우선 따르고, 없으면 원문 글자(한자 수 vs 영어 단어 수)로 판단 → prompts/english/ 또는 prompts/chinese/
 """
 
@@ -34,13 +36,23 @@ LANGS = {"en": "english", "zh": "chinese"}                 # 언어 코드 → �
 SOURCE_KEYS = ("source_en", "source_zh", "source", "text")   # 원문이 들어 있을 수 있는 칸 이름 (앞에서부터 찾음)
 MODEL = "claude-haiku-5-5"
 PRICE = {"input": 0.10, "output": 0.50}   # USD / 100만 토큰 (비용 표시용)
+TRANSLATE_MAX_TOKENS = 16000              # 번역단 한 번 호출의 최대 출력 토큰
+CHECK_MAX_TOKENS = 8000                   # 검사단(CED·CETC·수정) 한 번 호출의 최대 출력 토큰
+MAX_CHUNK_SEGS = 50                       # 한 번에 번역할 최대 문장 수 (넘으면 구간을 나눔)
+MAX_CHUNK_CHARS = 6000                    # 한 번에 번역할 원문 최대 글자 수 (넘으면 구간을 나눔)
+PREV_CONTEXT_CHARS = 2000                 # 뒤 구간에 넘길 앞 구간 맥락 분석의 최대 글자 수
 
 Say = Callable[[str], None]          # 진행 메시지를 받을 곳 (기본 print)
 OnStep = Callable[[str], None]       # 모델을 부르기 직전에 단계 이름(translate·ced·cetc·fix)을 받을 곳
+OnChunk = Callable[[int, int], None] # 구간을 시작할 때 (지금 구간 번호(1부터), 전체 구간 수)를 받을 곳
 
 
 class TranslateError(RuntimeError):
     """번역을 이어 갈 수 없을 때. 메시지는 사람에게 그대로 보여 줍니다."""
+
+
+class _TruncatedError(TranslateError):
+    """응답이 max_tokens 에 걸려 잘렸을 때. 구간이 두 문장 이상이면 절반으로 나눠 다시 묻습니다."""
 
 
 def _print(msg: str) -> None:
@@ -48,6 +60,10 @@ def _print(msg: str) -> None:
 
 
 def _no_step(step: str) -> None:
+    pass
+
+
+def _no_chunk(idx: int, total: int) -> None:
     pass
 
 
@@ -257,18 +273,44 @@ class Claude:
         return (self.tokens_in * PRICE["input"] + self.tokens_out * PRICE["output"]) / 1e6
 
 
+# ── 구간 나누기 ───────────────────────────────────────────────────────────
+def split_chunks(segs, key: str, max_segs: int = MAX_CHUNK_SEGS, max_chars: int = MAX_CHUNK_CHARS) -> list[list[dict]]:
+    """긴 대본을 응답이 max_tokens 에 걸리지 않게 문장 수·글자 수 기준으로 나눕니다(원래 순서 유지)."""
+    if not segs:
+        return []
+    chunks: list[list[dict]] = []
+    cur: list[dict] = []
+    chars = 0
+    for s in segs:
+        n = len(s[key])
+        if cur and (len(cur) >= max_segs or chars + n > max_chars):
+            chunks.append(cur)
+            cur, chars = [], 0
+        cur.append(s)
+        chars += n
+    if cur:
+        chunks.append(cur)
+    return chunks
+
+
 # ── ① 번역단 ──────────────────────────────────────────────────────────────
-def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step):
+def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step, prev_context: str = ""):
     lines = "\n".join(
         f"[{_norm_sid(s['segment_id'])}] | {_one_line(s.get('speaker_id', 'SPEAKER'))} | {s.get('target_ko_syllables') or '-'} | {_one_line(s[key])}"
         for s in segs
     )
     prompt = fill(read_prompt(prompts, "step1_translate.txt"), transcript=lines)
+    if prev_context:   # 뒤 구간: 앞 구간에서 정한 이름·용어·말투를 이어 가게 맥락 분석을 원문 앞에 끼웁니다
+        ctx_block = ("\n\n# Context from earlier part of the same video "
+                     "(keep names, terms, and speech levels consistent with this)\n"
+                     + prev_context[:PREV_CONTEXT_CHARS] + "\n")
+        marker = "\n# Transcript "
+        prompt = prompt.replace(marker, ctx_block + marker, 1) if marker in prompt else prompt + ctx_block
     on_step("translate")
-    r = llm(prompt, max_tokens=16000)
+    r = llm(prompt, max_tokens=TRANSLATE_MAX_TOKENS)
     log["calls"].append({"step": "translate", "prompt": prompt, **r})
-    if r["stop_reason"] == "max_tokens":
-        raise TranslateError("번역 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
+    if r.get("stop_reason") == "max_tokens":
+        raise _TruncatedError("번역 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
     data = last_json_array(r["text"], required_keys=("segment_id", "translation_ko"), allow_empty=False)
     if not data:
         raise TranslateError("번역 응답에서 최종 번역(JSON 배열)을 찾지 못했어요")
@@ -286,10 +328,13 @@ def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step):
     except (KeyError, TypeError, AttributeError) as e:   # 답의 줄에 칸이 빠졌으면 읽을 수 있는 말로 멈춥니다
         raise TranslateError(f"번역 응답의 JSON 줄에 segment_id·translation_ko 칸이 없어요 ({e!r})") from e
     # 검사단 호출 전에 빠진 줄을 먼저 확인해 불필요한 API 호출을 막습니다
-    for s in segs:
-        sid = _norm_sid(s["segment_id"])
+    wanted = {_norm_sid(s["segment_id"]) for s in segs}
+    for sid in wanted:
         if sid not in by_id:
             raise TranslateError(f"{sid}번 줄 번역이 응답에 없어요")
+    # 이 구간 밖의 줄 번호가 답에 섞여 오면 버립니다(앞 구간에서 이미 검수·수정한 줄을 덮어쓰지 않게)
+    by_id = {k: v for k, v in by_id.items() if k in wanted}
+    suspect = {k: v for k, v in suspect.items() if k in wanted}
     # 검사단에 넘길 맥락 분석 = 번역 응답의 1번 섹션(1번 안의 번호 목록 '2. ...' 에 잘리지 않게 2번 섹션 제목을 먼저 찾음)
     m = re.search(r"^[#*\s]*2[.)]\s*\*{0,2}\s*(?:Local\s+context|Step\s*2|국지|문맥)", r["text"], re.M | re.I)
     if not m:
@@ -298,8 +343,34 @@ def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step):
     return by_id, suspect, context
 
 
+def _translate_adaptive(llm, segs, key, prompts: Path, log, on_step: OnStep, say: Say, prev_context: str = ""):
+    """번역 응답이 max_tokens 에 걸리면 구간을 절반으로 나눠 다시 묻습니다."""
+    try:
+        return translate(llm, segs, key, prompts, log, on_step, prev_context=prev_context)
+    except _TruncatedError:
+        if len(segs) <= 1:
+            raise
+        mid = len(segs) // 2
+        say(f"  [자동 분할] {len(segs)}문장 번역 응답이 길어 {mid}문장 + {len(segs) - mid}문장으로 나눠 다시 물어요")
+        b1, s1, c1 = _translate_adaptive(llm, segs[:mid], key, prompts, log, on_step, say, prev_context)
+        b2, s2, c2 = _translate_adaptive(llm, segs[mid:], key, prompts, log, on_step, say, prev_context or c1)
+        return {**b1, **b2}, {**s1, **s2}, (c1 or c2)
+
+
 # ── ②③④ 검사단 ──────────────────────────────────────────────────────────
 def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: OnStep = _no_step):
+    """기록(ced·cetc_all·cetc·rejected_fixes·missing_fixes)은 끝까지 마쳤을 때만 log 에 더합니다.
+    도중에 응답이 잘려 절반으로 나눠 다시 물을 때 같은 줄이 두 번 쌓이지 않게 하려는 것입니다."""
+    for k in ("ced", "cetc", "cetc_all", "rejected_fixes", "missing_fixes"):
+        log.setdefault(k, [])
+    log.setdefault("before_fix", {})
+    done: dict[str, list] = {"ced": [], "cetc_all": [], "cetc": []}
+
+    def finish(result):
+        for k, v in done.items():
+            log[k].extend(v)
+        return result
+
     src = {_norm_sid(s["segment_id"]): _one_line(s[key]) for s in segs}
     script = "\n".join(
         f"[{_norm_sid(s['segment_id'])}] | {_one_line(s[key])} | {_one_line(by_id.get(_norm_sid(s['segment_id']), ''))}"
@@ -309,10 +380,10 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
     # ② CED: 오류가 있는 줄 고르기
     p = fill(read_prompt(prompts, "step2_find_errors.txt"), context=context, script=script)
     on_step("ced")
-    r = llm(p, max_tokens=4000)
+    r = llm(p, max_tokens=CHECK_MAX_TOKENS)
     log["calls"].append({"step": "ced", "prompt": p, **r})
     if r.get("stop_reason") == "max_tokens":
-        raise TranslateError("검사(CED) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
+        raise _TruncatedError("검사(CED) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
     err = last_json_array(r["text"], required_keys=("segment_id",), strict_keys=False)
     if err is None:
         raise TranslateError("검사(CED) 응답에서 JSON 배열을 찾지 못했어요")
@@ -321,9 +392,9 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
         for e in err
         if _norm_sid(e.get("segment_id")) in by_id and _norm_sid(e.get("segment_id")) in src
     ]
-    log["ced"], log["cetc"], log["before_fix"] = err, [], {}
+    done["ced"] = err
     if not err:
-        return []
+        return finish([])
 
     # ③ CETC: 고른 줄의 오류 유형 분류 (NOT = 오류 아님)
     labels = json.loads((prompts / "step3_error_types.json").read_text(encoding="utf-8"))
@@ -335,14 +406,14 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
              label_descriptions="\n".join(f"- {k}: {v['description']}" for k, v in labels.items()),
              label_list=", ".join(labels))
     on_step("cetc")
-    r = llm(p, max_tokens=4000)
+    r = llm(p, max_tokens=CHECK_MAX_TOKENS)
     log["calls"].append({"step": "cetc", "prompt": p, **r})
     if r.get("stop_reason") == "max_tokens":
-        raise TranslateError("검사(CETC) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
+        raise _TruncatedError("검사(CETC) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
     typed = last_json_array(r["text"], required_keys=("segment_id", "label"), strict_keys=False)
     if typed is None:
         raise TranslateError("검사(CETC) 응답에서 JSON 배열을 찾지 못했어요")
-    log["cetc_all"] = typed
+    done["cetc_all"] = typed
     ced_ids = {e["segment_id"] for e in err}
     found = [
         {**c, "segment_id": _norm_sid(c.get("segment_id"))}
@@ -352,9 +423,9 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
         and c["label"] in labels
         and c["label"] != "NOT"
     ]
-    log["cetc"] = found
+    done["cetc"] = found
     if not found:
-        return []
+        return finish([])
 
     # ④ 수정: 두 검사자가 모두 오류라고 한 줄만
     reported = "\n".join(
@@ -363,10 +434,10 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
     )
     p = fill(read_prompt(prompts, "step4_fix.txt"), context=context, script=script, reported=reported)
     on_step("fix")
-    r = llm(p, max_tokens=4000)
+    r = llm(p, max_tokens=CHECK_MAX_TOKENS)
     log["calls"].append({"step": "fix", "prompt": p, **r})
     if r.get("stop_reason") == "max_tokens":
-        raise TranslateError("수정 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
+        raise _TruncatedError("수정 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
     fixed = last_json_array(r["text"], required_keys=("segment_id", "translation_ko"), strict_keys=False)
     if fixed is None:
         raise TranslateError("수정 응답에서 JSON 배열을 찾지 못했어요")
@@ -392,27 +463,63 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
             continue
         log["before_fix"].setdefault(sid, by_id[sid])
         by_id[sid] = new
-    missing = sorted(found_ids - seen_fixed)
-    if rejected:
-        log["rejected_fixes"] = rejected
-    if missing:
-        log["missing_fixes"] = missing
-    return found
+    log["rejected_fixes"].extend(rejected)
+    log["missing_fixes"].extend(sorted(found_ids - seen_fixed))
+    return finish(found)
+
+
+def _check_and_fix_adaptive(llm, segs, by_id, context, key, prompts: Path, log, on_step: OnStep, say: Say):
+    """검사·수정 응답이 max_tokens 에 걸리면 구간을 절반으로 나눠 다시 검사합니다."""
+    try:
+        return check_and_fix(llm, segs, by_id, context, key, prompts, log, on_step)
+    except _TruncatedError:
+        if len(segs) <= 1:
+            raise
+        mid = len(segs) // 2
+        say(f"  [검사 자동 분할] {len(segs)}문장 검사 응답이 길어 {mid}문장 + {len(segs) - mid}문장으로 나눠 다시 검사해요")
+        f1 = _check_and_fix_adaptive(llm, segs[:mid], by_id, context, key, prompts, log, on_step, say)
+        f2 = _check_and_fix_adaptive(llm, segs[mid:], by_id, context, key, prompts, log, on_step, say)
+        return [*f1, *f2]
 
 
 # ── 실행 ──────────────────────────────────────────────────────────────────
-def run(llm, segs, lang: str | None = None, say: Say = _print, on_step: OnStep = _no_step):
+def run(llm, segs, lang: str | None = None, say: Say = _print, on_step: OnStep = _no_step, *,
+        max_chunk_segs: int = MAX_CHUNK_SEGS, max_chunk_chars: int = MAX_CHUNK_CHARS, on_chunk: OnChunk = _no_chunk):
     """줄 목록(전사 결과)을 번역하고 검수합니다. lang 은 앞단(전사)이 알려 준 언어("en", "zh-CN", "English" 등)로,
     주면 그대로 따르고 없을 때만 원문 글자로 정합니다.
+
+    긴 대본은 구간을 나눠(뒤 구간은 첫 구간의 맥락 분석을 이어 받음) 번역·검수하고, 그래도 응답이 max_tokens 에
+    걸리면 절반으로 나눠 다시 묻습니다. 기록의 context 는 첫 구간의 맥락 분석입니다(1차 보정이 읽음).
 
     돌려주는 것: (줄마다 translation_ko 를 붙인 새 목록, 기록). 검사단이 고친 줄에는 cetc·translation_before_revision,
     전사 오류가 의심되는 이름이 있는 줄에는 asr_suspect 가 붙습니다. 기록에는 모델에 보낸 프롬프트·응답 전문이 있습니다."""
     key = find_source_key(segs)
     code = choose_language(segs, key, lang, say)
     prompts = PROMPTS_ROOT / LANGS[code]
-    log = {"lang": code, "source_key": key, "calls": []}
-    by_id, suspect, context = translate(llm, segs, key, prompts, log, on_step)
-    found = {_norm_sid(c["segment_id"]): c for c in check_and_fix(llm, segs, by_id, context, key, prompts, log, on_step)}
+    chunks = split_chunks(segs, key, max_chunk_segs, max_chunk_chars)
+    log: dict = {"lang": code, "source_key": key, "chunks": len(chunks), "calls": [],
+                 "ced": [], "cetc": [], "cetc_all": [], "before_fix": {}, "rejected_fixes": [], "missing_fixes": []}
+    if len(chunks) > 1:
+        say(f"  긴 대본({len(segs)}문장)이라 {len(chunks)}개 구간으로 나눠 번역·검수해요")
+    by_id: dict[str, str] = {}
+    suspect: dict[str, str] = {}
+    found: dict[str, dict] = {}
+    first_context = ""
+    for idx, chunk in enumerate(chunks, 1):
+        on_chunk(idx, len(chunks))
+        if len(chunks) > 1:
+            say(f"  [구간 {idx}/{len(chunks)}] {len(chunk)}문장 번역·검수 중")
+        c_by_id, c_suspect, ctx = _translate_adaptive(llm, chunk, key, prompts, log, on_step, say, first_context)
+        first_context = first_context or ctx
+        for c in _check_and_fix_adaptive(llm, chunk, c_by_id, ctx or first_context, key, prompts, log, on_step, say):
+            found[_norm_sid(c["segment_id"])] = c
+        by_id.update(c_by_id)
+        suspect.update(c_suspect)
+    if first_context:
+        log["context"] = first_context
+    for k in ("rejected_fixes", "missing_fixes"):   # 비었으면 예전처럼 기록에 남기지 않음
+        if not log[k]:
+            del log[k]
     out = []
     for s in segs:
         sid = _norm_sid(s["segment_id"])

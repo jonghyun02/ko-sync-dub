@@ -605,6 +605,26 @@ class Handler(BaseHTTPRequestHandler):
         line = _LOG_TOKEN_RE.sub(r"\1***", fmt % args)
         sys.stderr.write("%s %s\n" % (self.log_date_time_string(), line))
 
+    def _log_disconnect(self, err: BaseException) -> None:
+        """답을 보내기 전에 확장 프로그램·브라우저가 연결을 닫았을 때 traceback 대신 한 줄만 남깁니다(주소의 비밀 값은 가림)."""
+        client = self.client_address[0] if self.client_address else "?"
+        path = _LOG_TOKEN_RE.sub(r"\1***", getattr(self, "path", "") or "")
+        cmd = getattr(self, "command", None) or "?"
+        cur = RUNNER.snapshot().get("current") if RUNNER is not None else None
+        tail = f" 작업 {cur[0]} 은(는) 계속 진행 중입니다." if cur else ""
+        print(f"[연결 끊김] {client} {cmd} {path} ({type(err).__name__}): 클라이언트가 답을 받기 전에 연결을 닫았습니다.{tail}",
+              flush=True)
+
+    def _finish_response(self, body: bytes | None) -> None:
+        """헤더를 마치고 본문을 보냅니다. 상대가 먼저 끊었으면 한 줄 기록만 하고 넘어갑니다(작업은 그대로 진행)."""
+        try:
+            self.end_headers()
+            if body:
+                self.wfile.write(body)
+        except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError) as e:
+            self.close_connection = True
+            self._log_disconnect(e)
+
     def _send_json(self, code: int, data: dict) -> None:
         body = json.dumps(data, ensure_ascii=False, allow_nan=False).encode("utf-8")
         self.send_response(code)
@@ -612,9 +632,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        if self.command != "HEAD":
-            self.wfile.write(body)
+        self._finish_response(None if self.command == "HEAD" else body)
 
     def _body(self) -> dict | None:
         """본문 JSON 객체. 비었으면 {}, 읽지 못하면 None."""
@@ -642,9 +660,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; "
                                                     "img-src 'self'; frame-ancestors 'none'")
-        self.end_headers()
-        if not head:
-            self.wfile.write(body)
+        self._finish_response(None if head else body)
 
     def _send_bytes(self, body: bytes, content_type: str, head: bool) -> None:
         self.send_response(200)
@@ -652,9 +668,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
         self.send_header("X-Content-Type-Options", "nosniff")
-        self.end_headers()
-        if not head:
-            self.wfile.write(body)
+        self._finish_response(None if head else body)
 
     def _allowed(self) -> bool:
         """보낸 기기(이 PC)와 Host 를 봅니다. 통과하면 이 요청의 서버 주소를 기억합니다."""
@@ -799,7 +813,11 @@ class Handler(BaseHTTPRequestHandler):
             content_len = (end - start + 1) if size > 0 else 0
             self.send_header("Content-Length", str(content_len))
             self.send_header("Cache-Control", "no-cache")
-            self.end_headers()
+            try:
+                self.end_headers()
+            except (ConnectionResetError, ConnectionAbortedError, BrokenPipeError, TimeoutError):
+                self.close_connection = True
+                return  # 헤더를 보내기도 전에 브라우저가 끊은 것(탐색·닫기)이라 조용히 넘깁니다
             if head or fobj is None or content_len == 0:
                 return
             try:
