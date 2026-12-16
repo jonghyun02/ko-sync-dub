@@ -13,10 +13,12 @@
 
 from __future__ import annotations
 
+import http.client
 import ipaddress
 import json
 import re
 import shutil
+import socket
 import struct
 import subprocess
 import threading
@@ -60,18 +62,62 @@ def split_host(host: str) -> tuple[str, int | None]:
     return name, int(port) if re.fullmatch(r"[0-9]{1,5}", port) else -1
 
 
+def tailnet_ip_host(host: str, port: int) -> bool:
+    """Host 가 Tailscale 대역의 '숫자 주소:포트' 인지(일반 도커판에서 tailscale serve --tcp 로 부를 때).
+
+    컨테이너 안에서는 이 PC 의 Tailscale 주소를 알 수 없어 대역만 본다. DNS 리바인딩은 도메인 이름으로 오므로
+    숫자 주소만 받으면 막힌다.
+    """
+    name, p = split_host(host)
+    ip = norm_ip(name)
+    return p == port and ip is not None and (ip in TS_V4 or ip in TS_V6)
+
+
 def in_tailnet_or_local(addr: str) -> bool:
     """이 PC 자신이거나 Tailscale 대역 주소인지(계정 검사 전, 연결을 받자마자 거르는 가벼운 검사)."""
     ip = norm_ip(addr)
     return ip is not None and (ip.is_loopback or ip in TS_V4 or ip in TS_V6)
 
 
+class _UnixHTTPConnection(http.client.HTTPConnection):
+    """유닉스 도메인 소켓으로 tailscaled LocalAPI 에 HTTP 요청을 보내는 연결."""
+
+    def __init__(self, socket_path: str, timeout: float = 10.0) -> None:
+        super().__init__("local-tailscaled.sock", timeout=timeout)
+        self._socket_path = socket_path
+
+    def connect(self) -> None:
+        if not hasattr(socket, "AF_UNIX"):
+            raise OSError("이 운영체제는 유닉스 도메인 소켓(AF_UNIX)을 지원하지 않습니다.")
+        sock = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+        sock.settimeout(self.timeout)
+        sock.connect(self._socket_path)
+        self.sock = sock
+
+
+def read_localapi_status(socket_path: str, timeout: float = 10.0) -> dict:
+    """tailscaled LocalAPI 유닉스 소켓(/localapi/v0/status)에서 `tailscale status --json` 과 같은 JSON 을 읽는다."""
+    conn = _UnixHTTPConnection(socket_path, timeout=timeout)
+    try:
+        conn.request("GET", "/localapi/v0/status", headers={"Host": "local-tailscaled.sock"})
+        resp = conn.getresponse()
+        body = resp.read()
+        if resp.status != 200:
+            raise RuntimeError(f"LocalAPI HTTP {resp.status}: {body.decode('utf-8', errors='replace')[:200]}")
+        data = json.loads(body.decode("utf-8", errors="replace") or "{}")
+        return data if isinstance(data, dict) else {}
+    finally:
+        conn.close()
+
+
 def parse_route_table(text: str) -> list:
-    """/proc/net/route 내용 → 직접 붙어 있는 IPv4 망 대역들(기본 경로 0.0.0.0/0 은 뺀다)."""
+    """/proc/net/route 내용 → 직접 붙어 있는 도커 IPv4 망 대역들(기본 경로·Tailscale 인터페이스/대역은 제외)."""
     nets = []
     for line in text.splitlines()[1:]:
         c = line.split()
         if len(c) < 8:
+            continue
+        if c[0].startswith("tailscale"):
             continue
         try:
             dest, gateway, flags, mask = int(c[1], 16), int(c[2], 16), int(c[3], 16), int(c[7], 16)
@@ -82,7 +128,10 @@ def parse_route_table(text: str) -> list:
         # 이 표의 16진수는 리눅스 호스트 바이트 순서(x86 은 작은 끝)라 그 순서로 풀어야 192.168.0.0 꼴이 된다
         addr = ipaddress.IPv4Address(struct.pack("<I", dest))
         netmask = ipaddress.IPv4Address(struct.pack("<I", mask))
-        nets.append(ipaddress.ip_network(f"{addr}/{netmask}", strict=False))
+        net = ipaddress.ip_network(f"{addr}/{netmask}", strict=False)
+        if net.subnet_of(TS_V4):
+            continue  # Tailscale 대역은 반드시 Tailnet 계정 검사를 거치게 한다
+        nets.append(net)
     return nets
 
 
@@ -107,6 +156,8 @@ def docker_client_ok(addr: str, loopback_published: bool, nets: list) -> tuple[b
         return False, "보낸 주소를 알 수 없습니다."
     if ip.is_loopback:
         return True, ""
+    if ip in TS_V4 or ip in TS_V6:
+        return False, "Tailscale 주소는 도커 망 검사가 아니라 Tailscale 계정 검사를 거쳐야 합니다."
     if not loopback_published:
         return False, ("docker compose 로 켜 주세요. 포트가 호스트의 127.0.0.1 에만 열렸다는 표시"
                        "(DUBAPP_LOOPBACK_PUBLISHED=1)가 없어서 컨테이너 밖에서 온 요청은 받지 않습니다.")
@@ -152,9 +203,10 @@ class DockerGate:
 
 
 class Tailnet:
-    def __init__(self, port: int) -> None:
+    def __init__(self, port: int, socket_path: str = "") -> None:
         self.port = port
-        self.exe = tailscale_exe()
+        self.socket_path = (socket_path or "").strip()
+        self.exe = None if self.socket_path else tailscale_exe()
         self._lock = threading.Lock()          # 아래 값들
         self._refresh_lock = threading.Lock()  # tailscale 을 한 번에 하나만 부르게
         self.running = False
@@ -169,9 +221,19 @@ class Tailnet:
         self.on_change = None                  # 연결됨/끊김이 바뀌면 부름(서버 창에 안내를 다시 찍음)
         self._fails = 0                        # tailscale status 가 잇따라 실패한 횟수
 
+    def available(self) -> bool:
+        return bool(self.socket_path or self.exe)
+
+    def _fetch_status(self) -> dict:
+        if self.socket_path:
+            return read_localapi_status(self.socket_path, timeout=10.0)
+        assert self.exe is not None
+        p = subprocess.run([self.exe, "status", "--json"], capture_output=True, timeout=10)
+        return json.loads(p.stdout.decode("utf-8", errors="replace") or "{}")
+
     # ------------------------------------------------ 상태 읽기
     def refresh(self, min_gap: float = 5.0) -> None:
-        if not self.exe:
+        if not self.available():
             return
         with self._refresh_lock:
             if time.time() - self.checked < min_gap:
@@ -179,8 +241,7 @@ class Tailnet:
             self.checked = time.time()
             names, self_ips, peers, dns, login = set(), set(), {}, "", ""
             try:
-                p = subprocess.run([self.exe, "status", "--json"], capture_output=True, timeout=10)
-                st = json.loads(p.stdout.decode("utf-8", errors="replace") or "{}")
+                st = self._fetch_status()
                 me = st.get("Self") or {}
                 users = st.get("User") or {}
                 uid = me.get("UserID")
@@ -190,7 +251,7 @@ class Tailnet:
                     error = f"Tailscale 상태: {st.get('BackendState') or '알 수 없음'}"
                 elif me.get("Tags"):
                     # 태그된 기기는 UserID 가 사람 계정이 아니라 '태그 기기' 하나라서, 같은 계정 검사가 엉뚱해진다
-                    error = "이 PC 가 태그된 Tailscale 기기라 원격을 열지 않습니다(사람 계정으로 로그인한 기기여야 함)."
+                    error = "이 기기가 태그된 Tailscale 기기라 원격을 열지 않습니다(사람 계정으로 로그인한 기기여야 함)."
                 else:
                     error = ""
                     names = {dns, dns.split(".")[0], (me.get("HostName") or "").lower()} - {""}
@@ -206,8 +267,8 @@ class Tailnet:
                                 peers[str(norm_ip(ip))] = info
             except Exception as e:  # noqa: BLE001  Tailscale 이 꺼져 있거나 응답이 이상하면 원격을 닫는다(옛 목록도 버림)
                 self._fails += 1
-                if self._fails < 2:
-                    return  # 한 번 늦은 것(GPU 작업으로 바쁠 때 등)은 넘기고 옛 목록을 잠깐 더 쓴다. 두 번 잇따르면 닫음
+                if self._fails < 2 and self.running:
+                    return  # 이미 연결된 상태에서 한 번 늦은 것(GPU 작업으로 바쁠 때 등)만 넘기고 옛 목록을 잠깐 더 쓴다
                 error = f"tailscale status 실패: {type(e).__name__}: {e}"
             else:
                 self._fails = 0
@@ -226,7 +287,7 @@ class Tailnet:
     def start_watch(self, every: float = 60.0) -> None:
         def loop() -> None:
             while True:
-                time.sleep(every)
+                time.sleep(every if self.running else min(every, 5.0))
                 self.refresh(min_gap=0)
         threading.Thread(target=loop, daemon=True).start()
 

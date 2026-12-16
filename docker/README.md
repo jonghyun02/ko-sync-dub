@@ -79,7 +79,20 @@ docker compose run --rm -u root --entrypoint sh dub -c 'chown -R 1000:1000 /data
 
 - `compose.yaml` 의 포트는 `"127.0.0.1:8765:8765"` 처럼 **호스트의 127.0.0.1 에만** 연다. 이 서버에는 로그인이 없어서, 앞의 `127.0.0.1:` 을 지우면 같은 망의 누구나 작업을 넣고 결과를 볼 수 있다.
 - 서버는 compose 가 주는 `DUBAPP_LOOPBACK_PUBLISHED=1` 이 있을 때만 컨테이너 밖 요청을 받는다. 그래서 `docker run -p 8765:8765 ...` 처럼 compose 없이 켜면 요청이 403 으로 막힌다. 꼭 compose 로 켠다.
-- 도커판은 이 PC 에서만 쓴다. 다른 기기(노트북)에서 부르는 Tailscale 원격은 컨테이너에서 꺼져 있다.
+- **노트북에서 Tailscale 원격 접속(권장: 사이드카 모드 `compose.tailscale.yaml`)**:
+  `tailscale/tailscale` 사이드카 컨테이너와 네트워크를 공유하고 LocalAPI 유닉스 소켓(`/var/run/tailscale/tailscaled.sock`)으로 **같은 Tailscale 계정(태그 없는 개인 계정)·MagicDNS Host 검증**을 컨테이너 안에서도 그대로 수행한다.
+  ```powershell
+  # 1) 실행 (이 PC 의 127.0.0.1:8765 와 Tailscale 망 둘 다 지원, 공유기 LAN 은 차단)
+  docker compose -f compose.yaml -f compose.tailscale.yaml up -d
+
+  # 2) 처음 한 번 로그인 (.env 에 태그 없는 TS_AUTHKEY 를 넣지 않은 경우)
+  docker compose -f compose.yaml -f compose.tailscale.yaml exec tailscale tailscale up --accept-dns=false
+
+  # 3) 노트북 접속 주소 확인 ('[Tailscale] 계정 ...' 아래 MagicDNS 주소와 /extension.zip 안내 출력)
+  docker compose -f compose.yaml -f compose.tailscale.yaml logs -f dub
+  ```
+  노트북 크롬에서는 로그에 뜬 `http://<DUB_TS_HOSTNAME>.<tailnet>.ts.net:8765/extension.zip` 을 받아 압축을 풀어 올리면 별도 설정 없이 바로 연결된다.
+- *(대안, 계정 검사 없음)* 사이드카 없이 기본 `compose.yaml` 만 쓸 때는 이 PC 에서 `tailscale serve --bg --tcp 8765 tcp://127.0.0.1:8765` 를 실행하고 확장 ⚙ 에 이 PC 의 Tailscale 숫자 주소(`100.x.x.x`)를 넣는다. 이 방식은 같은 계정 여부를 검사하지 못하므로 Tailscale 망에서 이 PC 에 닿는 기기가 모두 쓸 수 있다. 끄기: `tailscale serve --tcp=8765 off`.
 
 ## 막힐 때
 
