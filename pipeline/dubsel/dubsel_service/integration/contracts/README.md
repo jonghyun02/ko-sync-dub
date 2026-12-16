@@ -24,7 +24,7 @@
 | `dubsel/05_script_final.json` | `pstts.script_final.v1` (dubsel) | 본인(D2) | 본인(K05, V), B |
 | `b_return/dub/render_log.json` | `pstts.render_log.v1` (이 폴더) | B | 본인(KB, V) |
 | `b_return/dub/dub_vocals_48k.wav`, `dub/tracks/SPK_xx.wav` | — (wav) | B | 본인(KB7, V) |
-| `b_return/out/dub_mix_48k.wav`, `out/output.mp4` | — (wav, mp4) | B | 본인(KB8~KB10) |
+| `b_return/out/dub_mix_48k.wav`, `out/output.mp4` | — (wav, mp4) | B | 본인(KB8\~KB10) |
 | `b_return/out/remix_report.json` | `pstts.remix_report.v1` (이 폴더) | B | 본인(KB1, KB8) |
 | `handoff_B/manifest.json` | `pstts.manifest.v1` (이 폴더) | 본인(PACK_B) | B(받은 파일 무결성 확인) |
 | `contract_report_<id>.json` | `pstts.contract_report.v1` (이 폴더) | 본인(check.py) | 본인(run_e2e), A·B(실패 시 반환) |

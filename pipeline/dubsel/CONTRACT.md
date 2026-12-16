@@ -31,7 +31,7 @@ JSON, UTF-8. 최상위 `schema`(`pstts.<이름>.v1`)와 `clip_id` 필수. 시간
 
 ## dubsel/05_script_final.json — `pstts.script_final.v1`
 최상위: `selector`, `run_id`, `config_hash`, `calibration_source`, `mock`, `created_at`, `segments[]`, `skipped[]`(`seg_id`, `reason`)
-구간: `seg_id`, `speaker_id`, `status`("ok"|"relaxed"|"forced"), `fallback_level`(0~3), `reparaphrased`, `needs_human_review`, `text_ko`, `chunks[]`, `applied_rho_bounds`, `applied_delta`, `alternates[]`, `scores`, `lip`, `verify`, `tts_params`, `warnings[]`
+구간: `seg_id`, `speaker_id`, `status`("ok"|"relaxed"|"forced"), `fallback_level`(0\~3), `reparaphrased`, `needs_human_review`, `text_ko`, `chunks[]`, `applied_rho_bounds`, `applied_delta`, `alternates[]`, `scores`, `lip`, `verify`, `tts_params`, `warnings[]`
 덩어리: `idx`, `text`, `start_ms`, `target_ms`, `pause_after_ms`, `rho`, `rho_tts` — 렌더는 `text` 를 `start_ms` 에 시작해 `target_ms` 길이로 맞춰 합성.
 ```json
 {"seg_id":"s0001","speaker_id":"SPK_00","status":"relaxed","fallback_level":1,"text_ko":"아폴로 십일호는 우리가 기억하는 그 첫 번째",

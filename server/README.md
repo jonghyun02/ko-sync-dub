@@ -18,7 +18,7 @@
 
 ## 구조
 
-LLM 은 번역(Claude)과 dubsel 의 길이 맞춰 바꿔 쓰기(Gemini)에 쓴다. 번역은 정해진 순서로 2~4번 부르는 **LLM 단계**이고, 도구를 스스로 고르는 에이전트는 없다. 번역단이 대본 전체를 한 번에 옮기고, 독립 검사자 둘(CED → CETC)이 모두 치명적 오류라고 본 줄만 번역자가 고친다. 사용자는 대본을 보기만 한다.
+LLM 은 번역(Claude)과 dubsel 의 길이 맞춰 바꿔 쓰기(Gemini)에 쓴다. 번역은 정해진 순서로 2\~4번 부르는 **LLM 단계**이고, 도구를 스스로 고르는 에이전트는 없다. 번역단이 대본 전체를 한 번에 옮기고, 독립 검사자 둘(CED → CETC)이 모두 치명적 오류라고 본 줄만 번역자가 고친다. 사용자는 대본을 보기만 한다.
 
 번역은 Claude API(`.env` 의 `ANTHROPIC_API_KEY`, 없으면 'API 키가 없습니다'를 띄운다), dubsel 은 Gemini API(`GEMINI_API_KEY`)와 CometKiwi(`HF_TOKEN`)를 쓴다. dubsel 쪽 키가 없으면 그 단계만 건너뛴다.
 
