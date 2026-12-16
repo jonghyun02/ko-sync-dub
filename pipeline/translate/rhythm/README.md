@@ -1,4 +1,4 @@
-# 2차 번역단: 리듬 맞추기 (pipeline/translate/rhythm)
+# 1차 번역 보정: 리듬 맞추기 (pipeline/translate/rhythm)
 
 > **한 줄 요약**: 1차 번역의 뜻은 그대로 두고, 원화자가 **실제로 말한 시간**(쉼 뺀 시간)과 **입을 다물고 쉬는 자리**에 맞게 한국어를 고쳐 쓴다. 늘리지는 않는다. 고쳐 쓴 글이 뜻 검사를 통과하지 못하면 1차를 그대로 쓴다.
 
@@ -20,7 +20,7 @@ from pipeline.translate.rhythm import run_rhythm, context_from_log, RhythmError
 
 llm = Claude(model=CLAUDE_MODEL, say=say)
 rows, log = run(llm, manifest, lang=..., say=say)                       # 1차 (지금 그대로)
-rows, log2 = run_rhythm(llm, rows, work / "s2_asr" / "whisperx.json",   # 2차 (새로)
+rows, log2 = run_rhythm(llm, rows, work / "s2_asr" / "whisperx.json",   # 1차 번역 보정 (새로)
                         st["vocals_wav"], context=context_from_log(log), say=say)
 for r in rows:
     r["translated_ko"] = r.pop("translation_ko")                         # 다음 단계 칸 이름 (지금과 같음)
@@ -40,31 +40,31 @@ for r in rows:
 - **설치**: 뜻 검사에 `unbabel-comet` 이 필요하다 (`pip install unbabel-comet`, 처음 한 번 모델 다운로드, CPU 로 돌아감). 영어 음절은 `cmudict`·`syllables` 가 있으면 그것으로 센다(실험과 같은 결과). 없으면 간단한 모음 세기로 대신한다.
 - **확인만**: `--mock` 은 API·뜻 검사 없이 흐름만 돈다.
   ```
-  python -m pipeline.translate.rhythm.rhythm_pass --rows 1차.json --words whisperx.json --vocals vocals.wav --out 2차.json --log 1차_log.json --mock
+  python -m pipeline.translate.rhythm.rhythm_pass --rows 1차.json --words whisperx.json --vocals vocals.wav --out 보정.json --log 1차_log.json --mock
   ```
-- **원문 언어**: 2차는 원문 글자(한자 수 vs 영어 단어 수)로 영어/중국어를 정한다 (`ASR_LANGUAGE` 를 따르지 않음).
+- **원문 언어**: 보정 단계는 원문 글자(한자 수 vs 영어 단어 수)로 영어/중국어를 정한다 (`ASR_LANGUAGE` 를 따르지 않음).
 
 ### 바뀐 점: 음절 칸 정보(`01_asr_slot.json`) 연결
 
-전사 단계가 구간마다 음절 칸 정보(`slot`: 말하는 시간, 목표·최소·최대 음절, 쉼 자리)를 함께 주게 되어, 2차가 이 값을 쓰도록 바꿨다.
+전사 단계가 구간마다 음절 칸 정보(`slot`: 말하는 시간, 목표·최소·최대 음절, 쉼 자리)를 함께 주게 되어, 보정 단계가 이 값을 쓰도록 바꿨다.
 
 ```python
 rows, log2 = run_rhythm(llm, rows, words, vocals_wav, context=context_from_log(log), say=say,
                         slot=work / "01_asr_slot.json")      # 없으면(None) 이전과 똑같이 동작
 ```
 
-| | 이전 2차 | 지금 (`slot` 을 줄 때) |
+| | 이전 보정 | 지금 (`slot` 을 줄 때) |
 |---|---|---|
-| 말한 시간 | 목소리에서 0.1초 이상 조용한 구간을 뺌 | 낱말 사이 0.2초 이상 틈을 뺌 (slot 계산식) |
-| 목표 음절 | 말한 시간 × 한국어 속도(5.99음절/초를 화자 빠르기로 조정) | 말한 시간 × 6.15 (slot 계산식) |
-| 줄이기 판단 | 목표보다 10%·2음절 넘게 길 때 | 최대 음절(말한 시간 × 7.6875)보다 길 때 |
-| 쉼표 자리 | 소리 분석 (0.25초 이상 쉼, 머뭇거림 제외) | 같음 |
+| 말한 시간 | 목소리에서 0.1초 이상 조용한 구간을 뺌 | 파일의 `speech_ms` (나눌 때는 낱말 길이 + `pauses` 가 아닌 틈) |
+| 목표 음절 | 말한 시간 × 한국어 속도(5.99음절/초를 화자 빠르기로 조정) | 파일의 `syl_target` |
+| 줄이기 판단 | 목표보다 10%·2음절 넘게 길 때 | 파일의 `syl_max` 보다 길 때 |
+| 쉼표 자리 | 소리 분석 (0.25초 이상 쉼, 머뭇거림 제외) | 파일 `pauses` 중 0.25초 이상 (머뭇거림 제외), 그중 목소리가 실제로 멈춘 곳만 |
 | 후보 만들기·고르기(뜻 점수·길이·말투·핵심어)·TTS 글 | — | 같음 |
-| `rhythm.speed` | 빠름/보통/느림 | 보통 (slot 계산식에 빠르기 조정이 없음) |
+| `rhythm.speed` | 빠름/보통/느림 | 보통 (slot 값에 빠르기 조정이 없음) |
 
-- slot 계산식은 받은 `01_asr_slot.json` 4개 영상 135구간 전부에서 같은 값이 나오는 것을 확인했다.
-- 번역 줄과 slot 구간이 나뉜 자리가 다르면, 낱말을 시각으로 가장 가까운 번역 줄에 붙여(최대 0.6초 벗어남 허용) 줄마다 같은 계산식을 적용한다. 낱말이 없는 줄은 줄 시간 전체를 말하는 시간으로 본다.
-- `slot_pauses="slot"` 을 주면 쉼표 자리도 slot 파일의 쉼(0.2초 이상)을 따른다. 기본은 `"audio"`(소리 분석).
+- 계산식 숫자는 코드에 두지 않고 파일 값을 읽는다. 번역 줄이 slot 구간과 1:1 이면 `syl_target`·`syl_max` 가 그대로 들어간다 (받은 4개 영상 135구간 전부 확인).
+- 나뉜 자리가 다르면 낱말을 시각으로 가장 가까운 번역 줄에 붙이고(최대 0.6초 벗어남 허용), 구간 값을 그 줄이 차지하는 말한 시간 비율만큼 나눠 더한다. 낱말이 없는 줄은 줄 시간 × 파일 전체 평균 비율로 정한다.
+- 쉼표 자리는 기본(`slot_pauses="slot"`)으로 파일의 `pauses` 를 따르되, 목소리 파일이 있으면 실제로 소리가 멈춘 곳만 남긴다. 단어 간격만으로는 이어 말한 곳도 쉼으로 잡혀 쉼표가 너무 많아졌기 때문이다 (TED: 파일 쉼 24곳 → 실제 멈춤 확인 후 1곳). 그래서 쉼표는 늘 파일의 쉼 위치 안에서만 생긴다. `slot_pauses="audio"` 를 주면 예전처럼 소리 분석으로만 잡는다.
 - 최소 음절보다 짧은 줄은 늘리지 않는다 (원문에 없는 말을 더하게 되므로).
 
 ---

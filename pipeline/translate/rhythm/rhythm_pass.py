@@ -1,4 +1,4 @@
-"""2차 번역단 (리듬 맞추기): 1차 번역을 원화자의 '말한 시간'과 '쉬는 자리'에 맞게 고쳐 쓴다.
+"""1차 번역 보정 (리듬 맞추기): 1차 번역을 원화자의 '말한 시간'과 '쉬는 자리'에 맞게 고쳐 쓴다.
 
 1차 번역(translator.run) 바로 뒤에 한 번 부른다. 근거·값의 출처는 같은 폴더 README.md.
 
@@ -14,7 +14,7 @@
     rows2, log2 = run_rhythm(llm, rows, "work/s2_asr/whisperx.json", "vocals.wav", context=context_from_log(log))
 CLI:
     python -m pipeline.translate.rhythm.rhythm_pass --rows 1차.json --words whisperx.json --vocals vocals.wav \
-        --out 2차.json [--log 1차_log.json] [--mock]
+        --out 보정.json [--log 1차_log.json] [--mock]
 """
 from __future__ import annotations
 
@@ -65,7 +65,7 @@ Say = Callable[[str], None]
 
 
 class RhythmError(RuntimeError):
-    """2차 번역단을 계속할 수 없을 때 (읽을 수 있는 말로 멈춤)."""
+    """1차 번역 보정을 계속할 수 없을 때 (읽을 수 있는 말로 멈춤)."""
 
 
 # ── 음절 세기 ────────────────────────────────────────────────────────────────
@@ -274,61 +274,111 @@ def measure(rows: list[dict], words, vocals_wav, key: str) -> dict:
     return {"lang": "zh" if zh else "en", "speaker_avg_sps": round(avg, 2), "lines": lines}
 
 
-# 음절 칸 정보(01_asr_slot.json 의 slot) 계산식. 그 파일 135구간 전부에서 같은 값이 나오는 것을 확인
-#   말하는 시간 = 첫 낱말 시작~끝 낱말 끝 − 낱말 사이 0.2초 이상 틈, 목표 = 말하는 시간 × 6.15, 최대 = × 7.6875
-SLOT_GAP, SLOT_RATE, SLOT_MAX = 0.20, 6.15, 7.6875
 SLOT_TOL = 0.6   # [설정] slot 파일 낱말이 번역 줄 시간 밖으로 이만큼(초)까지 벗어나도 그 줄 것으로 봄 (0.3~0.5초 어긋남 확인)
 
 
-def measure_slot(rows: list[dict], slot, key: str) -> dict:
-    """measure 와 같은 모양으로, 목표 음절·쉼·할 일을 01_asr_slot.json 계산식으로 잰다. API·오디오 없음.
+def _slot_words(slot) -> tuple[list[dict], dict]:
+    """slot 파일 낱말 목록(구간 번호·쉼 표시 포함)과 구간별 slot 값. 쉼 자리는 파일의 pauses 목록을 그대로 따른다."""
+    words, segs = [], {}
+    for si, s in enumerate(_read(slot).get("segments") or []):
+        sl = s.get("slot") or {}
+        ws = [w for w in (s.get("words") or []) if w.get("start_ms") is not None and w.get("end_ms") is not None]
+        segs[si] = {"speech": (sl.get("speech_ms") or 0) / 1000, "target": sl.get("syl_target"), "max": sl.get("syl_max")}
+        pz, k0 = list(sl.get("pauses") or []), 0
+        marked = {}
+        for p in pz:                      # pauses 의 (멈추기 직전 낱말, 길이) 를 낱말 틈에 차례로 맞춤
+            for k in range(k0, len(ws) - 1):
+                if ws[k]["w"] == p.get("after_word"):
+                    marked[k] = (p.get("pause_ms") or 0) / 1000; k0 = k + 1
+                    break
+        for k, w in enumerate(ws):
+            words.append({"w": str(w.get("w") or ""), "start": w["start_ms"] / 1000, "end": w["end_ms"] / 1000, "seg": si,
+                          "pause_after": k in marked, "pause_sec": marked.get(k, 0.0)})
+    return words, segs
 
-    slot 파일 구간과 번역 줄은 나뉜 자리가 다를 수 있어서, 낱말을 가장 가까운 번역 줄에 붙이고
-    줄마다 위 계산식을 다시 적용한다. 낱말이 없는 줄은 줄 시간 전체를 말하는 시간으로 본다(slot 파일 note 와 같음).
-    줄이기 = 1차 음절이 최대(syl_max)보다 많을 때. 이 계산식에는 화자 빠르기 조정이 없어서 빠르기는 '보통'으로 둔다."""
+
+def measure_slot(rows: list[dict], slot, key: str, vocals_wav=None) -> dict:
+    """measure 와 같은 모양으로, 목표 음절·쉼·할 일을 01_asr_slot.json 의 값(syl_target·syl_max·speech_ms·pauses)으로 정한다.
+    API·오디오 없음. 계산식 숫자는 코드에 두지 않고 파일 값을 읽는다.
+
+    번역 줄이 slot 구간과 1:1 이면 그 구간의 syl_target·syl_max 가 그대로 들어간다. 나뉜 자리가 다르면 낱말을 가장 가까운
+    번역 줄에 붙이고, 구간 값을 그 줄이 차지하는 말한 시간 비율만큼 나눠 더한다. 말한 시간 = 낱말 길이 + 쉼(pauses)이 아닌 틈.
+    낱말이 없는 줄은 줄 시간 × 파일 전체 평균 비율(음절/말한 시간)로 정한다.
+    쉼표(/) 자리 = 파일 pauses 중 KEEP 초 이상이고 머뭇거림이 아닌 곳. vocals_wav 를 주면 그중 목소리도 실제로
+    멈춘 곳(KEEP 초 이상 조용한 구간이 그 틈 ±0.2초 안에 있음)만 남긴다 (낱말 시각만으로 찍힌 쉼을 거름).
+    줄이기 = 1차 음절이 최대(syl_max)보다 많을 때. slot 값에는 화자 빠르기 조정이 없어서 빠르기는 '보통'으로 둔다."""
     if not rows:
         return {"lang": "en", "speaker_avg_sps": None, "ruler": "slot", "lines": []}
-    slot_doc = _read(slot)
-    allw = [
-        {"w": str(w.get("w") or ""), "start": w["start_ms"] / 1000, "end": w["end_ms"] / 1000}
-        for s in (slot_doc.get("segments") or [])
-        for w in (s.get("words") or [])
-        if w.get("start_ms") is not None and w.get("end_ms") is not None
-    ]
+    allw, segs = _slot_words(slot)
+    db = None
+    if vocals_wav is not None:
+        import librosa
+
+        y, sr = librosa.load(str(vocals_wav), sr=16000, mono=True)
+        db = librosa.amplitude_to_db(librosa.feature.rms(y=y, frame_length=400, hop_length=int(HOP * sr))[0] + 1e-10)
+    sp = sum(v["speech"] for v in segs.values() if v["target"] is not None) or 1
+    avg_t = sum(v["target"] or 0 for v in segs.values()) / sp
+    avg_m = sum(v["max"] or 0 for v in segs.values()) / sp
     zh = _is_zh(rows, key)
     def near(x):   # 낱말 가운데 시각에서 가장 가까운 번역 줄 (줄 안이면 거리 0). 전사 시각이 조금 어긋나도 붙게
         mid = (x["start"] + x["end"]) / 2
         d, i = min((max(r["start_sec"] - mid, mid - r["end_sec"], 0), i) for i, r in enumerate(rows))
         return i if d <= SLOT_TOL else None
+    def speech(ws):   # 낱말 길이 + 같은 구간 안의 쉼이 아닌 틈
+        t = sum(x["end"] - x["start"] for x in ws)
+        t += sum(ws[i + 1]["start"] - ws[i]["end"] for i in range(len(ws) - 1)
+                 if not ws[i]["pause_after"] and ws[i]["seg"] == ws[i + 1]["seg"])
+        return t
     owner = [near(x) for x in allw]
     lines = []
     for ri, r in enumerate(rows):
         w = [x for x, o in zip(allw, owner) if o == ri]
-        gaps = {i: w[i + 1]["start"] - w[i]["end"] for i in range(len(w) - 1)}
-        marks = {i: round(g, 2) for i, g in gaps.items() if g >= SLOT_GAP}
+        marks, hes = {}, []               # 살릴 쉼: 파일 pauses 중 KEEP 초 이상, 줄 맨 앞 기능어 뒤 머뭇거림은 빼기
+        runs = _silent_runs(db, w[0]["start"], w[-1]["end"], KEEP) if (db is not None and w) else None
+        for i in range(len(w) - 1):
+            if runs is not None and not any(e > w[i]["end"] - 0.2 and s < w[i + 1]["start"] + 0.2 for s, e in runs):
+                continue                  # 목소리가 실제로 멈추지 않은 쉼
+            if w[i]["pause_after"] and w[i]["pause_sec"] >= KEEP:
+                if _hesitation(w, i, zh):
+                    hes.append(" ".join(x["w"] for x in w[:i + 1]) + f" / ({round(w[i]['pause_sec'], 2)}s)")
+                else:
+                    marks[i] = round(w[i]["pause_sec"], 2)
         span = max(0.0, (w[-1]["end"] - w[0]["start"]) if w else r["end_sec"] - r["start_sec"])
-        T = round(max(0.1, span - sum(marks.values())), 2)
+        if w:
+            T = speech(w)
+            tg = mx = 0.0
+            for si in {x["seg"] for x in w}:
+                v = segs[si]
+                if v["target"] is None or v["speech"] <= 0:
+                    continue
+                share = speech([x for x in w if x["seg"] == si]) / v["speech"]
+                tg += share * v["target"]; mx += share * (v["max"] or 0)
+        else:
+            T = span
+            tg, mx = avg_t * T, avg_m * T
+        T = round(max(0.1, T), 2)
+        tgt, mx = max(1, round(tg)), max(1, round(mx))
         pieces, st_i = [], 0
         for k in (sorted(marks) + [len(w) - 1]) if marks else []:
-            pT = (w[k]["end"] - w[st_i]["start"]) - sum(g for i, g in marks.items() if st_i <= i < k)
+            pT = speech(w[st_i:k + 1])
             pieces.append({"text": " ".join(x["w"] for x in w[st_i:k + 1]), "T": round(max(0.05, pT), 2),
-                           "target": max(1, round(SLOT_RATE * max(0.05, pT)))})
+                           "target": max(1, round(tgt * max(0.05, pT) / T))})
             st_i = k + 1
         ko_1st = _row_ko(r)
-        cur, tgt, mx = ko_syl(ko_1st), max(1, round(SLOT_RATE * T)), max(1, round(SLOT_MAX * T))
+        cur = ko_syl(ko_1st)
         lines.append({"segment_id": r["segment_id"], "text": r[key],
                       "src_marked": " ".join(x["w"] + (" /" if i in marks else "") for i, x in enumerate(w)) if w else r[key],
-                      "span": round(span, 2), "pauses": [], "keep_pauses": len(marks), "hesitation": [],
-                      "disfluent": any(g > DISFL for g in marks.values()), "T": T,
+                      "span": round(span, 2), "pauses": [], "keep_pauses": len(marks), "hesitation": hes,
+                      "disfluent": any(x["pause_sec"] > DISFL for x in w), "T": T,
                       "src_syl": (zh_syl if zh else en_syl)(r[key]), "pieces": pieces, "words_found": bool(w),
-                      "m": None, "speed": "보통", "ko_rate": SLOT_RATE, "target": tgt, "syl_max": mx,
+                      "m": None, "speed": "보통", "ko_rate": round(avg_t, 2), "target": tgt, "syl_max": mx,
                       "ko_1st": ko_1st, "cur": cur,
                       "action": "줄이기" if cur > mx and T >= MIN_T else ("쉼 맞추기" if pieces and T >= MIN_T else "그대로")})
     return {"lang": "zh" if zh else "en", "speaker_avg_sps": None, "ruler": "slot", "lines": lines}
 
 
 def measure_mix(rows: list[dict], words, vocals_wav, slot, key: str) -> dict:
-    """길이(말한 시간·목표·최대·줄이기)는 slot 계산식(measure_slot), 쉼표 자리(/·머뭇거림 빼기)는 소리 분석(measure).
+    """길이(말한 시간·목표·최대·줄이기)는 slot 파일 값(measure_slot), 쉼표 자리(/·머뭇거림 빼기)는 소리 분석(measure).
     조각 목표 = 줄 목표를 쉼 조각들의 말한 시간 비율로 나눔 (조각 목표 합 ≈ 줄 목표)."""
     yl, tg = measure(rows, words, vocals_wav, key), measure_slot(rows, slot, key)
     for y, t in zip(yl["lines"], tg["lines"]):
@@ -478,7 +528,7 @@ def key_terms(context: str) -> list[str]:
 
 def must_keep(ko_1st: str, terms: list[str]) -> list[str]:
     """1차 줄에 있는 핵심어 (이름·용어 목록의 표기 + 숫자 표현). 후보에서 하나라도 빠지면 탈락시킨다.
-    [실험] 아폴로 4편에서 2차 후보가 "아폴로 십일 호" 를 통째로 지웠는데 뜻 점수(COMET-QE)는 이를 못 거름."""
+    [실험] 아폴로 4편에서 보정 후보가 "아폴로 십일 호" 를 통째로 지웠는데 뜻 점수(COMET-QE)는 이를 못 거름."""
     flat = re.sub(r"\s", "", ko_1st)
     found = [t for t in terms if re.sub(r"\s", "", t) in flat]
     found += [m.group(0) for m in _NUM.finditer(ko_1st)]
@@ -565,8 +615,8 @@ def _qe_scores(items: list[tuple[str, str]]) -> list[float]:
 
 def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say: Say = print,
                mock: bool = False, response: str | None = None, slot=None,
-               slot_pauses: str = "audio") -> tuple[list[dict], dict]:
-    """1차 번역 줄 목록(translator.run 의 결과) → 2차 줄 목록, 기록.
+               slot_pauses: str = "slot") -> tuple[list[dict], dict]:
+    """1차 번역 줄 목록(translator.run 의 결과) → 보정 줄 목록, 기록.
 
     llm: translator.Claude 처럼 llm(prompt, max_tokens=...) → {"text", "stop_reason"} 인 것.
     words: 낱말 시각 (work/s2_asr/whisperx.json 경로나 그 내용). vocals_wav: 분리된 목소리.
@@ -574,8 +624,8 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
     쉼 표시(/) 글(바뀐 줄만), rhythm 은 이 줄의 빠르기·목표·선택 결과.
     mock=True 면 API·뜻 검사 없이 흐름만 확인한다(결과를 쓰지 말 것).
     response 를 주면 Claude 를 부르지 않고 그 답(예전 기록의 response)으로 다시 고른다 (고르기 규칙만 바꿨을 때, 비용 0).
-    slot 에 01_asr_slot.json (경로나 내용)을 주면 목표 음절·줄이기 판단을 그 계산식으로 한다. 없으면 measure 그대로.
-    slot_pauses: "audio"(기본)면 쉼표 자리는 소리 분석(measure_mix), "slot" 이면 쉼표 자리도 slot 계산식(measure_slot)."""
+    slot 에 01_asr_slot.json (경로나 내용)을 주면 목표 음절·줄이기 판단을 그 파일 값(syl_target·syl_max)으로 한다. 없으면 measure 그대로.
+    slot_pauses: "slot"(기본)이면 쉼표 자리도 파일의 pauses(KEEP 초 이상, 머뭇거림 제외), "audio" 면 소리 분석(measure_mix)."""
     from pipeline.translate.translator import find_source_key   # 원문 칸 이름 찾기는 1차와 같게
 
     params = {k: globals()[k] for k in ("KO_ART", "KO_MIN", "KO_MAX", "FOLLOW", "PAUSE", "KEEP",
@@ -588,12 +638,12 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
     elif slot_pauses == "audio":
         tg = measure_mix(rows, words, vocals_wav, slot, key)
     else:
-        tg = measure_slot(rows, slot, key)
+        tg = measure_slot(rows, slot, key, vocals_wav)
     lines = tg["lines"]
     todo = [x for x in lines if x["action"] != "그대로"]
     miss = sum(not x["words_found"] for x in lines)
     avg_desc = f"원화자 평균 {tg['speaker_avg_sps']}음절/초" if tg.get("speaker_avg_sps") is not None else "slot 기준"
-    say(f"[2차] 원문 {tg['lang']}, {avg_desc} | 줄 {len(lines)}개 중 "
+    say(f"[1차 보정] 원문 {tg['lang']}, {avg_desc} | 줄 {len(lines)}개 중 "
         f"줄이기 {sum(x['action'] == '줄이기' for x in lines)}, 쉼 맞추기 {sum(x['action'] == '쉼 맞추기' for x in lines)}"
         + (f" | 낱말 시각 없는 줄 {miss}개" if miss else ""))
     log: dict[str, Any] = {"params": params, "measure": tg, "mock": mock}
@@ -606,7 +656,7 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
             text = response
             cands = last_json_array(text, required_keys=("segment_id",))
             if cands is None:
-                raise RhythmError("재사용한 2차 응답(response)에서 JSON 배열을 못 찾았어요")
+                raise RhythmError("재사용한 보정 응답(response)에서 JSON 배열을 못 찾았어요")
         elif mock:
             cands = [{"segment_id": x["segment_id"], "short": x["ko_1st"][:-4], "fit": x["ko_1st"][:-2]} for x in todo]
             text = json.dumps(cands, ensure_ascii=False)
@@ -614,10 +664,10 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
             r = llm(prompt, max_tokens=8000)
             text = r["text"]
             if r.get("stop_reason") == "max_tokens":
-                raise RhythmError("2차 응답이 너무 길어서 잘렸어요")
+                raise RhythmError("보정 응답이 너무 길어서 잘렸어요")
             cands = last_json_array(text, required_keys=("segment_id",))
             if cands is None:
-                raise RhythmError("2차 응답에서 JSON 배열을 못 찾았어요")
+                raise RhythmError("보정 응답에서 JSON 배열을 못 찾았어요")
         log.update(prompt=prompt, response=text)
         got = {_norm_sid(c.get("segment_id")): c for c in cands if isinstance(c, dict) and _norm_sid(c.get("segment_id"))}
         items, keys = [], []
@@ -658,21 +708,21 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
             row_out["translated_ko"] = text
         out.append(row_out)
     log["changed"] = sum(o["translation_ko"] != o["translation_ko_1st"] for o in out)
-    say(f"[2차] 바뀐 줄 {log['changed']}개")
+    say(f"[1차 보정] 바뀐 줄 {log['changed']}개")
     return out, log
 
 
 def main() -> int:
     configure_windows_console()
-    ap = argparse.ArgumentParser(description="2차 번역단 (리듬 맞추기)")
+    ap = argparse.ArgumentParser(description="1차 번역 보정 (리듬 맞추기)")
     ap.add_argument("--rows", type=Path, required=True, help="1차 번역 결과 줄 목록 json (translation_ko 또는 translated_ko)")
     ap.add_argument("--words", type=Path, required=True, help="낱말 시각 (work/s2_asr/whisperx.json)")
     ap.add_argument("--vocals", type=Path, required=True, help="분리된 목소리 wav")
     ap.add_argument("--out", type=Path, required=True)
     ap.add_argument("--log", type=Path, help="1차 번역 기록 json (맥락 분석을 꺼냄)")
     ap.add_argument("--slot", type=Path, default=None, help="음절 칸 정보 json (01_asr_slot.json)")
-    ap.add_argument("--slot-pauses", choices=("audio", "slot"), default="audio", help="slot 사용 시 쉼 자리 기준")
-    ap.add_argument("--response-log", type=Path, default=None, help="이전 2차 기록 json(response 재사용, API 호출 없음)")
+    ap.add_argument("--slot-pauses", choices=("audio", "slot"), default="slot", help="slot 사용 시 쉼 자리 기준")
+    ap.add_argument("--response-log", type=Path, default=None, help="이전 보정 기록 json(response 재사용, API 호출 없음)")
     ap.add_argument("--mock", action="store_true", help="API·뜻 검사 없이 흐름만 확인")
     a = ap.parse_args()
     raw_doc = _read(a.rows)
@@ -694,7 +744,7 @@ def main() -> int:
     )
     if llm is not None:
         log["cost_usd"] = round(llm.cost(), 5)
-        print(f"[2차] 비용 약 ${llm.cost():.4f}")
+        print(f"[1차 보정] 비용 약 ${llm.cost():.4f}")
     out_payload = {**raw_doc, "segments": out} if wrapped else out
     _write_json_atomic(a.out, out_payload)
     _write_json_atomic(a.out.with_name(a.out.stem + "_log.json"), log)
