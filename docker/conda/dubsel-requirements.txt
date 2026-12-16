@@ -29,3 +29,5 @@ python-mecab-ko==1.3.7
 konlpy==0.6.0
 jamo==0.4.1
 nltk==3.10.4
+# unbabel-comet 이 pkg_resources 를 씁니다(setuptools 81 부터 빠짐)
+setuptools==80.10.2
