@@ -92,7 +92,9 @@ async function api(method, path, body, signal = null) {
 }
 const errText = (r) => {
   if (r.status !== 0) return r.data?.error || `서버 오류 (${r.status})`;
-  return `더빙 서버(${P.server})가 꺼져 있어요. 저장소 폴더에서 ${START_HINT} 로 켜 주세요.`;
+  if (ksdIsLocal(P.server)) return `더빙 서버(${P.server})가 꺼져 있어요. 저장소 폴더에서 ${START_HINT} 로 켜 주세요.`;
+  return `데스크톱 더빙 서버(${P.server})에 닿지 않아요. 데스크톱에서 더빙 서버가 켜져 있는지, `
+    + '두 기기 모두 Tailscale 이 연결돼 있는지 확인해 주세요. 주소는 오른쪽 위 ⚙ 에서 바꿀 수 있어요.';
 };
 
 // 진행 중이던 작업이 완료로 바뀌면 서비스 워커에 알립니다(결과 재생 화면을 새 탭으로 엽니다. 영상 탭도 같은 걸 알리므로 한 번만 열림).
@@ -607,4 +609,5 @@ chrome.storage.onChanged.addListener((changes, area) => {
 });
 chrome.tabs.onActivated.addListener(() => load());
 window.addEventListener('focus', () => load());
+$('settingsBtn').addEventListener('click', () => chrome.runtime.openOptionsPage());  // 시연판: 서버 주소(이 PC / Tailscale 데스크톱)
 load();

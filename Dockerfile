@@ -150,6 +150,7 @@ COPY --from=viddub-src /opt/VidDub /opt/VidDub
 
 # 6) 코드(가장 자주 바뀜). 필요한 폴더만 넣습니다(.dockerignore 가 그 안의 비밀·작업 폴더를 한 번 더 뺍니다)
 COPY server /app/server
+COPY extension /app/extension
 COPY pipeline /app/pipeline
 COPY docker /app/docker
 # 윈도에서 받은 저장소(줄 끝 CRLF)로 빌드해도 셸 스크립트가 돌게 줄 끝을 고칩니다

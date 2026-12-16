@@ -549,10 +549,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.server) return;
   // 실효 서버(정규화 origin)가 실제로 바뀌었을 때만 세션을 비웁니다(autoOpen 저장이나 기본값 재저장은 유지)
-  const prev = ksdNormServer(changes.server.oldValue) || KSD_LOCAL_SERVER;
-  const next = ksdNormServer(changes.server.newValue) || KSD_LOCAL_SERVER;
-  if (prev === next) return;
   serial(async () => {
+    const fallback = (await ksdPackagedServer()) || KSD_LOCAL_SERVER;  // 비워 두면 server.json(데스크톱) → 이 PC
+    const prev = ksdNormServer(changes.server.oldValue) || fallback;
+    const next = ksdNormServer(changes.server.newValue) || fallback;
+    if (prev === next) return;
     await chrome.storage.session.clear();
     await chrome.alarms.clear(WATCH_ALARM);
     for (const t of await chrome.tabs.query({})) {

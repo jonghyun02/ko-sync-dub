@@ -2,7 +2,7 @@
   "manifest_version": 3,
   "name": "한국어 더빙",
   "version": "0.7.0",
-  "description": "유튜브 영상·쇼츠에서 사이드 패널의 마이크를 누르면 이 PC 의 더빙 서버로 한국어 더빙을 만들고, 대본을 보여 준 뒤 결과를 영상 위나 새 탭에서 자막과 함께 봅니다.",
+  "description": "유튜브 영상·쇼츠에서 사이드 패널의 마이크를 누르면 이 PC(또는 Tailscale 로 이어진 데스크톱)의 더빙 서버로 한국어 더빙을 만들고, 대본을 보여 준 뒤 결과를 영상 위나 새 탭에서 자막과 함께 봅니다.",
   "permissions": [
     "sidePanel",
     "storage",
@@ -14,8 +14,8 @@
     "https://www.youtube.com/*"
   ],
   "optional_host_permissions": [
-    "http://127.0.0.1/*",
-    "http://localhost/*"
+    "http://*/*",
+    "https://*/*"
   ],
   "background": {
     "service_worker": "background.js"

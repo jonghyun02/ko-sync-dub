@@ -66,7 +66,7 @@ def play_page(job_id: str, name: str, token: str, subs: bool = False) -> bytes: 
     return page(f"{info['title']} · 한국어 더빙", body)
 
 
-def index_page(token: str) -> bytes: #더빙 목록 화면, 200개까지 보여주게 제작
+def index_page(token: str, top_extra: str = "") -> bytes: #더빙 목록 화면, 200개까지 보여주게 제작. top_extra: 시연판의 확장 받기 링크(HTML)
     items = []
     for d in JOBS_DIR.iterdir() if JOBS_DIR.is_dir() else []:
         if not (d.is_dir() and JOB_ID_RE.match(d.name)):
@@ -86,5 +86,5 @@ def index_page(token: str) -> bytes: #더빙 목록 화면, 200개까지 보여�
         rows.append(f'<li><a class="t" href="{html.escape(href)}">{html.escape(info["title"])}</a>'
                     f'<div class="m">{html.escape(info["range"])} · 입모양 {"O" if lipsync else "X"} · {made}</div></li>')
     listing = f'<ul class="list">{"".join(rows)}</ul>' if rows else '<div class="empty">아직 다 만든 더빙이 없습니다.</div>'
-    body = f'<div class="top"><h1>한국어 더빙 결과 · {html.escape(socket.gethostname())}</h1></div>{listing}'
+    body = f'<div class="top"><h1>한국어 더빙 결과 · {html.escape(socket.gethostname())}</h1>{top_extra}</div>{listing}'
     return page("한국어 더빙 결과", body)

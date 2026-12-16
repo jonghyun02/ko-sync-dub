@@ -11,6 +11,10 @@ import struct
 import threading
 import time
 
+# Tailscale 주소 대역(시연판의 remote.py 가 씁니다). 이 대역은 도커 망 검사로 통과시키지 않고 반드시 Tailscale 계정 검사를 거칩니다
+TS_V4 = ipaddress.ip_network("100.64.0.0/10")
+TS_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
+
 
 def norm_ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
     """'::ffff:172.18.0.1'(듀얼 스택 소켓이 IPv4 를 보여 주는 꼴)은 IPv4 로 바꿉니다."""
@@ -24,11 +28,11 @@ def norm_ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
 
 
 def parse_route_table(text: str) -> list:
-    """/proc/net/route 내용 → 직접 붙어 있는 IPv4 망 대역들(기본 경로 0.0.0.0/0 은 뺍니다)."""
+    """/proc/net/route 내용 → 직접 붙어 있는 IPv4 망 대역들(기본 경로 0.0.0.0/0, Tailscale 인터페이스·대역은 뺍니다)."""
     nets = []
     for line in text.splitlines()[1:]:
         c = line.split()
-        if len(c) < 8:
+        if len(c) < 8 or c[0].startswith("tailscale"):
             continue
         try:
             dest, gateway, flags, mask = int(c[1], 16), int(c[2], 16), int(c[3], 16), int(c[7], 16)
@@ -40,9 +44,11 @@ def parse_route_table(text: str) -> list:
         try:
             addr = ipaddress.IPv4Address(struct.pack("=I", dest))
             netmask = ipaddress.IPv4Address(struct.pack("=I", mask))
-            nets.append(ipaddress.ip_network(f"{addr}/{netmask}", strict=False))
+            net = ipaddress.ip_network(f"{addr}/{netmask}", strict=False)
         except (ValueError, struct.error):
             continue
+        if not net.subnet_of(TS_V4):  # Tailscale 대역은 반드시 Tailnet 계정 검사를 거치게 합니다
+            nets.append(net)
     return nets
 
 
@@ -67,6 +73,8 @@ def docker_client_ok(addr: str, loopback_published: bool, nets: list) -> tuple[b
         return False, "보낸 주소를 알 수 없습니다."
     if ip.is_loopback:
         return True, ""
+    if ip in TS_V4 or ip in TS_V6:
+        return False, "Tailscale 주소는 도커 망 검사가 아니라 Tailscale 계정 검사를 거쳐야 합니다."
     if not loopback_published:
         return False, ("docker compose 로 켜 주세요. 포트가 호스트의 127.0.0.1 에만 열렸다는 표시"
                        "(DUBAPP_LOOPBACK_PUBLISHED=1)가 없어서 컨테이너 밖에서 온 요청은 받지 않습니다.")

@@ -2,6 +2,7 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
+  position: relative;
   display: flex;
   flex-direction: column;
   background: #181818;
@@ -10,7 +11,25 @@ body {
 }
 [hidden] { display: none !important; }
 
-header { padding: 10px 12px 8px; border-bottom: 1px solid #2c2c2c; }
+header { padding: 10px 40px 8px 12px; border-bottom: 1px solid #2c2c2c; }  /* 오른쪽은 ⚙ 자리 */
+
+/* 시연판: 오른쪽 위 서버 설정 */
+.gear {
+  position: absolute;
+  top: 8px;
+  right: 8px;
+  z-index: 1;
+  width: 26px;
+  height: 26px;
+  border: 0;
+  border-radius: 50%;
+  background: transparent;
+  color: #999;
+  font-size: 16px;
+  line-height: 1;
+  cursor: pointer;
+}
+.gear:hover { background: #2a2a2a; color: #eee; }
 .title { font-size: 13px; font-weight: 600; overflow-wrap: anywhere; }
 .meta { font-size: 11px; color: #999; }
 

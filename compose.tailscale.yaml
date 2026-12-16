@@ -1,0 +1,57 @@
+# 도커 더빙 서버를 Tailscale 사이드카로 같은 계정의 노트북에서도 쓰기.
+# .env 의 COMPOSE_FILE 에 이 파일이 적혀 있어야 아래 명령이 이 파일까지 읽습니다(.env.example 에 있음).
+#   docker compose up -d
+#   docker compose logs -f dub tailscale
+#   docker compose down
+#
+# 처음 한 번 Tailscale 로그인(둘 중 하나, 로그인 상태는 tailscale_state 볼륨에 남음):
+#   1) .env 에 TS_AUTHKEY=tskey-auth-... 를 넣고 실행 (Tags 를 체크하지 않은 개인 키여야 같은 계정 검증 통과)
+#   2) TS_AUTHKEY 없이 실행한 뒤 브라우저 로그인:
+#      docker compose exec tailscale tailscale up --accept-dns=false
+#
+# dub 컨테이너가 tailscale 컨테이너의 네트워크를 공유(network_mode: service:tailscale)하고,
+# tailscaled LocalAPI 유닉스 소켓(/var/run/tailscale/tailscaled.sock)으로 같은 Tailscale 계정·Host 를 직접 검증합니다.
+# 호스트 공유기(LAN)에는 포트를 열지 않으며, 호스트 127.0.0.1:${DUB_PORT:-8765} 와 같은 Tailscale 계정 기기에서만 접근할 수 있습니다.
+services:
+  tailscale:
+    image: tailscale/tailscale:stable
+    hostname: ${DUB_TS_HOSTNAME:-ko-sync-dub}
+    env_file:
+      - path: .env
+        required: false
+    environment:
+      TS_STATE_DIR: /var/lib/tailscale
+      TS_SOCKET: /var/run/tailscale/tailscaled.sock
+      TS_USERSPACE: "false"
+      TS_AUTH_ONCE: "true"
+    ports:
+      # 이 PC 의 크롬 확장(http://127.0.0.1:8765)도 그대로 쓸 수 있게 호스트 127.0.0.1 에만 엽니다
+      - "127.0.0.1:${DUB_PORT:-8765}:8765"
+    volumes:
+      - tailscale_state:/var/lib/tailscale
+      - tailscale_sock:/var/run/tailscale
+    devices:
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    restart: unless-stopped
+
+  dub:
+    depends_on:
+      tailscale:
+        condition: service_started
+        restart: true
+    network_mode: "service:tailscale"
+    hostname: !reset null
+    ports: !reset []
+    environment:
+      DUBAPP_TAILSCALE_SOCKET: /var/run/tailscale/tailscaled.sock
+    volumes:
+      - tailscale_sock:/var/run/tailscale
+      # /extension.zip 으로 노트북에 내려 줄 크롬 확장(받아 쓰는 제출판 이미지에는 extension 폴더가 없어서 저장소 것을 붙임)
+      - ./extension:/app/extension:ro
+
+volumes:
+  tailscale_state:
+  tailscale_sock:

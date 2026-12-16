@@ -78,7 +78,31 @@ docker compose run --rm -u root --entrypoint sh dub -c 'chown -R 1000:1000 /data
 
 - `compose.yaml` 의 포트는 `"127.0.0.1:8765:8765"` 처럼 **호스트의 127.0.0.1 에만** 연다. 이 서버에는 로그인이 없어서, 앞의 `127.0.0.1:` 을 지우면 같은 망의 누구나 작업을 넣고 결과를 볼 수 있다.
 - 서버는 compose 가 주는 `DUBAPP_LOOPBACK_PUBLISHED=1` 이 있을 때만 컨테이너 밖 요청을 받는다. 그래서 `docker run -p 8765:8765 ...` 처럼 compose 없이 켜면 요청이 403 으로 막힌다. 꼭 compose 로 켠다.
-- 더빙 서버는 이 PC 에서만 쓴다. 크롬 확장도 같은 PC 에서 `http://127.0.0.1:8765` 로 부른다.
+- 기본(`compose.yaml` 만)은 이 PC 에서만 쓴다. 크롬 확장도 같은 PC 에서 `http://127.0.0.1:8765` 로 부른다.
+- 노트북 접속은 아래 Tailscale 사이드카로만 연다. 사이드카 모드에서도 같은 Tailscale 계정의 기기만 받는다.
+
+## 노트북에서 쓰기(Tailscale 사이드카, 시연판 전용)
+
+이 브랜치(`demo/tailscale`)는 제출판(`main`)에 노트북 접속만 더한 시연용이다. 바뀌는 곳은 `compose.tailscale.yaml`, `server/remote.py`,
+`server/server.py` 의 접속 검사·`/extension.zip`, 확장의 서버 주소 설정(⚙)뿐이고 더빙 파이프라인은 `main` 과 같다.
+
+`.env.example` 의 `COMPOSE_FILE=compose.yaml,compose.tailscale.yaml` 이 `.env` 에 있으면 `docker compose up -d` 만으로
+`tailscale/tailscale` 사이드카가 함께 뜬다. 더빙 서버는 사이드카와 네트워크를 같이 쓰고, tailscaled LocalAPI 소켓으로
+**같은 Tailscale 계정(태그 없는 개인 계정)의 기기**와 **이 PC 의 MagicDNS 이름·주소로 온 Host** 만 받는다. 공유기(LAN)에는 포트를 열지 않는다.
+
+```powershell
+# 1) 켜기 (이 PC 의 127.0.0.1:8765 와 Tailscale 망 둘 다)
+docker compose up -d
+
+# 2) 처음 한 번 로그인 (.env 에 태그 없는 TS_AUTHKEY 를 넣지 않았다면)
+docker compose exec tailscale tailscale up --accept-dns=false
+
+# 3) 노트북 접속 주소 확인 ('[Tailscale] 계정 ...' 아래 MagicDNS 주소와 /extension.zip 안내)
+docker compose logs -f dub
+```
+
+노트북 크롬에서 로그에 나온 `http://<DUB_TS_HOSTNAME>.<tailnet>.ts.net:8765/extension.zip` 을 받아 압축을 풀어 올리면 설정 없이 바로 이 PC 로 연결된다.
+이미 올린 확장이라면 더빙 창 오른쪽 위 ⚙ 에서 서버 주소를 그 이름으로 바꾼다. 이 PC 에서만 쓰려면 `.env` 의 `COMPOSE_PATH_SEPARATOR`·`COMPOSE_FILE` 두 줄을 지운다.
 
 ## 막힐 때
 

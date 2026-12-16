@@ -82,6 +82,9 @@ BIND = _env_str("DUBAPP_BIND", "0.0.0.0")
 PUBLIC_PORT = _env_int("DUBAPP_PUBLIC_PORT", PORT, min_val=1, max_val=65535)
 # compose.yaml 이 "포트를 호스트의 127.0.0.1 에만 열었다"는 표시로 1 을 줍니다. 없으면 컨테이너 밖 요청은 받지 않습니다(access.docker_client_ok).
 LOOPBACK_PUBLISHED = _env_str("DUBAPP_LOOPBACK_PUBLISHED", "0") == "1"
+# 시연판: 도커 Tailscale 사이드카 모드(compose.tailscale.yaml)의 tailscaled LocalAPI 유닉스 소켓 경로. 비면 이 PC 전용.
+TAILSCALE_SOCKET = _env_str("DUBAPP_TAILSCALE_SOCKET", "").strip()
+EXTENSION_DIR = REPO_DIR / "extension"               # 크롬 확장(/extension.zip 으로 노트북에 내려 줌)
 
 # LLM 은 Claude API. 키는 환경변수(도커는 .env)의 ANTHROPIC_API_KEY(없으면 번역 단계가 멈추고 알립니다).
 # 번역(pipeline/translate: 번역단 + 검사단)은 Claude Haiku 5.5 를 추론(thinking) 없이 부릅니다(수업 조건상 추론형 모델 금지).
