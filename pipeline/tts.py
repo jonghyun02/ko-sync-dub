@@ -80,7 +80,7 @@ from pipeline.config import (  # noqa: E402
 from pipeline.utils import configure_windows_console, estimate_snr_db, moss_source_key  # noqa: E402
 
 ENGINE = "MOSS-TTS-Local-Transformer-v1.5"
-DEV = "cuda" if torch.cuda.is_available() else "cpu"  # 시험은 가짜 모델로 "cpu"
+DEV = "cuda" if torch.cuda.is_available() else "cpu"
 FRAME_HZ = MOSS_AUDIO_FRAME_RATE
 MIN_SEGMENT_REF_DURATION_SEC = 3.0
 TARGET_SPEAKER_REF_DURATION_SEC = 8.0
