@@ -21,6 +21,9 @@ KOREAN_SPS = 4.9
 
 # 앞단(앞단 환경에서 실행): 분리 Mel-Band RoFormer, 받아쓰기 WhisperX large-v3-turbo + 낱말 정렬
 SEPARATOR_MODEL = "vocals_mel_band_roformer.ckpt"   # Kimberley Jensen 의 보컬 모델(audio-separator 가 받음)
+# dubsel(칸 정보·덩어리 나누기)이 쓰는 목소리만 따로 뽑는 모델. dubsel 설정값이 htdemucs 목소리에 맞춰져 있어서
+# RoFormer 목소리(TTS 참고 음성·배경음)와 별도로 둡니다
+DUBSEL_SEPARATOR_MODEL = "htdemucs.yaml"
 ASR_MODEL = "large-v3-turbo"   # faster-whisper 가 mobiuslabsgmbh/faster-whisper-large-v3-turbo 로 받음
 ASR_LANGUAGE = "en"
 ASR_BATCH = 16

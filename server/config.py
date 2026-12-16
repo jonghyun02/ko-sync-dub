@@ -187,7 +187,7 @@ GPU_BUSY_MIB = _env_int("DUBAPP_GPU_BUSY_MIB", 5000, min_val=0)
 # 단계: (키, 화면 이름, 진행률 무게)
 STAGES = [
     ("download", "영상 받기", 6),
-    ("separate", "목소리·배경음 분리(RoFormer)", 8),
+    ("separate", "목소리·배경음 분리(RoFormer·htdemucs)", 9),
     ("asr", "영어 받아쓰기(WhisperX)", 10),
     ("translate", "한국어 대사 만들기", 10),
     ("dubsel", "발화 덩어리 나누기(dubsel)", 8),

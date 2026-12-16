@@ -177,7 +177,7 @@ def fetch_front_asr() -> None:
 
 
 def fetch_front_separator() -> None:
-    """분리 모델(Mel-Band RoFormer). 이미 받아 두었으면 네트워크 없이 통과합니다."""
+    """분리 모델(Mel-Band RoFormer, dubsel 용 htdemucs). 이미 받아 두었으면 네트워크 없이 통과합니다."""
     log("분리(Mel-Band RoFormer) 확인/받는 중")
     code = (
         f"import sys; from pathlib import Path; sys.path.insert(0, {str(REPO_ROOT)!r})\n"
@@ -191,6 +191,16 @@ def fetch_front_separator() -> None:
         "else:\n"
         "    from audio_separator.separator import Separator\n"
         "    Separator(model_file_dir=str(model_dir), output_dir='/tmp').download_model_files(SEPARATOR_MODEL)\n"
+        # dubsel 용 htdemucs: yaml 에 적힌 가중치 서명마다 .th 파일이 있으면 통과
+        "import re\n"
+        "from pipeline.config import DUBSEL_SEPARATOR_MODEL\n"
+        "y = model_dir / DUBSEL_SEPARATOR_MODEL\n"
+        "sigs = re.findall(r'[0-9a-f]{8}', y.read_text()) if y.is_file() else []\n"
+        "if sigs and all(any(model_dir.glob(f'{g}*.th')) for g in sigs):\n"
+        "    print(f'[모델] dubsel 용 분리 모델 있음: {y.name}', flush=True)\n"
+        "else:\n"
+        "    from audio_separator.separator import Separator\n"
+        "    Separator(model_file_dir=str(model_dir), output_dir='/tmp').download_model_files(DUBSEL_SEPARATOR_MODEL)\n"
     )
     subprocess.run([FRONT_PY, "-c", code], check=True, env=_sub_env(CUDA_VISIBLE_DEVICES=""))
 

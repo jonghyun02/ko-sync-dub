@@ -372,7 +372,8 @@ def run_front(script: Path, args: list[str], device: str, what: str, reasons: di
 
 
 def stage_separate(work: Path, st: dict, device: str, prog: Progress) -> None:
-    """원본 소리를 뽑고 Mel-Band RoFormer 로 목소리·배경음을 나눕니다(pipeline/separate.py, 앞단 환경)."""
+    """원본 소리를 뽑고 Mel-Band RoFormer 로 목소리·배경음을 나눕니다. dubsel 용 목소리는 htdemucs 로 한 번 더 뽑습니다
+    (pipeline/separate.py, 앞단 환경)."""
     from config import SEPARATE_SCRIPT, SEPARATOR_MODEL_DIR
     from pipeline.media import stage0_extract_media
 
@@ -390,6 +391,21 @@ def stage_separate(work: Path, st: dict, device: str, prog: Progress) -> None:
         raise StageError("목소리 분리 결과(vocals.wav·no_vocals.wav)가 없습니다. 로그를 확인하세요.")
     st.update(raw_44k_wav=str(raw), silent_video=str(silent), vocals_wav=str(vocals), bgm_wav=str(bgm),
               separate_engine=res.get("engine"))
+
+    # dubsel(칸 정보·덩어리 나누기)용 목소리: dubsel 설정값이 htdemucs 목소리에 맞춰져 있어 따로 한 번 더 뽑습니다
+    from pipeline.config import DUBSEL_SEPARATOR_MODEL
+
+    out_d = work / "s1_preprocess" / "htdemucs"
+    (out_d / "result.json").unlink(missing_ok=True)
+    prog.update(0.7, f"dubsel 용 목소리 분리 중({DUBSEL_SEPARATOR_MODEL})")
+    run_front(SEPARATE_SCRIPT, ["--input", str(Path(raw).resolve()), "--out", str(out_d.resolve()),
+                                "--model", DUBSEL_SEPARATOR_MODEL, "--vocals-only",
+                                "--model-dir", str(SEPARATOR_MODEL_DIR)], device, "dubsel 용 목소리 분리")
+    res_d = read_json(out_d / "result.json") or {}
+    dub_vocals = Path(res_d.get("vocals") or "")
+    if not dub_vocals.is_file():
+        raise StageError("dubsel 용 목소리 분리 결과(s1_preprocess/htdemucs/vocals.wav)가 없습니다. 로그를 확인하세요.")
+    st["dubsel_vocals_wav"] = str(dub_vocals)
 
 
 def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
@@ -415,6 +431,14 @@ def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
     make_slot(work, st)
 
 
+def dubsel_vocals(st: dict) -> str:
+    """dubsel 이 읽을 목소리(1단계의 htdemucs 목소리). 이 기능 전에 분리한 작업이면 분리부터 다시 하라고 알립니다."""
+    v = st.get("dubsel_vocals_wav")
+    if not v or not Path(v).is_file():
+        raise StageError("dubsel 용 목소리(s1_preprocess/htdemucs/vocals.wav)가 없습니다. 분리 단계부터 다시 시작해 주세요.")
+    return v
+
+
 def make_slot(work: Path, st: dict) -> None:
     """받아쓰기 결과(s2_asr/whisperx.json)와 분리한 목소리로 dubsel 칸 정보 s2_asr/01_asr_slot.json 을 만듭니다
     (pipeline/dubsel/dubsel_service/integration/make_slot.py, 앞단 환경). 음성 검출(silero-vad)은 CPU 로 돕니다."""
@@ -424,7 +448,7 @@ def make_slot(work: Path, st: dict) -> None:
     out.unlink(missing_ok=True)  # 지난 결과가 남아 성공처럼 보이지 않게
     cmd = [str(FRONT_PY), "-X", "utf8", "-u", str(SLOT_SCRIPT),
            "--whisperx", str((work / "s2_asr" / "whisperx.json").resolve()),
-           "--vocals", str(Path(st["vocals_wav"]).resolve()), "--out", str(out.resolve())]
+           "--vocals", str(Path(dubsel_vocals(st)).resolve()), "--out", str(out.resolve())]
     rc = run_streaming(cmd, env=_non_llm_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1"))
     if rc != 0 or not out.is_file():
         raise StageError(f"칸 정보(s2_asr/01_asr_slot.json) 만들기가 실패했습니다(exit {rc}). 로그를 확인하세요.")
@@ -532,7 +556,7 @@ def stage_dubsel(work: Path, st: dict, prog: Progress) -> None:
 
     prog.update(0.05, "dubsel 에 넘길 파일 만드는 중")
     try:
-        clip = bridge.prepare(work, Path(st["vocals_wav"]))
+        clip = bridge.prepare(work, Path(dubsel_vocals(st)))
     except Exception as e:  # noqa: BLE001  (어떤 실패든 사용자에게 보여 줄 문장으로)
         raise StageError(f"dubsel 준비가 실패했습니다: {e}"[:500]) from e
 

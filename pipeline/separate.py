@@ -41,7 +41,9 @@ def log(msg: str) -> None:
     print(f"{time.strftime('%H:%M:%S')} {msg}", flush=True)
 
 
-def separate(input_wav: Path, out_dir: Path, model: str, model_dir: Path, *, device: str = "cuda") -> tuple[Path, Path]:
+def separate(input_wav: Path, out_dir: Path, model: str, model_dir: Path, *, device: str = "cuda",
+             vocals_only: bool = False) -> tuple[Path, Path | None]:
+    """vocals_only 면 목소리 한 갈래만 남깁니다(dubsel 용 htdemucs: 4갈래 중 Vocals 만, 배경음 없음)."""
     if not input_wav.is_file():
         raise FileNotFoundError(f"입력 오디오 파일이 없습니다: {input_wav}")
     if device == "cpu":
@@ -54,15 +56,15 @@ def separate(input_wav: Path, out_dir: Path, model: str, model_dir: Path, *, dev
         (out_dir / name).unlink(missing_ok=True)  # 지난 결과가 남아 성공처럼 보이지 않게
     # use_soundfile: 기본 pydub 쓰기는 한 시간 넘는 소리에서 메모리가 모자랍니다(audio-separator 안내). 결과는 같은 16비트 wav
     sep = Separator(output_dir=str(out_dir), model_file_dir=str(model_dir), output_format="WAV", sample_rate=44100,
-                    use_soundfile=True)
-    log(f"Mel-Band RoFormer ({model}) 불러오는 중, 모델 폴더 {model_dir}")
+                    use_soundfile=True, output_single_stem="Vocals" if vocals_only else None)
+    log(f"분리 모델 {model} 불러오는 중, 모델 폴더 {model_dir}")
     sep.load_model(model_filename=model)
     log(f"분리 시작: {input_wav.name}")
-    files = sep.separate(str(input_wav), custom_output_names=STEM_NAMES)
+    files = sep.separate(str(input_wav), custom_output_names={"Vocals": "vocals"} if vocals_only else STEM_NAMES)
     vocals, bgm = out_dir / "vocals.wav", out_dir / "no_vocals.wav"
-    if not (vocals.is_file() and bgm.is_file()):
+    if not vocals.is_file() or (not vocals_only and not bgm.is_file()):
         raise RuntimeError(f"분리 결과 파일이 예상과 다릅니다: {files}")
-    return vocals, bgm
+    return vocals, (None if vocals_only else bgm)
 
 
 def main() -> int:
@@ -73,11 +75,14 @@ def main() -> int:
     ap.add_argument("--model", default=SEPARATOR_MODEL)
     ap.add_argument("--model-dir", type=Path, default=Path(_REPO) / "models" / "audio-separator")
     ap.add_argument("--device", default="cuda", choices=["cuda", "cpu"], help="cpu 면 실행기가 GPU 를 가린 채 띄움")
+    ap.add_argument("--vocals-only", action="store_true", help="목소리 한 갈래만(dubsel 용 htdemucs)")
     args = ap.parse_args()
 
     t0 = time.time()
-    vocals, bgm = separate(args.input, args.out, args.model, args.model_dir, device=args.device)
-    res = {"engine": f"Mel-Band RoFormer ({args.model})", "vocals": str(vocals.resolve()), "no_vocals": str(bgm.resolve()),
+    vocals, bgm = separate(args.input, args.out, args.model, args.model_dir, device=args.device,
+                           vocals_only=args.vocals_only)
+    engine = f"Mel-Band RoFormer ({args.model})" if args.model == SEPARATOR_MODEL else args.model
+    res = {"engine": engine, "vocals": str(vocals.resolve()), "no_vocals": str(bgm.resolve()) if bgm else None,
            "secs": round(time.time() - t0, 1)}
     tmp = args.out / f"result.json.{os.getpid()}.tmp"
     dest = args.out / "result.json"

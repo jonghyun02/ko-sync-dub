@@ -19,6 +19,7 @@ python -X utf8 -m pipeline.dubsel_bridge all --work <work> [--mock] [--allow-moc
   `--mock` 결과(배관 시험)는 `--allow-mock` 을 줘야만 넣는다.
 - 키는 저장소 맨 위 `.env` 한 곳에 둔다: `GEMINI_API_KEY`(dubsel 이 직접 찾음), `HF_TOKEN`(`run` 이 읽어 dubsel 에 환경변수로 넘김, 이미 환경변수가 있으면 그 값). `--mock` 이면 둘 다 필요 없다.
 - 실행기(`server/worker.py`)가 번역 다음 단계 `dubsel` 로 prepare → run → apply 를 돌린다(실패하면 작업이 멈춤). dubsel 환경(Python 3.10)은 도커 이미지의 conda 환경 `dubsel`(`docker/conda/dubsel.yml`, `/usr/local/bin/dubsel-python`)이고, 도커 밖에서는 `DUBAPP_DUBSEL_PY`(또는 `DUBSEL_PY`)로 알려 준다.
+- dubsel 이 읽는 목소리(칸 정보·prepare)는 분리 단계에서 htdemucs 로 따로 뽑은 `work/s1_preprocess/htdemucs/vocals.wav` 다(dubsel 설정값이 htdemucs 목소리 기준). TTS 참고 음성·배경음은 RoFormer 결과를 쓴다.
 - 받아쓰기 단계 끝에서 `integration/make_slot.py` 로 칸 정보 `work/s2_asr/01_asr_slot.json` 을 만든다(앞단 환경).
 
 # 통합 담당 전달 안내 (2026-12-14, 팀원 원문)
