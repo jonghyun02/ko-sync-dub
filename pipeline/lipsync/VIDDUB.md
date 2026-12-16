@@ -14,7 +14,9 @@
 마이크나 손가락이 입을 직접 가리면 V2의 입술 보호 범위 안으로 들어올 수 있다. 한국어 음성을 넣은 TalkVid 273번의 [2.52초](../../../lipsync-bench/profile/occlusion/compare_63.jpg)에서는 기존 렌더와 V2가 모두 마이크를 덮었다. 가려진 입 앞의 물체가 보존되는지는 [가림 실험](../../../lipsync-bench/profile/occlusion/index.html)처럼 직접 대조한다. V2는 물체를 분리하지 않는다.
 
 ```powershell
-.venv/Scripts/python.exe pipeline/lipsync/viddub_job.py --job server/jobs/JOB_ID --rendered base.mp4 --protect-profile --out-dir work/profile-run
+docker compose cp base.mp4 dub:/tmp/base.mp4
+docker compose exec dub python /app/pipeline/lipsync/viddub_job.py --job /data/jobs/JOB_ID --rendered /tmp/base.mp4 --protect-profile --out-dir /tmp/profile-run
+docker compose cp dub:/tmp/profile-run ./profile-run
 ```
 
 `base.mp4`는 원본과 같은 장면, 같은 프레임 시작점, 같은 해상도, 같은 더빙 음성을 사용한 단일 렌더여야 한다. 여러 결과를 나란히 붙인 비교 영상은 입력으로 사용할 수 없다. 이 경로에서는 TTS와 VidDub 생성을 반복하지 않는다.
@@ -22,10 +24,11 @@
 ## 완료된 더빙 작업부터 생성할 때
 
 ```powershell
-.venv/Scripts/python.exe pipeline/lipsync/viddub_job.py --job server/jobs/JOB_ID --protect-profile --out-dir work/profile-render
+docker compose exec dub python /app/pipeline/lipsync/viddub_job.py --job /data/jobs/JOB_ID --protect-profile --out-dir /tmp/profile-render
+docker compose cp dub:/tmp/profile-render ./profile-render
 ```
 
-`state.json`의 원본, 더빙 보컬과 최종 믹스를 사용한다. `--prepare-only`로 입력을 먼저 확인할 수 있다. VidDub 저장소가 옆 폴더에 없으면 `--viddub-root`와 `--viddub-python`을 지정한다.
+`state.json`의 원본, 더빙 보컬과 최종 믹스를 사용한다. `--prepare-only`로 입력을 먼저 확인할 수 있다.
 
 | 비교 조건 | 옵션 | 동작 |
 |---|---|---|

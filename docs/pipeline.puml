@@ -1,4 +1,4 @@
-@startuml 영한 더빙 파이프라인 (개선 구조)
+@startuml 영한 더빙 파이프라인
 skinparam defaultFontName "Malgun Gothic"
 skinparam defaultFontSize 18
 skinparam shadowing false
@@ -8,50 +8,69 @@ skinparam NoteBorderColor #C8B88A
 
 |#EEF5FF|노트북 (크롬 확장)|
 start
-:사이드 패널 (0.7.0)
+:사이드 패널
 구간(전체·일부분) · 입모양 선택
-→ 마이크 눌러 시작 (진행 중 취소 가능);
+→ 마이크 눌러 시작;
 note left
   시연용: 노트북 → 데스크탑
   같은 계정 Tailscale 로 연결
 end note
 -> Tailscale;
-|#F2FFF0|데스크탑 더빙 서버 (윈도, 도커 없이)|
-:yt-dlp 영상 다운로드 (원본 캐시 + 구간 자르기);
+|#F2FFF0|데스크탑 더빙 서버 (도커)|
+:작업 접수 (한 번에 하나씩)
+worker.py 가 단계를 순서대로 실행;
 note right
-  윈도에서 server.py 직접 실행
-  (도커 안에서는 Tailscale 원격이 꺼짐)
-  LLM 은 Claude API (.env 의 ANTHROPIC_API_KEY)
-  번역 Haiku 5.5 (추론 끔) · 대화 에이전트 Sonnet 5.5
+  끝난 단계는 건너뛰고 이어 하기
+  환경 넷: dub · front · moss · viddub
 end note
-:Mel-Band RoFormer (front 환경)
-목소리 · 배경음 분리;
-:WhisperX large-v3-turbo 전사 (원본 소리)
-+ 낱말 단위 정렬 (타임스탬프);
+:받기: yt-dlp 다운로드 + 구간 자르기;
+:분리: Mel-Band RoFormer (front)
+목소리 · 배경음;
+:전사: WhisperX large-v3-turbo (front)
+원본 소리 + 낱말 단위 정렬;
 note right
-  분리한 목소리 → MOSS 대표 참고 음성
-  분리한 배경음 → 더빙과 사이드체인 더킹 섞기
+  분리한 목소리 → 참고 음성
+  분리한 배경음 → 섞기
 end note
 :번역단: 대본 전체를 한 번에 번역
-(맥락 분석 → 단서 → 현상 탐지 → 점검,
-원본 구간 길이 → 줄마다 목표 음절 수);
-:검사단: CED 오류 줄 찾기 → CETC 오류 유형 확인
-→ 둘 다 오류라고 본 줄만 수정;
+(줄마다 목표 음절 수에 가깝게);
 note right
-  사이드 패널에 대본 표시 (줄 클릭 → 이동)
-  until=translate API 사용 시 script_gate 에서 멈춤
+  Claude API, Haiku 5.5 (추론 끔)
 end note
-:MOSS-TTS 4B (moss 환경, ~7.8GiB)
-확정 대본 + 화자 대표 목소리 복제;
-:48kHz 타임라인 배치 · 비대칭 헤드룸
-라우드니스 정규화 · BGM 사이드체인 더킹 (CPU);
-:VidDub 립싱크 (viddub 환경, GPU)
-25fps 장면 분할 + V2 측면·턱 보호 합성;
-:결과 영상 (립싱크 시 25fps, 미사용 시 원본 화질 복사) + WebVTT 자막
-결과 화면 (/play/…) 준비;
+:검사단: CED 오류 줄 찾기 → CETC 유형 확인
+→ 둘 다 오류라고 본 줄만 수정;
+note right #EEEEEE
+  <b>별도 실행 모듈 (자동 실행 안 됨)</b>
+  rhythm: 말한 시간 · 쉼에 맞춰 고쳐 쓰기
+  dubsel: 원본 쉼 자리에서 덩어리로 나누기
+end note
+:목소리: MOSS-TTS 4B (moss)
+확정 대본 + 원래 화자 목소리 복제;
+:섞기 (CPU)
+48kHz 배치 · 음량 정규화
+배경음 더킹;
+if (입모양 맞추기?) then (켬)
+  :립싱크: VidDub 2스텝 (viddub)
+  장면마다 얼굴 추적 → 입모양 생성
+  → 입 둘레만 원본에 합성 (25fps);
+  note left
+    배경음을 뺀 더빙 목소리로 생성
+    얼굴이 없는 프레임은 원본 유지
+  end note
+  :더빙 소리 붙이기
+  result_ls.mp4;
+else (끔)
+  :원본 화질 그대로
+  result.mp4;
+endif
+:결과 화면 (/play/…) · WebVTT 자막 제공;
 -> Tailscale;
 |노트북 (크롬 확장)|
 :결과 화면을 새 탭으로 자동 열기
-(영상 위 덮어 재생 · 자막 ON/OFF 지원);
+(영상 위 재생 · 자막 켬/끔);
+note left
+  번역이 끝나면 만드는 동안에도
+  패널에서 대본을 볼 수 있음
+end note
 stop
 @enduml

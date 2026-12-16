@@ -1,14 +1,18 @@
-"""2차 번역단 (리듬 맞추기): 1차 번역을 원화자의 '말한 시간'과 '쉬는 자리'에 맞게 고쳐 쓴다.
+"""2차 번역단 (리듬 맞추기): 1차 번역을 원화자의 '말한 시간'과 '쉬는 자리'에 맞게 고쳐 씁니다.
 
-1차 번역(translator.run) 바로 뒤에 한 번 부른다. 근거·값의 출처는 같은 폴더 README.md.
+1차 번역(translator.run) 바로 뒤에 한 번 부릅니다. 근거·값의 출처는 같은 폴더 README.md.
 
+
+<처리 순서 정리>
   ① 재기 (API 없음): 분리된 목소리(vocals.wav)와 낱말 시각(whisperx.json)으로 줄마다
-     쉼 → 말한 시간 T → 원화자 빠르기 → 한국어 목표 음절 수를 잰다.
-  ② 고쳐 쓰기 (Claude 1번): 너무 긴 줄('줄이기')과 중간에 쉬는 줄('쉼 맞추기')만 후보 2개(short, fit)를 받는다.
+     쉼 → 말한 시간 T → 원화자 빠르기 → 한국어 목표 음절 수를 잽니다.
+  ② 고쳐 쓰기 (Claude 1번): 너무 긴 줄('줄이기')과 중간에 쉬는 줄('쉼 맞추기')만 후보 2개(short, fit)를 받습니다.
   ③ 고르기 (로컬): 뜻 점수(COMET-QE)가 1차보다 많이 떨어지지 않고, 1차보다 길지 않고, 말투가 같은 후보 중
      목표에 가장 가까운 것. 1차보다 나아지지 않으면 1차 그대로.
-  ④ TTS 용 글: 쉼 표시(/)를 쉼표로 바꾼다 (한국어로 끊으면 어색한 자리는 띄어쓰기만).
+  ④ TTS 용 글: 쉼 표시(/)를 쉼표로 바꿉니다 (한국어로 끊으면 어색한 자리는 띄어쓰기만).
 
+
+<부르는 방법 정리>
 코드에서:
     from pipeline.translate.rhythm import run_rhythm
     rows2, log2 = run_rhythm(llm, rows, "work/s2_asr/whisperx.json", "vocals.wav", context=context_from_log(log))
@@ -98,7 +102,7 @@ def _read(p) -> Any:
 
 def load_words(words) -> list[dict]:
     """낱말 시각 → [{start, end, text, words:[{w, start, end}]}] (초). 팀 whisperx.json({start,end,word}, 초)과
-    01_asr.json({w,start_ms,end_ms}, 밀리초) 둘 다 받는다. 시각이 없는 낱말은 뺀다."""
+    01_asr.json({w,start_ms,end_ms}, 밀리초) 둘 다 받습니다. 시각이 없는 낱말은 뺍니다."""
     segs = _read(words)
     segs = segs.get("segments", segs) if isinstance(segs, dict) else segs
     out = []
@@ -151,7 +155,7 @@ def _silent_runs(db, a, b, min_len):
 
 
 def measure(rows: list[dict], words, vocals_wav, key: str) -> dict:
-    """줄마다 쉼·말한 시간·빠르기·목표 음절·할 일(줄이기/쉼 맞추기/그대로)을 잰다. API 없음."""
+    """줄마다 쉼·말한 시간·빠르기·목표 음절·할 일(줄이기/쉼 맞추기/그대로)을 잽니다. API 없음."""
     segs = load_words(words)
     y, sr = librosa.load(str(vocals_wav), sr=16000, mono=True)
     rms = librosa.feature.rms(y=y, frame_length=400, hop_length=int(HOP * sr))[0]
@@ -228,7 +232,7 @@ def last_json_array(text: str):
 
 
 def context_from_log(log: dict) -> str:
-    """translator.run 기록에서 번역단의 맥락 분석(응답의 1번 섹션)을 꺼낸다 (translator.translate 와 같은 방법)."""
+    """translator.run 기록에서 번역단의 맥락 분석(응답의 1번 섹션)을 꺼냅니다 (translator.translate 와 같은 방법)."""
     if "context" in log:
         return log["context"]
     for c in log.get("calls", []):
@@ -293,7 +297,7 @@ def choose(x: dict, cands: dict[str, str], qe: dict[str, float]) -> tuple[str, s
 # ── ④ TTS 용 글 ──────────────────────────────────────────────────────────────
 def for_tts(t: str) -> str:
     """쉼 표시(/) 자리를 쉼표로. 이미 문장부호가 있으면 / 만 지움.
-    팀 dubsel 은 쉼표·연결어미로 끝나는 어절에서 덩어리를 우선 자르고, 덩어리 사이를 원문 쉼 시각에 둔다.
+    팀 dubsel 은 쉼표·연결어미로 끝나는 어절에서 덩어리를 우선 자르고, 덩어리 사이를 원문 쉼 시각에 둡니다.
     [실험] 한국어로 끊으면 어색한 자리는 쉼표 없이 띄어쓰기만:
       관형격 '-의' 뒤, 목적격 '-을/-를' 뒤("말을, 건네며" ✗), 보조용언 앞("하고 / 나면" ✗)."""
     t = re.sub(r"([,.!?…~])\s*/\s*", r"\1 ", t)
@@ -324,7 +328,7 @@ def run_rhythm(llm, rows: list[dict], words, vocals_wav, context: str = "", say:
     words: 낱말 시각 (work/s2_asr/whisperx.json 경로나 그 내용). vocals_wav: 분리된 목소리.
     돌려주는 줄: translation_ko 는 TTS 에 넘길 최종 글(쉼표 포함), translation_ko_1st 는 1차, translation_ko_pauses 는
     쉼 표시(/) 글(바뀐 줄만), rhythm 은 이 줄의 빠르기·목표·선택 결과.
-    mock=True 면 API·뜻 검사 없이 흐름만 확인한다(결과를 쓰지 말 것)."""
+    mock=True 면 API·뜻 검사 없이 흐름만 확인합니다(결과를 쓰지 말 것)."""
     from pipeline.translate.translator import find_source_key   # 원문 칸 이름 찾기는 1차와 같게
 
     key = find_source_key(rows)

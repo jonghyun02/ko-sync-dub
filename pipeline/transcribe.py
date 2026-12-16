@@ -1,14 +1,20 @@
 """2단계: WhisperX large-v3-turbo 영어 받아쓰기 + 낱말 단위 정렬(wav2vec2), 그리고 MOSS 가 흉내 낼 참고 목소리 고르기.
 
-whisperx 3.8.6 이 torch 2.8 을 요구해서 앞단 환경(docker/conda/front-requirements.txt)에서 실행기(server/worker.py)가 띄운다.
+whisperx 3.8.6 이 torch 2.8 을 요구해서 앞단 환경(docker/conda/front-requirements.txt)에서 실행기(server/worker.py)가 띄웁니다.
 
+
+<실행 방법 정리>
     python pipeline/transcribe.py --audio work/input/raw_44k.wav --vocals vocals.wav --work work [--device cuda]
 
-- 받아쓰기 입력은 분리 전 원본 소리. 공식 자막 기준 영상 20개 측정(large-v3 때 낱말 오류율 5.19%)이 원본 소리로 잰 값이다.
-- 낱말 정렬은 빼지 않는다. 받아쓰기만으로는 VAD 조각(중앙 24초) 시각뿐이라 문장 시작·끝이 없고, 문장 시각이 틀리면
-  그 문장의 목표 음절 수(허용 시간 x 4.9)가 틀어진다(정렬 없이 나누면 문장 53% 가 25% 넘게 틀림).
-- 참고 목소리는 분리한 목소리에서 SNR 이 가장 높은 문장을 잘라 쓴다.
 
+<이렇게 하는 이유 정리>
+- 받아쓰기 입력은 분리 전 원본 소리. 공식 자막 기준 영상 20개 측정(large-v3 때 낱말 오류율 5.19%)이 원본 소리로 잰 값입니다.
+- 낱말 정렬은 빼지 않습니다. 받아쓰기만으로는 VAD 조각(중앙 24초) 시각뿐이라 문장 시작·끝이 없고, 문장 시각이 틀리면
+  그 문장의 목표 음절 수(허용 시간 x 4.9)가 틀어집니다(정렬 없이 나누면 문장 53% 가 25% 넘게 틀림).
+- 참고 목소리는 분리한 목소리에서 SNR 이 가장 높은 문장을 잘라 씁니다.
+
+
+<결과 파일 정리>
 결과: work/s2_asr/asr.json {"engine", "segments": [줄마다 시각·허용 시간·원문·목표 음절]},
       work/s2_asr/whisperx.json(낱말 시각까지 든 정렬 결과), work/s2_refs/ref_SPEAKER_00.wav
 """
@@ -18,7 +24,7 @@ from __future__ import annotations
 import sys
 from pathlib import Path
 
-# 이 파일을 스크립트로 띄우면 sys.path[0] 이 pipeline/ 이라 같은 이름의 모듈이 표준 모듈을 가릴 수 있다 → 저장소 루트로
+# 이 파일을 스크립트로 띄우면 sys.path[0] 이 pipeline/ 이라 같은 이름의 모듈이 표준 모듈을 가릴 수 있습니다 → 저장소 루트로
 _REPO = str(Path(__file__).resolve().parents[1])
 if sys.path and Path(sys.path[0] or ".").resolve() == Path(__file__).resolve().parent:
     sys.path[0] = _REPO
@@ -52,7 +58,7 @@ def _sec(v: Any) -> float | None:
 
 def build_manifest(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """정렬된 문장 [{start, end, text}] → 줄 목록. 줄마다 허용 시간(원래 길이 + 다음 줄까지 쉼의 절반, 최대 0.6초)과
-    목표 한국어 음절 수(허용 시간 x 4.9, 최소 6)를 붙인다. 시각이 없거나 거꾸로 된 문장은 앞 문장 끝에 붙여 둔다."""
+    목표 한국어 음절 수(허용 시간 x 4.9, 최소 6)를 붙입니다. 시각이 없거나 거꾸로 된 문장은 앞 문장 끝에 붙여 둡니다."""
     clean: list[dict[str, Any]] = []
     last_end = 0.0
     for r in rows:
@@ -87,7 +93,7 @@ def build_manifest(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
 
 
 def pick_ref(manifest: list[dict[str, Any]], vocals_wav: Path, out_wav: Path) -> tuple[int, float]:
-    """분리한 목소리에서 SNR 이 가장 높은 문장(>=1초 우선, 최소 0.2초 보장)을 참고 목소리로 잘라 쓴다."""
+    """분리한 목소리에서 SNR 이 가장 높은 문장(>=1초 우선, 최소 0.2초 보장)을 참고 목소리로 잘라 씁니다."""
     import numpy as np
     import soundfile as sf
 
@@ -137,15 +143,10 @@ def pick_ref(manifest: list[dict[str, Any]], vocals_wav: Path, out_wav: Path) ->
 
 
 def transcribe(audio_path: Path, device: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
-    """WhisperX 받아쓰기 → 낱말 정렬. (문장 [{start,end,text}], 낱말 시각까지 든 정렬 결과) 를 돌려준다."""
+    """WhisperX 받아쓰기 → 낱말 정렬. (문장 [{start,end,text}], 낱말 시각까지 든 정렬 결과) 를 돌려줍니다."""
     import gc
 
-    from pipeline.utils import register_windows_cuda_dll_dirs
-
-    if device == "cuda":
-        register_windows_cuda_dll_dirs()
-
-    import torch  # whisperx(ctranslate2)보다 먼저: 윈도에서 torch 가 받아 온 cuDNN·cuBLAS 를 DLL 경로에 올린다
+    import torch
     import whisperx
     compute = "float16" if device == "cuda" else "int8"
     log(f"WhisperX {ASR_MODEL} ({device}, {compute}, language={ASR_LANGUAGE}, batch={ASR_BATCH}) 받아쓰기")

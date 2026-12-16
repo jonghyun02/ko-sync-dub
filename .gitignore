@@ -14,8 +14,9 @@ __pycache__/
 *.mp4
 server/jobs/
 server/local.cmd
-# 시연 서버(windows-local)는 올리고, PC 마다 다른 local.cmd 만 뺀다
-/windows-local/local.cmd
+# 윈도 직접 실행 파일은 local 브랜치에만 둡니다. 그 브랜치를 쓰고 돌아와도 남은 파일이 올라가지 않게
+/windows-local/
+/musetalk-colab/
 # 그 설치가 받는 외부 프로그램과 앞단·MOSS·VidDub 가상환경(VidDub, ffmpeg, front, MOSS-TTS)
 /third_party/
 # dubsel 예시 클립의 소리(저작권·음성 보호, 입력단을 돌리면 생김)와 dubsel 실행 기록

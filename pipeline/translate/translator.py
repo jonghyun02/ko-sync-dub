@@ -1,11 +1,15 @@
-"""번역단 + 검사단: 대본 전체를 한 번에 번역하고, 독립 검사자 둘이 모두 오류라고 본 줄만 고친다.
+"""번역단 + 검사단: 대본 전체를 한 번에 번역하고, 독립 검사자 둘이 모두 오류라고 본 줄만 고칩니다.
 
+
+<처리 순서 정리>
   ① 번역단  prompts/<언어>/step1_translate.txt           대본 전체를 한 번에 번역 (맥락 분석 → 단서 → 현상 탐지 → 점검 → 번역)
   ② CED     prompts/<언어>/step2_find_errors.txt         독립 검사자 1: 치명적 오류가 있는 줄을 고름 (없으면 여기서 끝)
   ③ CETC    prompts/<언어>/step3_confirm_error_type.txt  독립 검사자 2: ②가 고른 줄의 오류 유형 분류. NOT(오류 아님)이면 안 고침
   ④ 수정    prompts/<언어>/step4_fix.txt                 ②와 ③이 모두 오류라고 한 줄만 고침
 
-모델: Claude Haiku 5.5, 추론(thinking) 끔. 짧은 영상은 한 번에(호출 2~4번), 긴 대본은 구간을 나눠 번역·검수한다.
+
+<모델과 원문 언어 정리>
+모델: Claude Haiku 5.5, 추론(thinking) 끔. 짧은 영상은 한 번에(호출 2~4번), 긴 대본은 구간을 나눠 번역·검수합니다.
 원문 언어: 앞단(전사)이 넘긴 lang 을 우선 따르고, 없으면 원문 글자(한자 수 vs 영어 단어 수)로 판단 → prompts/english/ 또는 prompts/chinese/
 """
 
@@ -42,7 +46,7 @@ OnChunk = Callable[[int, int], None] # 구간 시작 시 (현재 구간 1-based,
 
 
 class TranslateError(RuntimeError):
-    """번역을 이어 갈 수 없을 때. 메시지는 사람에게 그대로 보여 준다."""
+    """번역을 이어 갈 수 없을 때. 메시지는 사람에게 그대로 보여 줍니다."""
 
 
 class _TruncatedError(TranslateError):
@@ -71,7 +75,7 @@ def find_source_key(segs):
 
 
 def _count_script(segs, key) -> tuple[int, int]:
-    """원문의 (한자 수, 영어 단어 수)를 센다."""
+    """원문의 (한자 수, 영어 단어 수)를 셉니다."""
     text = " ".join(s[key] for s in segs)
     return len(re.findall(r"[\u4e00-\u9fff\u3400-\u4dbf]", text)), len(re.findall(r"[A-Za-z]+", text))
 
@@ -127,7 +131,7 @@ def fill(template, **values):
 
 
 def _inside_json_string_on_line(text: str, idx: int) -> bool:
-    """현재 줄에서 idx 앞의 이스케이프되지 않은 큰따옴표가 홀수 개면 JSON 문자열 내부로 판단한다."""
+    """현재 줄에서 idx 앞의 이스케이프되지 않은 큰따옴표가 홀수 개면 JSON 문자열 내부로 판단합니다."""
     line_start = text.rfind("\n", 0, idx) + 1
     in_str = False
     esc = False
@@ -155,7 +159,7 @@ def last_json_array(text):
         if isinstance(val, list):
             if not val:
                 raw = text[idx:end]
-                # 마크다운 체크박스('[ ]' 등 한 줄 공백)와 JSON 문자열 내부의 '[]' 는 빈 JSON 배열로 보지 않는다
+                # 마크다운 체크박스('[ ]' 등 한 줄 공백)와 JSON 문자열 내부의 '[]' 는 빈 JSON 배열로 보지 않습니다
                 if (raw == "[]" or "\n" in raw) and not _inside_json_string_on_line(text, idx):
                     last_val = []
                     pos = end
@@ -175,7 +179,7 @@ def has_english_word(text):
 
 # ── 모델 호출 ─────────────────────────────────────────────────────────────
 class Claude:
-    """Claude API 를 추론(thinking) 없이 한 번씩 부른다. 부를 때마다 토큰을 더해 비용을 셈."""
+    """Claude API 를 추론(thinking) 없이 한 번씩 부릅니다. 부를 때마다 토큰을 더해 비용을 셈."""
 
     def __init__(self, model: str = MODEL, say: Say = _print):
         import anthropic
@@ -208,7 +212,7 @@ class Claude:
 
 # ── 구간 나누기 ───────────────────────────────────────────────────────────
 def split_chunks(segs, key: str, max_segs: int = MAX_CHUNK_SEGS, max_chars: int = MAX_CHUNK_CHARS) -> list[list[dict]]:
-    """긴 대본을 max_tokens 에 걸리지 않게 문장 수·글자 수 기준으로 나눈다(원래 순서 유지)."""
+    """긴 대본을 max_tokens 에 걸리지 않게 문장 수·글자 수 기준으로 나눕니다(원래 순서 유지)."""
     if not segs:
         return []
     if len(segs) <= max_segs and sum(len(s[key]) for s in segs) <= max_chars:
@@ -261,9 +265,9 @@ def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step, pr
             by_id[sid] = val.strip()
             if d.get("asr_suspect"):
                 suspect[sid] = d["asr_suspect"]
-    except (KeyError, TypeError, AttributeError) as e:   # 답의 줄에 칸이 빠졌으면 읽을 수 있는 말로 멈춘다
+    except (KeyError, TypeError, AttributeError) as e:   # 답의 줄에 칸이 빠졌으면 읽을 수 있는 말로 멈춥니다
         raise TranslateError(f"번역 응답의 JSON 줄에 segment_id·translation_ko 칸이 없어요 ({e!r})") from e
-    # 검사단 호출 전에 빠진 줄을 먼저 확인해 불필요한 API 호출을 막는다
+    # 검사단 호출 전에 빠진 줄을 먼저 확인해 불필요한 API 호출을 막습니다
     for s in segs:
         sid = str(s["segment_id"])
         if sid not in by_id:
@@ -277,7 +281,7 @@ def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step, pr
 
 
 def _translate_adaptive(llm, segs, key, prompts: Path, log, on_step: OnStep, say: Say, prev_context: str = ""):
-    """번역 응답이 max_tokens 에 걸리면 구간을 절반으로 나눠 재시도한다."""
+    """번역 응답이 max_tokens 에 걸리면 구간을 절반으로 나눠 재시도합니다."""
     try:
         return translate(llm, segs, key, prompts, log, on_step, prev_context=prev_context)
     except _TruncatedError:
@@ -365,7 +369,7 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
 
 
 def _check_and_fix_adaptive(llm, segs, by_id, context, key, prompts: Path, log, on_step: OnStep, say: Say):
-    """검사·수정 응답이 max_tokens 에 걸리면 구간을 절반으로 나눠 재시도한다."""
+    """검사·수정 응답이 max_tokens 에 걸리면 구간을 절반으로 나눠 재시도합니다."""
     try:
         return check_and_fix(llm, segs, by_id, context, key, prompts, log, on_step)
     except _TruncatedError:
@@ -390,14 +394,14 @@ def run(
     max_chunk_chars: int = MAX_CHUNK_CHARS,
     on_chunk: OnChunk = _no_chunk,
 ):
-    """줄 목록(전사 결과)을 번역하고 검수한다. lang 은 앞단(전사)이 알려 준 언어("en", "zh-CN", "English" 등)로,
-    주면 그대로 따르고 없을 때만 원문 글자로 정한다.
+    """줄 목록(전사 결과)을 번역하고 검수합니다. lang 은 앞단(전사)이 알려 준 언어("en", "zh-CN", "English" 등)로,
+    주면 그대로 따르고 없을 때만 원문 글자로 정합니다.
 
     긴 대본은 자동으로 여러 구간으로 나눠(앞 구간의 맥락 분석을 이어 받음) 번역·검수하고,
-    그래도 응답이 max_tokens 에 걸리면 절반으로 나눠 재시도한다.
+    그래도 응답이 max_tokens 에 걸리면 절반으로 나눠 재시도합니다.
 
     돌려주는 것: (줄마다 translation_ko 를 붙인 새 목록, 기록). 검사단이 고친 줄에는 cetc·translation_before_revision,
-    전사 오류가 의심되는 이름이 있는 줄에는 asr_suspect 가 붙는다. 기록에는 모델에 보낸 프롬프트·응답 전문이 있다."""
+    전사 오류가 의심되는 이름이 있는 줄에는 asr_suspect 가 붙습니다. 기록에는 모델에 보낸 프롬프트·응답 전문이 있습니다."""
     key = find_source_key(segs)
     code = choose_language(segs, key, lang, say)
     prompts = PROMPTS_ROOT / LANGS[code]

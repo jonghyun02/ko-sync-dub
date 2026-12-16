@@ -1,7 +1,13 @@
-"""운영체제마다 다른 부분 시험(윈도와 도커 컨테이너 리눅스 양쪽에서 같은 파일로 돈다).
+"""도커 컨테이너(리눅스)에서 도는 부분을 시험합니다. 이미지에는 tests/ 가 없으므로 붙여서 돌립니다.
 
-    python -X utf8 tests/test_platform.py
 
+<실행 방법 정리>
+    docker compose run --rm -v ./tests:/app/tests --entrypoint python dub -X utf8 /app/tests/test_platform.py
+
+윈도에서 바로 돌리면 리눅스에서만 되는 시험(LINUX_ONLY)은 건너뜁니다.
+
+
+<시험하는 것 정리>
 프로세스 끄기·작업 폴더 잠금·/proc 시작 시각 읽기·도커 컨테이너의 보낸 쪽 검사.
 """
 
@@ -21,14 +27,14 @@ from pathlib import Path
 
 APP = Path(__file__).resolve().parents[1] / "server"
 sys.path.insert(0, str(APP))
-import config  # noqa: E402,F401  (server/agents 와 pipeline 을 sys.path 에 넣는다)
+import config  # noqa: E402,F401  (server/agents 와 pipeline 을 sys.path 에 넣습니다)
 
 import remote  # noqa: E402
 import winproc  # noqa: E402
 from worker import lock_job_dir  # noqa: E402
 
 LINUX = os.name != "nt"
-# 손자 프로세스를 하나 띄우고 둘 다 오래 자는 파이썬(그룹째 꺼지는지 본다)
+# 손자 프로세스를 하나 띄우고 둘 다 오래 자는 파이썬(그룹째 꺼지는지 봅니다)
 GRANDCHILD = ("import subprocess, sys, time; "
               "c = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)']); "
               "print(c.pid, flush=True); time.sleep(120)")
@@ -55,7 +61,7 @@ def test_kill_tree_stops_child_and_grandchild() -> None:
 
 
 def test_kill_tree_ignores_pid_0_and_1() -> None:
-    winproc.kill_tree(0)  # 자기 그룹을 끄면 이 시험 프로세스가 죽어서 여기까지 오지 못한다
+    winproc.kill_tree(0)  # 자기 그룹을 끄면 이 시험 프로세스가 죽어서 여기까지 오지 못합니다
     winproc.kill_tree(1)
 
 
@@ -96,7 +102,7 @@ tailscale0\t00004064\t00000000\t0001\t0\t0\t0\t0000C0FF\t0\t0\t0
 
 
 def test_parse_route_table() -> None:
-    # tailscale0(100.64.0.0/10) 경로는 도커 브리지 허용 대역에 들어가면 안 된다
+    # tailscale0(100.64.0.0/10) 경로는 도커 브리지 허용 대역에 들어가면 안 됩니다
     assert remote.parse_route_table(ROUTE) == [ipaddress.ip_network("172.18.0.0/16")]
 
 
@@ -168,7 +174,7 @@ def test_tailnet_localapi_unix_socket() -> None:
         t.start()
         try:
             tn = remote.Tailnet(8765, socket_path=sock_path)
-            assert tn.available() and tn.exe is None
+            assert tn.available()
             tn.refresh(min_gap=0)
             assert seen_req and "GET /localapi/v0/status " in seen_req[0]
             assert "host: local-tailscaled.sock" in seen_req[0].lower()
@@ -189,7 +195,7 @@ def test_tailnet_localapi_unix_socket() -> None:
             assert not tn.host_ok("evil.example.com:8765", local_hosts)
             assert not tn.host_ok("ko-sync-dub.tailfacc9c.ts.net:9999", local_hosts)
 
-            # 태그된 사이드카 자기 자신은 원격을 열지 않는다
+            # 태그된 사이드카 자기 자신은 원격을 열지 않습니다
             status_payload["Self"]["Tags"] = ["tag:server"]
             tn.refresh(min_gap=0)
             assert not tn.running and not tn.client_ok("100.79.23.10")[0]
@@ -217,10 +223,9 @@ def test_sidecar_client_allowed() -> None:
         "100.99.0.1": {"name": "other", "login": "other@example.com", "tagged": False, "same_user": False},
     }
     tn.checked = time.time() + 3600  # 테스트 중 소켓 재조회 방지
-    saved = (srv_mod.SIDECAR, srv_mod.CONTAINER, srv_mod.LOOPBACK_PUBLISHED, srv_mod.TAILNET, srv_mod.DOCKER_GATE, remote.own_networks)
+    saved = (srv_mod.SIDECAR, srv_mod.LOOPBACK_PUBLISHED, srv_mod.TAILNET, srv_mod.DOCKER_GATE, remote.own_networks)
     try:
         srv_mod.SIDECAR = True
-        srv_mod.CONTAINER = True
         srv_mod.LOOPBACK_PUBLISHED = True
         srv_mod.TAILNET = tn
         srv_mod.DOCKER_GATE = remote.DockerGate(True)
@@ -232,11 +237,11 @@ def test_sidecar_client_allowed() -> None:
         assert srv_mod.client_allowed("172.18.0.1")[0]         # 호스트 127.0.0.1:8765 포워딩
         assert not srv_mod.client_allowed("192.168.0.23")[0]   # 같은 공유기 LAN 차단
     finally:
-        srv_mod.SIDECAR, srv_mod.CONTAINER, srv_mod.LOOPBACK_PUBLISHED, srv_mod.TAILNET, srv_mod.DOCKER_GATE, remote.own_networks = saved
+        srv_mod.SIDECAR, srv_mod.LOOPBACK_PUBLISHED, srv_mod.TAILNET, srv_mod.DOCKER_GATE, remote.own_networks = saved
 
 
 def test_handler_disconnect_log() -> None:
-    """응답 전송 중 클라이언트가 연결을 끊으면 트레이스백 대신 한 줄 안내 로그(토큰 마스킹·진행 작업 표시)를 남긴다."""
+    """응답 전송 중 클라이언트가 연결을 끊으면 트레이스백 대신 한 줄 안내 로그(토큰 마스킹·진행 작업 표시)를 남깁니다."""
     import contextlib
     import io
     import server as srv_mod
@@ -279,7 +284,7 @@ def test_handler_disconnect_log() -> None:
 
 
 def test_translator_chunking_and_autosplit() -> None:
-    """긴 대본 구간 분할, 앞 구간 맥락 이어받기, max_tokens 자동 재분할, 1문장 잘림 오류 유지를 검증한다."""
+    """긴 대본 구간 분할, 앞 구간 맥락 이어받기, max_tokens 자동 재분할, 1문장 잘림 오류 유지를 검증합니다."""
     import re
     from pipeline.translate import translator as tr
 
@@ -336,7 +341,7 @@ def test_translator_chunking_and_autosplit() -> None:
     assert out[2]["cetc"]["label"] == "NAM"
     assert len(log["ced"]) == 1 and len(log["cetc"]) == 1 and log["before_fix"] == {"3": "3번 대사"}
     assert "장르: 강연" in log["context"]
-    # 첫 번째 호출에는 앞 구간 맥락 블록이 없고, 뒤 구간 호출에는 포함되어야 한다
+    # 첫 번째 호출에는 앞 구간 맥락 블록이 없고, 뒤 구간 호출에는 포함되어야 합니다
     assert "# Context from earlier part" not in seen_translate_prompts[0]
     assert "# Context from earlier part" in seen_translate_prompts[-1]
     assert "장르: 강연" in seen_translate_prompts[-1]
@@ -355,21 +360,14 @@ def test_translator_chunking_and_autosplit() -> None:
             assert "잘렸어요" in str(e), e
 
 
-def test_viddub_config_graph_and_runner() -> None:
-    """VidDub 전용 설정·단순화된 작업 그래프·run_viddub 합성/진행률 기록기를 검증한다."""
-    import job_graph
+def test_viddub_config_and_runner() -> None:
+    """VidDub 전용 설정·단순화된 작업 그래프·run_viddub 합성/진행률 기록기를 검증합니다."""
     from pipeline.lipsync import run_viddub as rv
 
     assert config.VIDDUB_MODE in rv.VALID_MODES
     assert config.VIDDUB_RUNNER.is_file()
     assert not hasattr(config, "latentsync_missing")
     assert isinstance(config.viddub_missing(), list)
-
-    # 그래프에 face_prep 노드가 없고 mix → lipsync → finish 가 바로 연결되어야 한다
-    g = job_graph.build()
-    nodes = set(g.get_graph().nodes)
-    assert "face_prep" not in nodes and "face_prep_start" not in nodes, nodes
-    assert {"download", "separate", "asr", "translate", "script_gate", "tts", "mix", "lipsync", "finish"} <= nodes
 
     # _ProgressWriter 와 _CompositeWriter(profile·jaw·mouth·raw) 동작 검증
     with tempfile.TemporaryDirectory(prefix="dubapp_viddub_") as td:
@@ -402,10 +400,19 @@ def test_viddub_config_graph_and_runner() -> None:
         assert d["shots_done"] == 2 and d["shots_total"] == 2
 
 
+# 프로세스 그룹·/proc·fcntl 을 쓰는 시험
+LINUX_ONLY = {test_kill_tree_stops_child_and_grandchild, test_start_time_none_for_finished_process,
+              test_lock_job_dir_second_process_blocked}
+
+
 def main() -> int:
     tests = [v for k, v in globals().items() if k.startswith("test_") and callable(v)]
-    failed = 0
+    failed = skipped = 0
     for t in tests:
+        if not LINUX and t in LINUX_ONLY:
+            skipped += 1
+            print(f"SKIP {t.__name__} (리눅스 전용)")
+            continue
         t0 = time.time()
         try:
             t()
@@ -414,7 +421,7 @@ def main() -> int:
             failed += 1
             print(f"FAIL {t.__name__}")
             traceback.print_exc()
-    print(f"{len(tests) - failed}/{len(tests)} 통과 ({'리눅스' if LINUX else '윈도'})")
+    print(f"{len(tests) - failed - skipped}/{len(tests)} 통과, 건너뜀 {skipped} ({'리눅스' if LINUX else '윈도'})")
     return 1 if failed else 0
 
 

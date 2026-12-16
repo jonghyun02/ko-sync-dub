@@ -1,10 +1,14 @@
-"""VidDub 립싱크 실행기(서버 stage_lipsync 전용, VidDub 가상환경/conda 환경에서 실행).
+"""VidDub 립싱크 실행기입니다(서버 stage_lipsync 전용, conda 환경 viddub 에서 실행).
 
+
+<처리 순서 정리>
 원본 영상을 25fps 고정 프레임률로 맞춘 뒤 장면 전환(hard cut)마다 구간을 나누고,
-81프레임 미만 장면은 앞뒤 가장자리 프레임·무음으로 패딩해 VidDub 2-step 전구간 모델로 합성한다.
+81프레임 미만 장면은 앞뒤 가장자리 프레임·무음으로 패딩해 VidDub 2-step 전구간 모델로 합성합니다.
 얼굴이 잡히지 않는 장면(슬라이드·청중 등)은 원본 프레임을 그대로 통과시키며,
-진행 상황은 work/progress.json 에 원자적으로 기록한다.
+진행 상황은 work/progress.json 에 원자적으로 기록합니다.
 
+
+<합성 모드 정리>
 합성 모드(--mode):
   profile : (기본, V2) 턱 바깥을 보호하면서 측면 시선에서도 보이는 입술 움직임 유지
   jaw     : (V1) 턱 움직임까지 포함하되 목·옷 경계를 부드럽게 보호
@@ -45,11 +49,11 @@ def _write_json_atomic(path: Path, data: dict) -> None:
 
 
 def make_video25(src: Path, dst: Path) -> None:
-    """입력을 25fps CFR H.264 영상으로 맞춘다(오디오 제외)."""
+    """입력을 25fps CFR H.264 영상으로 맞춥니다(오디오 제외)."""
     cmd = [
         "ffmpeg", "-v", "error", "-nostdin", "-y",
         "-i", str(src),
-        "-an", "-r", "25",
+        "-an", "-r", "25", "-vf", "scale=trunc(iw/2)*2:trunc(ih/2)*2",
         "-c:v", "libx264", "-crf", "16", "-preset", "veryfast",
         "-pix_fmt", "yuv420p",
         str(dst),
@@ -58,7 +62,7 @@ def make_video25(src: Path, dst: Path) -> None:
 
 
 class _ProgressWriter:
-    """Mp4StreamWriter 를 감싸 프레임 진행률·ETA 를 progress.json 에 기록한다."""
+    """Mp4StreamWriter 를 감싸 프레임 진행률·ETA 를 progress.json 에 기록합니다."""
 
     def __init__(self, inner, progress_path: Path, frames_total: int, shots_total: int, mode: str) -> None:
         self.inner = inner
@@ -111,7 +115,7 @@ class _ProgressWriter:
 
 
 class _CompositeWriter:
-    """장면별 VidDub 생성 프레임에 선택한 보호 합성(profile·jaw·mouth·raw)을 적용한다."""
+    """장면별 VidDub 생성 프레임에 선택한 보호 합성(profile·jaw·mouth·raw)을 적용합니다."""
 
     def __init__(self, writer: _ProgressWriter, source, landmarks, mode: str, paste_mouth_fn, detect_lm_fn) -> None:
         self.writer = writer
@@ -173,7 +177,7 @@ def run_viddub(
     print(f"[VidDub] 25fps 영상 준비 중: {video.name}", flush=True)
     make_video25(video, video25)
 
-    # VidDub 저장소를 sys.path 맨 앞에 올린다(torch → mediapipe → decord 순서는 load_inference_runtime 이 보장)
+    # VidDub 저장소를 sys.path 맨 앞에 올립니다(torch → mediapipe → decord 순서는 load_inference_runtime 이 보장)
     if str(viddub_dir) not in sys.path:
         sys.path.insert(0, str(viddub_dir))
 
@@ -290,7 +294,7 @@ def run_viddub(
 
 def main() -> int:
     repo_root = Path(__file__).resolve().parents[2]
-    default_viddub = Path(os.environ.get("VIDDUB_DIR") or (repo_root / "third_party" / "VidDub"))
+    default_viddub = Path(os.environ.get("VIDDUB_DIR") or "/opt/VidDub")
     default_weights = Path(os.environ.get("VIDDUB_WEIGHT_ROOT") or (default_viddub / "weights"))
 
     p = argparse.ArgumentParser(description=__doc__)

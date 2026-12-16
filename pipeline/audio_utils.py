@@ -1,6 +1,6 @@
 """음성 검증, 네이티브 길이 제어(tokens), 최적 발화 구간 탐색, 라우드니스 정규화 및 오디오 유틸리티.
 
-표준 라이브러리(+ 선택적 FFmpeg)만 사용하므로 dub 환경과 moss 환경 모두에서 안전하게 임포트할 수 있다.
+표준 라이브러리(+ 선택적 FFmpeg)만 사용하므로 dub 환경과 moss 환경 모두에서 안전하게 임포트할 수 있습니다.
 """
 
 from __future__ import annotations
@@ -10,10 +10,7 @@ import hashlib
 import io
 import math
 import re
-import shutil
-import subprocess
 import sys
-import tempfile
 import wave
 from pathlib import Path
 from typing import Any
@@ -45,10 +42,10 @@ def compute_guided_duration(
     target_duration_sec: float | None,
     language: str = "ko",
 ) -> float | None:
-    """자연 발화 속도 범위 안에서 MOSS-TTS 길이 제어 목표 초를 산출한다.
+    """자연 발화 속도 범위 안에서 MOSS-TTS 길이 제어 목표 초를 산출합니다.
 
-    - 요청 슬롯이 대사 글자 수 대비 지나치게 길면 None을 반환해 MOSS-TTS가 자연 1.0x 속도로 말하게 둔다.
-    - 요청 슬롯이 명료한 발화에 필요한 최소 길이보다 짧으면 min_dur로 상향 보정한다.
+    - 요청 슬롯이 대사 글자 수 대비 지나치게 길면 None을 반환해 MOSS-TTS가 자연 1.0x 속도로 말하게 둡니다.
+    - 요청 슬롯이 명료한 발화에 필요한 최소 길이보다 짧으면 min_dur로 상향 보정합니다.
     """
     if target_duration_sec is None or not math.isfinite(target_duration_sec) or target_duration_sec <= 0.0:
         return None
@@ -94,7 +91,7 @@ def resolve_target_tokens(
     language: str = "ko",
     auto_duration_guard: bool = True,
 ) -> int | None:
-    """MOSS-TTS 프레임 토큰 수(12.5 Hz)를 자연 발화 가드와 함께 결정한다."""
+    """MOSS-TTS 프레임 토큰 수(12.5 Hz)를 자연 발화 가드와 함께 결정합니다."""
     if target_tokens is not None:
         return max(MIN_TARGET_TOKENS, min(MAX_TARGET_TOKENS, int(target_tokens)))
     if target_duration_sec is None or not math.isfinite(target_duration_sec) or target_duration_sec <= 0.0:
@@ -115,17 +112,6 @@ def is_valid_wav_file(path: Path) -> bool:
     try:
         with wave.open(str(path), "rb") as wf:
             return wf.getnframes() > 0 and wf.getframerate() > 0 and wf.getsampwidth() == 2
-    except Exception:
-        return False
-
-
-def is_clean_pcm16_wav(raw: bytes) -> bool:
-    """바이트 버퍼가 유효한 16비트 PCM RIFF/WAVE인지 확인."""
-    if len(raw) <= 44 or raw[:4] != b"RIFF" or raw[8:12] != b"WAVE":
-        return False
-    try:
-        with wave.open(io.BytesIO(raw), "rb") as wf:
-            return wf.getsampwidth() == 2 and wf.getframerate() >= 8000 and wf.getnframes() > 0
     except Exception:
         return False
 
@@ -167,7 +153,7 @@ def _read_pcm_frame_energies_and_peak(
     end_sec: float | None = None,
     frame_sec: float = 0.05,
 ) -> tuple[float, list[float], int, float]:
-    """16비트 PCM WAV 에서 프레임별 평균 제곱 진폭(에너지)과 실제 샘플 진피크(0~1)를 한 번에 읽는다."""
+    """16비트 PCM WAV 에서 프레임별 평균 제곱 진폭(에너지)과 실제 샘플 진피크(0~1)를 한 번에 읽습니다."""
     source_obj: Any = io.BytesIO(wav_source) if isinstance(wav_source, (bytes, bytearray)) else str(wav_source)
     try:
         with wave.open(source_obj, "rb") as wf:
@@ -234,7 +220,7 @@ def read_pcm_frame_energies(
     end_sec: float | None = None,
     frame_sec: float = 0.05,
 ) -> tuple[float, list[float], int]:
-    """16비트 PCM WAV 파일 또는 바이트 버퍼에서 프레임별 평균 제곱 진폭(에너지)을 읽는다."""
+    """16비트 PCM WAV 파일 또는 바이트 버퍼에서 프레임별 평균 제곱 진폭(에너지)을 읽습니다."""
     actual_frame_sec, energies, framerate, _ = _read_pcm_frame_energies_and_peak(
         wav_source, start_sec=start_sec, end_sec=end_sec, frame_sec=frame_sec
     )
@@ -272,7 +258,7 @@ def find_best_subwindow(
     end_sec: float,
     max_window_sec: float,
 ) -> tuple[float, float]:
-    """[start_sec, end_sec] 안에서 active_ratio * rms 점수가 가장 높은 최대 max_window_sec 구간을 찾는다."""
+    """[start_sec, end_sec] 안에서 active_ratio * rms 점수가 가장 높은 최대 max_window_sec 구간을 찾습니다."""
     s = max(0.0, float(start_sec))
     e = max(s, float(end_sec))
     span = e - s
@@ -323,7 +309,7 @@ def compute_speech_gain_db(
     target_rms_db: float = SPEECH_NORM_TARGET_RMS_DB,
     max_gain_db: float = SPEECH_NORM_MAX_GAIN_DB,
 ) -> float:
-    """활성 발화 구간 RMS를 target_rms_db(-18 dBFS)로 맞추는 피크 안전 게인(dB)을 계산한다."""
+    """활성 발화 구간 RMS를 target_rms_db(-18 dBFS)로 맞추는 피크 안전 게인(dB)을 계산합니다."""
     _, energies, _, sample_peak = _read_pcm_frame_energies_and_peak(wav_source)
     if not energies:
         return 0.0
@@ -344,7 +330,7 @@ def compute_speech_gain_db(
 
 
 def build_atempo_filter(speed_ratio: float) -> str:
-    """임의 배속(0.25~4.0)을 FFmpeg atempo [0.5, 2.0] 단계 체인으로 구성한다."""
+    """임의 배속(0.25~4.0)을 FFmpeg atempo [0.5, 2.0] 단계 체인으로 구성합니다."""
     ratio = max(0.25, min(float(speed_ratio), 4.0))
     stages: list[str] = []
     while ratio > 2.0:
@@ -355,69 +341,3 @@ def build_atempo_filter(speed_ratio: float) -> str:
         ratio /= 0.5
     stages.append(f"atempo={ratio:.4f}")
     return ",".join(stages)
-
-
-def convert_audio_to_ref_wav(
-    raw_bytes: bytes,
-    *,
-    filename: str = "input.wav",
-    start_sec: float | None = None,
-    end_sec: float | None = None,
-    max_duration_sec: float = MAX_REF_AUDIO_DURATION_SEC,
-) -> tuple[bytes, float, float]:
-    """임의 오디오 바이트를 48kHz 모노 PCM16 WAV(<= max_duration_sec, 최적 발화 구간)로 정규화한다."""
-    if not raw_bytes or len(raw_bytes) <= 44:
-        raise ValueError("참고 오디오가 비어 있거나 너무 짧습니다.")
-
-    ext = Path(filename or "input.wav").suffix.lower() or ".wav"
-    if len(ext) > 10 or not ext.startswith(".") or not ext[1:].isalnum():
-        ext = ".wav"
-
-    ffmpeg_bin = shutil.which("ffmpeg")
-    if ffmpeg_bin:
-        with tempfile.TemporaryDirectory() as tmp:
-            tmp_dir = Path(tmp)
-            src_path = tmp_dir / f"src{ext}"
-            norm_path = tmp_dir / "norm.wav"
-            src_path.write_bytes(raw_bytes)
-            cmd = [ffmpeg_bin, "-nostdin", "-y"]
-            if start_sec is not None and start_sec > 0.0:
-                cmd.extend(["-ss", f"{float(start_sec):.3f}"])
-            if end_sec is not None:
-                base_s = max(0.0, float(start_sec or 0.0))
-                if end_sec <= base_s + MIN_REF_DURATION_SEC:
-                    raise ValueError("end_sec 은 start_sec 보다 최소 0.2초 커야 합니다.")
-                cmd.extend(["-t", f"{float(end_sec - base_s):.3f}"])
-            cmd.extend([
-                "-i", str(src_path),
-                "-vn", "-acodec", "pcm_s16le", "-ar", "48000", "-ac", "1",
-                str(norm_path),
-            ])
-            proc = subprocess.run(cmd, capture_output=True, text=True, encoding="utf-8", errors="replace", timeout=60)
-            if proc.returncode != 0 or not norm_path.is_file() or norm_path.stat().st_size <= 44:
-                raise ValueError(f"참고 오디오 디코딩 실패: {proc.stderr[-200:].strip()}")
-            norm_bytes = norm_path.read_bytes()
-    else:
-        if not is_clean_pcm16_wav(raw_bytes):
-            raise ValueError("ffmpeg 가 없을 때는 PCM16 RIFF/WAVE 참고 오디오만 사용할 수 있습니다.")
-        norm_bytes = raw_bytes
-        if start_sec is not None or end_sec is not None:
-            _, _, _, total_dur = analyze_wav_speech_metrics(norm_bytes)
-            s_val = max(0.0, float(start_sec or 0.0))
-            e_val = float(end_sec) if end_sec is not None else total_dur
-            if e_val <= s_val + MIN_REF_DURATION_SEC:
-                raise ValueError("end_sec 은 start_sec 보다 최소 0.2초 커야 합니다.")
-            norm_bytes = slice_pcm16_wav(norm_bytes, s_val, e_val)
-
-    rms, _, _, dur_sec = analyze_wav_speech_metrics(norm_bytes)
-    if dur_sec < MIN_REF_DURATION_SEC:
-        raise ValueError("참고 오디오 길이는 최소 0.2초 이상이어야 합니다.")
-    if dur_sec > max_duration_sec:
-        win_s, win_e = find_best_subwindow(norm_bytes, 0.0, dur_sec, max_duration_sec)
-        norm_bytes = slice_pcm16_wav(norm_bytes, win_s, win_e)
-        rms, _, _, dur_sec = analyze_wav_speech_metrics(norm_bytes)
-
-    if rms < MIN_REF_SPEECH_RMS:
-        raise ValueError("참고 오디오가 무음으로 감지되었습니다.")
-
-    return norm_bytes, round(dur_sec, 3), round(rms, 5)

@@ -1,37 +1,43 @@
-"""더빙 버튼(크롬 확장)이 부르는 서버.
+"""더빙 버튼(크롬 확장)이 부르는 서버입니다.
 
-    docker compose up -d   (또는 로컬 직접 실행: python -X utf8 server/server.py)
+    docker compose up -d   (.env 의 COMPOSE_FILE 이 compose.tailscale.yaml 까지 읽습니다)
 
-이 PC 에 Tailscale 이 없으면 127.0.0.1 에서만 듣는다. 있으면 모든 주소에서 듣되, 이 PC 자신과
-같은 Tailscale 계정의 기기(노트북 등)가 보낸 요청만 받는다(remote.py). 노트북의 확장은 이 PC 의 Tailscale 이름으로 부른다.
-DUBAPP_REMOTE=0 이면 Tailscale 이 있어도 127.0.0.1 에서만 듣는다.
-도커 컨테이너(DUBAPP_CONTAINER=1)에서는 컨테이너의 0.0.0.0 에서 듣고, 바깥으로는 compose.yaml 이 호스트의
-127.0.0.1 포트로만 연다. 요청은 도커 게이트웨이 주소로 보이므로 보낸 기기는 '도커 망 안에서 왔는지'만 보고
-(compose 가 준 DUBAPP_LOOPBACK_PUBLISHED=1 이 없으면 컨테이너 안에서 온 것만), Host 검사는 그대로 한다(remote.docker_client_ok).
 
-GPU 가 하나라 작업은 한 번에 하나씩 차례로 돌린다. 작업 하나 = worker.py 하위 프로세스 하나.
+<누가 서버에 접속할 수 있는가 정리>
+이 PC 의 크롬 확장과, 같은 Tailscale 계정의 노트북에서 부를 수 있습니다. 보낸 쪽 검사는 remote.py 에 있습니다.
+- 컨테이너 안에서는 모든 주소에서 듣지만, 바깥으로는 compose 가 호스트의 127.0.0.1 포트로만 엽니다.
+- 이 PC 에서 온 요청: 도커 게이트웨이 주소로 보이므로 '도커 망 안에서 왔는지'를 봅니다. compose 가 주는
+  DUBAPP_LOOPBACK_PUBLISHED=1 이 없으면 컨테이너 안에서 온 요청만 받습니다(remote.docker_client_ok).
+- 노트북에서 온 요청(compose.tailscale.yaml): 같은 Tailscale 계정의 기기만 받습니다. 노트북의 확장은 이 서버의 Tailscale 이름으로 부릅니다.
+  DUBAPP_REMOTE=0 이면 Tailscale 접속을 받지 않습니다.
 
-API (POST 는 머리글 X-Dubapp: 1 이 있어야 받는다. 다른 사이트가 몰래 부르는 것을 막음)
-  GET  /api/health
-  POST /api/jobs                 {url, start, end, lipsync, force, from, until}
-  GET  /api/jobs/<id>?lipsync=1
-  POST /api/jobs/<id>/cancel     {lipsync}
-  GET  /api/jobs/<id>/chat?lipsync=1   대본·대화·상태(사이드 패널, 대본은 보기만)
-  POST /api/jobs/<id>/render     {lipsync}   대본까지 이어서 / 목소리부터 만들기
-  GET  /api/videos/<영상id>        이 영상으로 돌린 작업 목록
-  GET  /api/videos/<영상id>/chat   시작 전 대화(요구사항 받기)
-  POST /api/videos/<영상id>/chat   {message, title, current_time, duration, is_live, platform}
 
-영상 id 는 유튜브(일반·쇼츠) 11자 id.
-  GET  /media/<id>/<result.mp4|result_ls.mp4>?t=   (Range 지원, &dl=1 이면 파일로 받기)
-  GET  /media/<id>/subs.vtt?t=   한국어 자막(대본으로 만든 WebVTT, 결과 영상 기준 시각)
-  GET  /play/<id>/<file>?t=      새 탭용 재생 화면(확장이 작업이 끝나면 이 주소를 새 탭으로 연다). &sub=1 이면 자막을 켜고 연다
+<작업을 처리하는 방식 정리>
+GPU 가 하나라고 가정하고 작업은 한 번에 하나씩 차례로 돌립니다. 작업 하나가 worker.py 하위 프로세스 하나입니다.
+<영상id> 는 유튜브(일반·쇼츠) 11자 id 이고, <id> 는 작업 id(<영상id>_<시작초>-<끝초|end>)입니다.
+
+
+<이 서버에 보낼 수 있는 요청 정리>
+API (POST 는 머리글 X-Dubapp: 1 이 있어야 받습니다. 다른 사이트가 몰래 부르는 것을 막기 위해서입니다)
+  GET  /api/health               서버 상태(LLM, 지금 도는 작업, 대기 중인 작업)
+  POST /api/jobs                 {url, start, end, lipsync, force, from} 작업 넣기. force=처음부터 다시, from=그 단계부터 다시
+  GET  /api/jobs/<id>?lipsync=1  작업 진행 상태
+  POST /api/jobs/<id>/cancel     {lipsync} 작업 취소
+  GET  /api/jobs/<id>/chat?lipsync=1   사이드 패널에 보여 줄 대본(보기만)·알림·작업 상태
+  GET  /api/videos/<영상id>      이 영상으로 돌린 작업 목록
+
+결과 보기 (?t= 는 서버를 켤 때마다 바뀌는 비밀 값입니다. 맞지 않으면 403 을 돌려줍니다)
   GET  /                         다 만든 더빙 목록(재생 화면으로 가는 링크)
+  GET  /play/<id>/<result.mp4|result_ls.mp4>?t=    재생 화면(작업이 끝나면 확장이 새 탭으로 엽니다). &sub=1 이면 자막을 켭니다
+  GET  /media/<id>/<result.mp4|result_ls.mp4>?t=   결과 영상(result_ls = 입모양까지 맞춘 것). Range 지원, &dl=1 이면 파일로 받습니다
+  GET  /media/<id>/subs.vtt?t=   한국어 자막(대본으로 만든 WebVTT, 결과 영상 기준 시각)
+
   GET  /extension.zip            이 서버 주소가 미리 들어간 크롬 확장(노트북에 올릴 때)
 """
 
 from __future__ import annotations
 
+import errno
 import html
 import io
 import json
@@ -57,31 +63,30 @@ APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 
 from config import (  # noqa: E402
-    BIND, CONTAINER, EXTENSION_DIR, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, TAILSCALE_SOCKET,
+    BIND, EXTENSION_DIR, HOST, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, TAILSCALE_SOCKET,
     WORKER_SCRIPT, YTDLP_CMD, progress_name, result_name, viddub_missing)
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import kill_tree, live_owner, new_group_kwargs  # noqa: E402
 from remote import DockerGate, Tailnet, in_tailnet_or_local, tailnet_ip_host  # noqa: E402
 import chat_log  # noqa: E402
-import intake_agent  # noqa: E402
 import llm  # noqa: E402
 
 # 영상 id: 유튜브(일반·쇼츠) 11자 id. 작업 id = <영상 id>_<시작초>-<끝초|end>.
-# 유튜브 id 에도 '_' 가 들어가므로 영상 id 는 앞에서 자르지 않고 뒤의 구간을 떼어 얻는다.
+# 유튜브 id 에도 '_' 가 들어가므로 영상 id 는 앞에서 자르지 않고 뒤의 구간을 떼어 얻습니다.
 VID_PAT = r"[A-Za-z0-9_-]{11}"
 JOB_ID_RE = re.compile(rf"\A(?P<vid>{VID_PAT})_\d{{1,7}}-(?:\d{{1,7}}|end)\Z")
 VIDEO_ID_RE = re.compile(rf"\A{VID_PAT}\Z")
 RESULT_FILES = {"result.mp4", "result_ls.mp4"}
 SUBS_FILE = "subs.vtt"
-# 이 PC 를 가리키는 Host 머리글. 컨테이너면 호스트 쪽 포트(PUBLIC_PORT)도
+# 이 PC 를 가리키는 Host 머리글. 호스트 쪽 포트(PUBLIC_PORT)도 넣습니다
 LOCAL_HOSTS = {f"{h}:{p}" for h in ("127.0.0.1", "localhost", "[::1]") for p in {PORT, PUBLIC_PORT}}
 if 80 in {PORT, PUBLIC_PORT}:
     LOCAL_HOSTS |= {"127.0.0.1", "localhost", "[::1]"}
 EXIT_LOCKED = 3  # worker: 같은 작업 폴더를 다른 worker 가 잡고 있음
 # 결과 영상 주소에 붙이는 비밀 값. status JSON 은 다른 사이트가 읽을 수 없으므로,
-# 다른 사이트가 <video> 로 "이 영상을 더빙했는지" 떠보지 못한다. 서버를 켤 때마다 바뀐다.
+# 다른 사이트가 <video> 로 "이 영상을 더빙했는지" 떠보지 못합니다. 서버를 켤 때마다 바뀝니다.
 MEDIA_TOKEN = secrets.token_urlsafe(16)
-SIDECAR = CONTAINER and bool(TAILSCALE_SOCKET)
+SIDECAR = bool(TAILSCALE_SOCKET)  # compose.tailscale.yaml 로 켰는지
 TAILNET = Tailnet(PORT, socket_path=TAILSCALE_SOCKET)
 DOCKER_GATE = DockerGate(LOOPBACK_PUBLISHED)
 PROXY_HEADERS = (
@@ -92,26 +97,24 @@ PROXY_HEADERS = (
     "Tailscale-User-Login",
     "Tailscale-Funnel-Request",
 )
-MAX_INTAKE_CONCURRENT = 3
 _LOG_TOKEN_RE = re.compile(r"([?&]t=)[^&\s\"']+")
 
 
 def client_allowed(addr: str) -> tuple[bool, str]:
-    """요청 IP 허용 여부. 사이드카 모드는 Tailscale 대역을 반드시 Tailnet 계정 검사로만 통과시킨다."""
+    """요청 IP 허용 여부. 사이드카 모드는 Tailscale 대역을 반드시 Tailnet 계정 검사로만 통과시킵니다."""
     if SIDECAR:
         if in_tailnet_or_local(addr):
             return TAILNET.client_ok(addr)
         if LOOPBACK_PUBLISHED:
             return DOCKER_GATE.client_ok(addr)
         return TAILNET.client_ok(addr)
-    gate = DOCKER_GATE if CONTAINER else TAILNET
-    return gate.client_ok(addr)
+    return DOCKER_GATE.client_ok(addr)
 
 
 def token_ok(q: dict) -> bool:
     # str 끼리의 compare_digest 는 한글 같은 글자에 TypeError 를 내므로 바이트로 비교
     return secrets.compare_digest((q.get("t") or [""])[0].encode("utf-8"), MEDIA_TOKEN.encode("utf-8"))
-# 지금 처리 중인 요청이 쓴 서버 주소(예: http://desktop:8765). 결과 주소를 그 기기가 부른 이름으로 만들어 준다.
+# 지금 처리 중인 요청이 쓴 서버 주소(예: http://desktop:8765). 결과 주소를 그 기기가 부른 이름으로 만들어 줍니다.
 REQ = threading.local()
 
 
@@ -156,10 +159,10 @@ def orphan_owner(job_dir: Path, lipsync: bool | None = None) -> dict | None:
 
 
 def remove_result(path: Path) -> bool:
-    """결과 파일을 지운다. 재생 중이라 잠겨 있으면 False(옮기기도 같은 이유로 막힌다).
+    """결과 파일을 지웁니다. 재생 중이라 잠겨 있으면 False(옮기기도 같은 이유로 막힙니다).
 
     재생 화면을 막 닫았으면 파일을 보내던 스레드가 연결 끊김을 알아채고 파일을 닫을 때까지 잠깐 걸리므로
-    1초 동안 다시 해 본다.
+    1초 동안 다시 해 봅니다.
     """
     for _ in range(10):
         try:
@@ -175,7 +178,7 @@ def job_id_for(vid: str, start: int, end: int | None) -> str:
 
 
 class JobRunner:
-    """작업 차례 관리. (job_id, lipsync) 를 한 번에 하나씩 worker 로 돌린다."""
+    """작업 차례 관리. (job_id, lipsync) 를 한 번에 하나씩 worker 로 돌립니다."""
 
     def __init__(self) -> None:
         self.lock = threading.RLock()
@@ -184,14 +187,13 @@ class JobRunner:
         self._run_id: int = 0
         self.proc: subprocess.Popen | None = None
         self.canceled = False
-        self.intake_busy: dict[str, dict] = {}  # 영상 id → {"detail": ...}: 시작 전 대화를 처리하는 중
         self.wake = threading.Event()
         JOBS_DIR.mkdir(parents=True, exist_ok=True)
         threading.Thread(target=self._loop, daemon=True).start()
 
     # ------------------------------------------------ 상태
     def _active_status_locked(self, job_id: str, lipsync: bool) -> dict | None:
-        """self.lock 을 잡은 상태에서 현재 실행·대기 상태를 판정한다(취소 직후 재요청 시 queued 우선)."""
+        """self.lock 을 잡은 상태에서 현재 실행·대기 상태를 판정합니다(취소 직후 재요청 시 queued 우선)."""
         job_dir = JOBS_DIR / job_id
         key = (job_id, lipsync)
         queued = [(q[0], q[1]) for q in self.queue]
@@ -231,7 +233,7 @@ class JobRunner:
                 d["state"] = "running"
                 d["orphan"] = True
             else:
-                # 락을 푼 직후 _loop 가 시작해 progress 를 썼거나, 고아/빠른 작업이 막 끝나 result/done 을 썼을 수 있다
+                # 락을 푼 직후 _loop 가 시작해 progress 를 썼거나, 고아/빠른 작업이 막 끝나 result/done 을 썼을 수 있습니다
                 with self.lock:
                     active = self._active_status_locked(job_id, lipsync)
                     if active is not None:
@@ -261,7 +263,7 @@ class JobRunner:
             base = request_base()  # 노트북이 Tailscale 이름으로 불렀으면 그 이름으로
             d["result_url"] = f"{base}/media/{job_id}/{name}?t={MEDIA_TOKEN}"
             d["play_url"] = f"{base}/play/{job_id}/{name}?t={MEDIA_TOKEN}"
-            try:  # 이 결과가 만들어진 때: 확장이 '끝나면 새 탭으로 열기'를 한 결과에 한 번만 하려고 쓴다
+            try:  # 이 결과가 만들어진 때: 확장이 '끝나면 새 탭으로 열기'를 한 결과에 한 번만 하려고 씁니다
                 d["finished"] = int((JOBS_DIR / job_id / name).stat().st_mtime)
             except OSError:
                 d["finished"] = 0
@@ -269,7 +271,7 @@ class JobRunner:
         return d
 
     # ------------------------------------------------ 요청
-    def submit(self, body: dict, *, before_wake=None, require_job_idle: bool = False) -> tuple[int, dict]:
+    def submit(self, body: dict) -> tuple[int, dict]:
         vid = youtube_id(str(body.get("url", "")))
         if not vid:
             return 400, {"error": "유튜브(쇼츠 포함) 주소가 아닙니다."}
@@ -296,26 +298,19 @@ class JobRunner:
         if from_stage is not None and from_stage not in STAGE_KEYS:
             return 400, {"error": f"알 수 없는 단계: {from_stage}"}
         force = bool(body.get("force")) or from_stage is not None
-        until = body.get("until")
-        if until not in (None, "translate"):
-            return 400, {"error": "멈출 단계는 translate 만 쓸 수 있습니다."}
         job_id = job_id_for(vid, start, end)
         job_dir = JOBS_DIR / job_id
         res_path = job_dir / result_name(lipsync)
 
-        # force 재실행 시 파일이 재생 중이면 락 밖에서 0.1초씩 쉬되, 실제 unlink 와 큐 등록은 반드시 락 안에서 원자적으로 수행한다
+        # force 재실행 시 파일이 재생 중이면 락 밖에서 0.1초씩 쉬되, 실제 unlink 와 큐 등록은 반드시 락 안에서 원자적으로 수행합니다
         for attempt in range(11):
             retry_sleep = False
             with self.lock:  # 상태 판정·파일 삭제·차례 넣기를 한 번에(두 번 눌러도 한 번만, 중간 끼어들기 차단)
-                if require_job_idle and self.job_in_use(job_id):
-                    return 409, {"error": "이 구간의 더빙을 이미 만드는 중입니다."}
                 st = self.status(job_id, lipsync)
                 if st["state"] in ("running", "queued"):
                     st["note"] = "이미 돌고 있어서 요청을 새로 넣지 않았습니다."
                     return 200, st
                 if st["state"] == "done" and not force:
-                    return 200, st
-                if st["state"] == "script" and until and not force:  # 대본이 이미 나와 기다리는 중
                     return 200, st
                 if force and live_owner(job_dir):
                     return 409, {"error": "같은 구간의 이전 작업이 아직 돌고 있습니다. 끝난 뒤 다시 시도하세요."}
@@ -331,14 +326,12 @@ class JobRunner:
                             else:
                                 return 409, {"error": "결과 영상이 재생 중이라 바꿀 수 없습니다. 재생 화면을 닫고 다시 시도하세요."}
                 if not retry_sleep:
-                    # 다른 쪽(립싱크 켬/끔) 결과 정리는 worker 가 실제로 그 단계를 다시 돌릴 때 한다
+                    # 다른 쪽(립싱크 켬/끔) 결과 정리는 worker 가 실제로 그 단계를 다시 돌릴 때 합니다
                     job = read_json(job_dir / "job.json") or {}
                     job.update(url=video_url(vid), video_id=vid, start=start, end=end)
                     job.setdefault("created", time.time())
                     write_json_atomic(job_dir / "job.json", job)
-                    if before_wake is not None:
-                        before_wake(job_dir)
-                    self.queue.append((job_id, lipsync, from_stage, until))
+                    self.queue.append((job_id, lipsync, from_stage))
                     st = self.status(job_id, lipsync)
             if not retry_sleep:
                 self.wake.set()
@@ -357,7 +350,7 @@ class JobRunner:
             self.queue = deque(q for q in self.queue if (q[0], q[1]) != key)
             mark = len(self.queue) != before
             if self.current == key:
-                self.canceled = True  # 아직 Popen 전이면 _run 이 띄우지 않고 바로 끝낸다
+                self.canceled = True  # 아직 Popen 전이면 _run 이 띄우지 않고 바로 끝냅니다
                 canceled_run_id = self._run_id
                 mark = True
                 if self.proc and self.proc.poll() is None:
@@ -371,7 +364,7 @@ class JobRunner:
             kill_tree(pid_to_kill)
         if mark:
             with self.lock:
-                # 같은 변형이 이미 새로 시작되었거나 큐에 다시 들어왔으면 progress 파일을 덮어쓰지 않는다
+                # 같은 변형이 이미 새로 시작되었거나 큐에 다시 들어왔으면 progress 파일을 덮어쓰지 않습니다
                 same_canceled_run = (
                     canceled_run_id is not None
                     and self.current == key
@@ -409,15 +402,6 @@ class JobRunner:
         return out
 
     # ------------------------------------------------ 대본 보기(사이드 패널)
-    def job_in_use(self, job_id: str) -> bool:
-        """이 구간(립싱크 켬/끔 어느 쪽이든)을 worker 가 돌리고 있거나 차례를 기다리는 중."""
-        with self.lock:
-            if self.current and self.current[0] == job_id:
-                return True
-            if any(q[0] == job_id for q in self.queue):
-                return True
-        return live_owner(JOBS_DIR / job_id) is not None
-
     def variant_in_use(self, job_id: str, lipsync: bool) -> bool:
         """이 구간·입모양 변형을 worker 가 돌리고 있거나 차례를 기다리는 중."""
         key = (job_id, lipsync)
@@ -430,31 +414,10 @@ class JobRunner:
 
     def chat_view(self, job_id: str, lipsync: bool) -> dict:
         job_dir = JOBS_DIR / job_id
-        d = chat_log.view(job_dir, (job_dir / result_name(lipsync)).is_file())
+        d = chat_log.view(job_dir)
         d.update(job_id=job_id, lipsync=lipsync, in_use=self.variant_in_use(job_id, lipsync),
                  job=self.status(job_id, lipsync))
         return d
-
-    def render(self, job_id: str, lipsync: bool) -> tuple[int, dict]:
-        """확인한 대본으로 소리·입모양을 만든다. 대본이 바뀌었으면(다시 번역함) 목소리 합성부터, 아니면 남은 단계만 이어서."""
-        job_dir = JOBS_DIR / job_id
-        job = read_json(job_dir / "job.json")
-        if not job:
-            return 404, {"error": "작업이 없습니다."}
-        with self.lock:
-            if self.job_in_use(job_id):
-                return 409, {"error": "이 구간의 더빙을 이미 만드는 중입니다."}
-            url = job.get("url")
-            if not url:
-                return 400, {"error": "작업 메타데이터(job.json)에 영상 주소가 없습니다."}
-            st = read_json(job_dir / "state.json") or {}
-            body = {"url": url, "start": job.get("start", 0), "end": job.get("end"), "lipsync": lipsync}
-            if not chat_log.script_ready(job_dir):
-                body["until"] = "translate"  # 대본이 아직 없으면(앞 단계 실패 등) 대본까지 이어서 하고 다시 멈춘다
-            elif chat_log.script_changed_since_tts(job_dir) or "tts" not in (st.get("done") or []):
-                body["from"] = "tts"
-        # self.lock 을 푼 뒤 submit(require_job_idle=True) 호출: 잠금 중 파일 해제 대기가 다른 요청을 막지 않는다
-        return self.submit(body, require_job_idle=True)
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -469,13 +432,13 @@ class JobRunner:
             with self.lock:
                 if self.current or not self.queue:
                     continue
-                job_id, lipsync, from_stage, until = self.queue.popleft()
+                job_id, lipsync, from_stage = self.queue.popleft()
                 self._run_id += 1
                 run_id = self._run_id
                 self.current, self.canceled = (job_id, lipsync), False
             try:
-                self._run(job_id, lipsync, from_stage, until, run_id)
-            except Exception as e:  # 이 스레드가 죽으면 이후 작업이 영영 대기라서 여기서 막는다
+                self._run(job_id, lipsync, from_stage, run_id)
+            except Exception as e:  # 이 스레드가 죽으면 이후 작업이 영영 대기라서 여기서 막습니다
                 traceback.print_exc()
                 try:
                     p = JOBS_DIR / job_id / progress_name(lipsync)
@@ -489,8 +452,7 @@ class JobRunner:
                     self.current, self.proc = None, None
                 self.wake.set()
 
-    def _run(self, job_id: str, lipsync: bool, from_stage: str | None, until: str | None = None,
-             run_id: int = 0) -> None:
+    def _run(self, job_id: str, lipsync: bool, from_stage: str | None, run_id: int = 0) -> None:
         job_dir = JOBS_DIR / job_id
         prog = job_dir / progress_name(lipsync)
         busy_msg = "같은 구간의 이전 작업이 아직 돌고 있습니다(서버를 다시 켜기 전부터). 끝난 뒤 다시 눌러 주세요."
@@ -513,8 +475,6 @@ class JobRunner:
             cmd.append("--lipsync")
         if from_stage:
             cmd += ["--from", from_stage]
-        if until:
-            cmd += ["--until", until]
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
         log_path = job_dir / "log.txt"
         print(f"[작업 시작] {job_id} 립싱크={lipsync} from={from_stage}", flush=True)
@@ -527,7 +487,7 @@ class JobRunner:
                     return
             log.write(f"\n\n######## {time.strftime('%Y-%m-%d %H:%M:%S')} {' '.join(cmd)}\n")
             log.flush()
-            # 리눅스(컨테이너)는 worker 를 따로 프로세스 그룹으로 띄워 취소 때 립싱크 하위 프로세스까지 같이 끈다
+            # worker 를 따로 프로세스 그룹으로 띄워 취소 때 립싱크 하위 프로세스까지 같이 끕니다
             proc = subprocess.Popen(cmd, stdout=log, stderr=subprocess.STDOUT, cwd=str(APP_DIR), env=env,
                                     **new_group_kwargs())
             kill_now = False
@@ -542,7 +502,7 @@ class JobRunner:
             was_canceled = self.canceled and self._run_id == run_id
         d = read_json(prog) or {"stages": []}
         if was_canceled:
-            # 취소가 도착하기 직전 이미 결과 MP4 까지 정상 종료(rc==0)했으면 완료로 유지한다
+            # 취소가 도착하기 직전 이미 결과 MP4 까지 정상 종료(rc==0)했으면 완료로 유지합니다
             if rc == 0 and (job_dir / result_name(lipsync)).is_file():
                 d.update(state="done", percent=100.0, error=None)
             else:
@@ -567,14 +527,10 @@ class JobRunner:
         self._announce(job_id, lipsync, d)
 
     def _announce(self, job_id: str, lipsync: bool, d: dict) -> None:
-        """작업이 멈추거나 끝나면 대화창에 알린다(사이드 패널이 처음부터 끝까지 대화로 이어지게)."""
+        """작업이 끝나거나 멈추면 대화창에 알립니다(사이드 패널이 처음부터 끝까지 대화로 이어지게)."""
         job_dir = JOBS_DIR / job_id
         state = d.get("state")
-        if state == "script":
-            n = len(chat_log.load_script(job_dir) or [])
-            text = (f"대본이 나왔어요({n}줄). 줄을 누르면 그 위치를 들어 볼 수 있어요. "
-                    "확인하셨으면 '이어서'를 눌러 목소리 합성을 시작하세요.")
-        elif state == "done":
+        if state == "done":
             text = f"더빙을 다 만들었어요(입모양 {'O' if lipsync else 'X'}). 아래 '▶ 결과 보기'로 볼 수 있어요."
             failed = (read_json(job_dir / "state.json") or {}).get("tts_failed") or []
             if failed:  # MOSS-TTS 가 세 번 다 빈 소리를 낸 줄(짧은 무음으로 채움)
@@ -590,87 +546,6 @@ class JobRunner:
                                                 "time": time.time()})
         except Exception:  # noqa: BLE001
             traceback.print_exc()
-
-    # ------------------------------------------------ 시작 전 대화(요구사항 받기)
-    def intake_view(self, vid: str) -> dict:
-        d = intake_agent.view(vid)
-        with self.lock:
-            busy = self.intake_busy.get(vid)
-        d.update(video_id=vid, busy=busy is not None, detail=(busy or {}).get("detail", ""),
-                 jobs=[{k: j.get(k) for k in ("job_id", "lipsync", "state", "start", "end")} for j in self.video_jobs(vid)[:6]])
-        return d
-
-    def intake_post(self, vid: str, body: dict) -> tuple[int, dict]:
-        message = str(body.get("message") or "").strip()
-        if not message:
-            return 400, {"error": "보낼 말이 비어 있습니다."}
-        if len(message) > chat_log.MAX_MESSAGE_CHARS:
-            return 400, {"error": f"한 번에 {chat_log.MAX_MESSAGE_CHARS}자까지 보낼 수 있습니다."}
-        ctx = {k: body.get(k) for k in ("title", "current_time", "duration", "is_live", "platform")}
-        with self.lock:
-            if vid in self.intake_busy:
-                return 409, {"error": "앞의 말을 아직 처리하고 있습니다."}
-            if len(self.intake_busy) >= MAX_INTAKE_CONCURRENT:
-                return 429, {"error": "다른 영상 대화를 처리하는 중입니다. 잠시 후 다시 보내 주세요."}
-            self.intake_busy[vid] = {"detail": "생각하는 중"}
-        try:
-            intake_agent.add_user_message(vid, message)
-        except Exception as e:  # noqa: BLE001
-            with self.lock:
-                self.intake_busy.pop(vid, None)
-            return 500, {"error": f"대화 기록을 저장하지 못했습니다: {e}"}
-        threading.Thread(target=self._intake_turn, args=(vid, message, ctx), daemon=True).start()
-        return 202, {"busy": True}
-
-    def _intake_turn(self, vid: str, message: str, ctx: dict) -> None:
-        d = intake_agent.intake_dir(vid)
-        try:
-            prev = [{"start": j.get("start"), "end": j.get("end"), "lipsync": j.get("lipsync"), "state": j.get("state")}
-                    for j in self.video_jobs(vid)[:6]]
-            out = intake_agent.run(vid, message, ctx, prev)
-            msg = {"role": "agent", "text": out["reply"], "action": out["action"], "time": time.time()}
-            if out.get("long_warn"):
-                msg["long_warn"] = out["long_warn"]
-            if out["action"] != "start":
-                chat_log.append_message(d, msg)
-                return
-            job_id = job_id_for(vid, out["start"], out["end"])
-            body = {"url": video_url(vid), "start": out["start"], "end": out["end"],
-                    "lipsync": out["lipsync"], "until": "translate"}
-            msg["request"] = {k: out[k] for k in ("start", "end", "lipsync")}
-            moved = False
-
-            def _move_before_wake(jdir: Path) -> None:
-                nonlocal moved
-                chat_log.append_message(d, msg)
-                intake_agent.move_to_job(vid, jdir, {"job_id": jdir.name, "lipsync": out["lipsync"]})
-                moved = True
-
-            if not self.job_in_use(job_id) and chat_log.script_ready(JOBS_DIR / job_id):  # 이 구간은 대본이 이미 있음
-                msg["note"] = "이 구간은 대본이 이미 있어서 그 대본으로 이어 가요."
-                code, st = 200, {"job_id": job_id}
-            else:
-                code, st = self.submit(body, before_wake=_move_before_wake)
-            if code != 200:
-                msg.pop("request", None)
-                msg.update(action="error", text=f"{out['reply']}\n\n시작하지 못했어요: {st.get('error', code)}")
-                chat_log.append_message(d, msg)
-                return
-            if not moved:
-                chat_log.append_message(d, msg)
-                intake_agent.move_to_job(vid, JOBS_DIR / st["job_id"], {"job_id": st["job_id"], "lipsync": out["lipsync"]})
-            print(f"[시작 대화] {vid} → {st['job_id']} 립싱크={out['lipsync']}", flush=True)
-        except Exception as e:  # noqa: BLE001
-            traceback.print_exc()
-            try:
-                chat_log.append_message(d, {"role": "agent", "text": f"처리하지 못했어요: {e}"[:500], "action": "error",
-                                              "time": time.time()})
-            except Exception:  # noqa: BLE001
-                traceback.print_exc()
-        finally:
-            with self.lock:
-                self.intake_busy.pop(vid, None)
-
 
 RUNNER: JobRunner | None = None
 
@@ -722,7 +597,7 @@ def vtt_time(sec: float) -> str:
 
 def subtitle_vtt(job_id: str) -> bytes | None:
     """결과 영상에 얹을 한국어 자막(WebVTT). 믹싱 결과(manifest_mix.json)의 실제 배치 시각(effective_start_sec·
-    synced_tts_duration_sec)을 우선 쓰고, 믹싱 전이면 번역 대본 시각을 쓴다. 대본이 아직 없으면 None."""
+    synced_tts_duration_sec)을 우선 쓰고, 믹싱 전이면 번역 대본 시각을 씁니다. 대본이 아직 없으면 None."""
     job_dir = JOBS_DIR / job_id
     st = read_json(job_dir / "state.json") or {}
     mixed = read_json(job_dir / "work" / "manifest_mix.json") if "mix" in (st.get("done") or []) else None
@@ -737,7 +612,7 @@ def subtitle_vtt(job_id: str) -> bytes | None:
 
     rows: list[tuple[float, float, str]] = []
     for s in sorted(script, key=_start_sec):
-        text = " ".join(str(s.get("translated_ko") or "").split())  # 빈 줄이 끼면 자막 하나가 끊긴다
+        text = " ".join(str(s.get("translated_ko") or "").split())  # 빈 줄이 끼면 자막 하나가 끊깁니다
         if not text:
             continue
         a = _start_sec(s)
@@ -809,8 +684,8 @@ def laptop_base() -> str | None:
 
 
 def extension_zip(base: str) -> bytes:
-    """확장 폴더를 zip 으로. 노트북이 이 서버를 부른 주소(base)를 기본 서버로 넣고, 그 주소를 부를 권한도 매니페스트에 넣는다
-    (그래서 노트북에서는 압축을 풀어 올리기만 하면 설정 없이 이 PC 로 간다)."""
+    """확장 폴더를 zip 으로. 노트북이 이 서버를 부른 주소(base)를 기본 서버로 넣고, 그 주소를 부를 권한도 매니페스트에 넣습니다
+    (그래서 노트북에서는 압축을 풀어 올리기만 하면 설정 없이 이 PC 로 갑니다)."""
     buf = io.BytesIO()
     with zipfile.ZipFile(buf, "w", zipfile.ZIP_DEFLATED) as z:
         for f in sorted(EXTENSION_DIR.rglob("*")):
@@ -833,7 +708,7 @@ class Handler(BaseHTTPRequestHandler):
     server_version = "dubapp/0.1"
     timeout = 30
 
-    def log_message(self, fmt: str, *args) -> None:  # 진행 확인 요청은 너무 많아 찍지 않는다
+    def log_message(self, fmt: str, *args) -> None:  # 진행 확인 요청은 너무 많아 찍지 않습니다
         if getattr(self, "command", None) == "GET" and getattr(self, "path", "").startswith(("/api/jobs/", "/api/videos/", "/api/health")):
             return
         line = _LOG_TOKEN_RE.sub(r"\1***", fmt % args)
@@ -893,7 +768,7 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        # 주소에 비밀 값(?t=)이 들어 있으므로 다른 사이트로 가는 링크에 주소를 흘리지 않는다
+        # 주소에 비밀 값(?t=)이 들어 있으므로 다른 사이트로 가는 링크에 주소를 흘리지 않습니다
         self.send_header("Referrer-Policy", "no-referrer")
         self.send_header("X-Content-Type-Options", "nosniff")
         self.send_header("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; media-src 'self'; "
@@ -909,18 +784,18 @@ class Handler(BaseHTTPRequestHandler):
         self._finish_response(None if head else body)
 
     def _allowed(self) -> bool:
-        """보낸 기기(이 PC·같은 Tailscale 계정의 기기)와 Host 를 본다. 통과하면 이 요청의 서버 주소를 기억한다."""
+        """보낸 기기(이 PC·같은 Tailscale 계정의 기기)와 Host 를 봅니다. 통과하면 이 요청의 서버 주소를 기억합니다."""
         ok, why = client_allowed(self.client_address[0])
         if ok and any(self.headers.get(k) for k in PROXY_HEADERS):
-            # 이 PC 안의 프록시(tailscale serve·funnel 등)를 거친 요청은 127.0.0.1 로 보여 계정 검사를 건너뛰게 되므로 받지 않는다
+            # 이 PC 안의 프록시(tailscale serve·funnel 등)를 거친 요청은 127.0.0.1 로 보여 계정 검사를 건너뛰게 되므로 받지 않습니다
             ok, why = False, "프록시를 거친 요청은 받지 않습니다(tailscale serve/funnel 대신 Tailscale 주소로 직접 부르세요)."
         if not ok:
             self._send_json(403, {"error": why})
             return False
         host = self.headers.get("Host", "")
         # DNS 리바인딩(남의 도메인이 이 PC 주소로 풀리게 하는 수법) 막기
-        # 사이드카 모드는 LocalAPI 로 정확한 MagicDNS·IP 를 알므로 TAILNET.host_ok 만 허용한다
-        if not (TAILNET.host_ok(host, LOCAL_HOSTS) or (CONTAINER and not SIDECAR and tailnet_ip_host(host, PUBLIC_PORT))):
+        # 사이드카 모드는 LocalAPI 로 정확한 MagicDNS·IP 를 알므로 TAILNET.host_ok 만 허용합니다
+        if not (TAILNET.host_ok(host, LOCAL_HOSTS) or (not SIDECAR and tailnet_ip_host(host, PUBLIC_PORT))):
             self._send_json(403, {"error": "허용하지 않는 Host"})
             return False
         REQ.base = f"http://{host.lower()}"
@@ -951,7 +826,7 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["extension.zip"]:
             base = request_base()
             if base in {f"http://{h}" for h in LOCAL_HOSTS}:
-                # 이 PC 에서 받은 zip 을 노트북에 옮겨 쓰는 경우: 127.0.0.1 은 노트북 자신이 되므로 Tailscale 주소를 넣는다
+                # 이 PC 에서 받은 zip 을 노트북에 옮겨 쓰는 경우: 127.0.0.1 은 노트북 자신이 되므로 Tailscale 주소를 넣습니다
                 base = laptop_base() or base
             body = extension_zip(base)
             self.send_response(200)
@@ -969,8 +844,6 @@ class Handler(BaseHTTPRequestHandler):
             return self._send_json(200, RUNNER.chat_view(parts[2], lipsync))
         if len(parts) == 3 and parts[:2] == ["api", "videos"] and VIDEO_ID_RE.match(parts[2]):
             return self._send_json(200, {"jobs": RUNNER.video_jobs(parts[2])})
-        if len(parts) == 4 and parts[:2] == ["api", "videos"] and parts[3] == "chat" and VIDEO_ID_RE.match(parts[2]):
-            return self._send_json(200, RUNNER.intake_view(parts[2]))
         if len(parts) == 3 and parts[0] == "media" and JOB_ID_RE.match(parts[1]) and parts[2] in RESULT_FILES:
             if not token_ok(q):
                 return self._send_json(403, {"error": "결과 주소가 맞지 않습니다(서버가 다시 켜졌으면 더빙 버튼에서 다시 여세요)."})
@@ -1006,14 +879,8 @@ class Handler(BaseHTTPRequestHandler):
         if parts == ["api", "jobs"]:
             code, data = RUNNER.submit(body)
             return self._send_json(code, data)
-        if len(parts) == 4 and parts[:2] == ["api", "videos"] and parts[3] == "chat" and VIDEO_ID_RE.match(parts[2]):
-            code, data = RUNNER.intake_post(parts[2], body)
-            return self._send_json(code, data)
         if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "cancel" and JOB_ID_RE.match(parts[2]):
             return self._send_json(200, RUNNER.cancel(parts[2], bool(body.get("lipsync", True))))
-        if len(parts) == 4 and parts[:2] == ["api", "jobs"] and parts[3] == "render" and JOB_ID_RE.match(parts[2]):
-            code, data = RUNNER.render(parts[2], bool(body.get("lipsync", True)))
-            return self._send_json(code, data)
         self._send_json(404, {"error": "없는 주소"})
 
     def _send_file(self, path: Path, head: bool, download_name: str | None = None,
@@ -1035,7 +902,7 @@ class Handler(BaseHTTPRequestHandler):
                         unsatisfiable = True
                     elif m.group(2):
                         e = int(m.group(2))
-                        if e >= s:  # 끝이 시작보다 앞인 Range 는 무시하고 전체를 준다(RFC 9110)
+                        if e >= s:  # 끝이 시작보다 앞인 Range 는 무시하고 전체를 줍니다(RFC 9110)
                             start, end, partial = s, min(e, size - 1), True
                     else:
                         start, end, partial = s, size - 1, True
@@ -1092,28 +959,26 @@ def check_tools() -> list[str]:
 
 
 class RemoteServer(ThreadingHTTPServer):
-    """원격 모드(모든 주소에서 들음). 이 PC 자신·Tailscale 대역이 아닌 연결은 받자마자 닫는다:
+    """원격 모드(모든 주소에서 들음). 이 PC 자신·Tailscale 대역이 아닌 연결은 받자마자 닫습니다:
     공유기 안 다른 기기가 연결을 잔뜩 열어도 요청마다 스레드가 뜨지 않게(계정 검사는 그다음 Handler._allowed)."""
 
     def verify_request(self, request, client_address) -> bool:
         addr = client_address[0]
         if in_tailnet_or_local(addr):
-            # 이미 아는 다른 계정·태그 기기도 여기서 끊는다(빈 연결을 잔뜩 열어 스레드를 쌓지 못하게, tailscale 은 부르지 않음)
+            # 이미 아는 다른 계정·태그 기기도 여기서 끊습니다(빈 연결을 잔뜩 열어 스레드를 쌓지 못하게, tailscale 은 부르지 않음)
             return not TAILNET.known_other(addr)
         # 사이드카 모드에서 호스트 127.0.0.1 포트로 들어온 이 PC 의 요청(도커 브리지 게이트웨이)도 허용
         return SIDECAR and LOOPBACK_PUBLISHED and DOCKER_GATE.client_ok(addr)[0]
 
     def server_bind(self) -> None:
-        # HTTPServer.server_bind 의 getfqdn('::') 는 느리고, 윈도의 SO_REUSEADDR 은 다른 프로세스와 포트를 나눠 쓰게 해서 건너뜀.
-        # 반면 리눅스(도커·사이드카 공유 네트워크)에서는 TIME_WAIT 소켓 때문에 재시작 시 EADDRINUSE 가 나므로 SO_REUSEADDR 를 켠다.
-        if os.name != "nt":
-            self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        # HTTPServer.server_bind 의 getfqdn('::') 는 느려서 건너뜁니다. 재시작 때 TIME_WAIT 소켓 때문에 EADDRINUSE 가 나지 않게 SO_REUSEADDR 를 켭니다.
+        self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         socket.socket.bind(self.socket, self.server_address)
         self.server_name, self.server_port = "localhost", self.server_address[1]
 
 
 class DualStackServer(RemoteServer):
-    """IPv6 '::' 하나로 IPv4 도 받는다(Tailscale 주소는 100.x 와 fd7a:… 둘 다 있다)."""
+    """IPv6 '::' 하나로 IPv4 도 받습니다(Tailscale 주소는 100.x 와 fd7a:… 둘 다 있습니다)."""
     address_family = socket.AF_INET6
 
     def server_bind(self) -> None:
@@ -1131,7 +996,7 @@ def remote_notice() -> None:
         first = names[0] if ":" not in names[0] else f"[{names[0]}]"
         print(f"    노트북 크롬에서 http://{first}:{PORT}/extension.zip 를 받아 압축을 풀어 확장으로 올리면 이 PC 로 연결됩니다.")
     else:
-        hint = (" (.env 에 태그 없는 TS_AUTHKEY 를 넣거나 `docker compose -f compose.yaml -f compose.tailscale.yaml exec tailscale tailscale up --accept-dns=false`)"
+        hint = (" (.env 에 태그 없는 TS_AUTHKEY 를 넣거나 `docker compose exec tailscale tailscale up --accept-dns=false`)"
                 if SIDECAR else "")
         print(f"[Tailscale] 아직 연결 전입니다({ts['error'] or '로그인 필요'}). 로그인하면 1분 안에 노트북에서도 쓸 수 있습니다"
               f"(서버를 다시 켤 필요 없음){hint}.")
@@ -1146,18 +1011,16 @@ def main() -> None:
             pass
     missing = check_tools()
     if missing:
-        print(f"[경고] PATH 에서 찾지 못한 도구: {', '.join(missing)}"
-              + ("" if CONTAINER else " (ffmpeg·yt-dlp 를 설치하거나 도커로 실행하세요)"))
+        print(f"[경고] PATH 에서 찾지 못한 도구: {', '.join(missing)}")
     ls_missing = viddub_missing()
     if ls_missing:
-        print("[경고] 입모양(VidDub) 준비가 안 됐습니다. 입모양 없는 더빙은 됩니다."
-              + ("" if CONTAINER else " 입모양까지 하려면 도커로 실행하거나 DUBAPP_VIDDUB_DIR 에 VidDub 를 지정하세요."))
+        print("[경고] 입모양(VidDub) 준비가 안 됐습니다. 입모양 없는 더빙은 됩니다.")
         for m in ls_missing:
             print(f"    없음: {m}")
     RUNNER = JobRunner()
-    # Tailscale(윈도 직접 실행 또는 도커 사이드카)이 있으면 모든 주소에서 듣는다(누가 보냈는지는 요청마다 Handler._allowed 가 본다).
-    # 아직 로그인 전이어도 이렇게 열어 두면 로그인한 뒤 서버를 다시 켜지 않아도 된다.
-    remote = (SIDECAR or (not CONTAINER and bool(TAILNET.exe))) and os.environ.get("DUBAPP_REMOTE", "1") != "0"
+    # Tailscale 사이드카로 켰으면 모든 주소에서 듣습니다(누가 보냈는지는 요청마다 Handler._allowed 가 봅니다).
+    # 아직 로그인 전이어도 이렇게 열어 두면 로그인한 뒤 서버를 다시 켜지 않아도 됩니다.
+    remote = SIDECAR and os.environ.get("DUBAPP_REMOTE", "1") != "0"
     if remote:
         TAILNET.refresh(min_gap=0)
         TAILNET.on_change = remote_notice
@@ -1165,7 +1028,7 @@ def main() -> None:
         try:
             httpd = DualStackServer(("::", PORT), Handler)
         except OSError as e:
-            if getattr(e, "winerror", None) == 10048 or e.errno in (98, 10048):  # 포트를 이미 다른 서버가 씀
+            if e.errno == errno.EADDRINUSE:  # 포트를 이미 다른 서버가 씀
                 raise
             print(f"[경고] IPv6 로 듣지 못해 IPv4 로만 듣습니다: {e}")
             httpd = RemoteServer(("0.0.0.0", PORT), Handler)
@@ -1189,13 +1052,11 @@ def main() -> None:
         if SIDECAR and LOOPBACK_PUBLISHED:
             print(f"[도커+Tailscale] 이 PC 는 http://127.0.0.1:{PUBLIC_PORT} 로, 노트북은 아래 Tailscale 주소로 접속합니다.")
         remote_notice()
-    elif CONTAINER and LOOPBACK_PUBLISHED:
+    elif LOOPBACK_PUBLISHED:
         print(f"[도커] 컨테이너 안 {BIND}:{PORT} 에서 듣고, 이 컨테이너를 띄운 PC 의 http://127.0.0.1:{PUBLIC_PORT} 로만 열려 있습니다.")
-    elif CONTAINER:
-        print("[도커] compose.yaml 없이 켜져서 컨테이너 안에서 온 요청만 받습니다. 크롬 확장으로 쓰려면 docker compose up 으로 켜 주세요.")
     else:
-        print("[Tailscale] 이 PC 에서만 씁니다(" + ("DUBAPP_REMOTE=0" if TAILNET.exe else "Tailscale 이 깔려 있지 않음") + ").")
-    print("유튜브 영상·쇼츠 오른쪽 아래 '한국어 더빙' 버튼을 누르면 여기서 작업이 돌아갑니다. 끄려면 이 창을 닫으세요.")
+        print("[도커] compose.yaml 없이 켜져서 컨테이너 안에서 온 요청만 받습니다. 크롬 확장으로 쓰려면 docker compose up 으로 켜 주세요.")
+    print("유튜브 영상·쇼츠 오른쪽 아래 '한국어 더빙' 버튼을 누르면 여기서 작업이 돌아갑니다. 끄려면 docker compose down 을 입력하세요.")
     try:
         httpd.serve_forever()
     except KeyboardInterrupt:

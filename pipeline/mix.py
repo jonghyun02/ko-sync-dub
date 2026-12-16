@@ -1,6 +1,8 @@
 """Stage 5: 비대칭 헤드룸 1.0x 무왜곡 정렬 + 활성 발화 라우드니스 정규화 + 48kHz 타임라인 배치·사이드체인 더킹 믹싱 & MP4 리먹싱.
 
-moss-tts-service 의 타임라인 리믹싱 엔진(remixer.py)을 ko-sync-dub 파이프라인에 맞춰 통합했다:
+
+<소리를 맞추고 섞는 방식 정리>
+moss-tts-service 의 타임라인 리믹싱 엔진(remixer.py)을 ko-sync-dub 파이프라인에 맞춰 통합했습니다:
   - 단조 비겹침 타임라인(compute_effective_timeline)으로 문장 겹침 방지 및 경계 30ms 페이드 아웃
   - 짧은 발화는 1.0x 원속도 유지 + 무음 패딩, 초과분은 뒤 공백 헤드룸을 우선 빌리고 부족할 때만 max_speed_clamp(1.10x) 이내 정렬
   - 세그먼트별 활성 발화 구간 -18.0 dBFS 라우드니스 정규화 + 피크 리미터(alimiter=0.95)
@@ -158,7 +160,7 @@ def _run_ffmpeg_filter_complex(
     *,
     timeout_sec: float = 300.0,
 ) -> tuple[int, str, str]:
-    """필터 그래프가 짧으면 인라인 -filter_complex, 길면(>12KB) 스크립트 파일로 실행한다."""
+    """필터 그래프가 짧으면 인라인 -filter_complex, 길면(>12KB) 스크립트 파일로 실행합니다."""
     if len(filter_text) <= 12000:
         return _run_ffmpeg_cmd([*base_cmd, "-filter_complex", filter_text, *tail_args], timeout_sec=timeout_sec)
 
@@ -177,7 +179,7 @@ def _run_ffmpeg_filter_complex(
 
 
 def probe_media_info(media_path: Path) -> dict[str, Any]:
-    """ffprobe 로 길이와 오디오/비디오 스트림 메타데이터를 조회한다."""
+    """ffprobe 로 길이와 오디오/비디오 스트림 메타데이터를 조회합니다."""
     ffprobe_bin = shutil.which("ffprobe")
     if not ffprobe_bin:
         raise RuntimeError("미디어 스트림 검사를 위해 PATH 에 ffprobe 가 필요합니다.")
@@ -243,7 +245,7 @@ def probe_media_info(media_path: Path) -> dict[str, Any]:
 
 
 def compute_effective_timeline(segments: list[TimelineSegment]) -> dict[int, tuple[int, int, int]]:
-    """세그먼트별 단조 비겹침 (delay_ms, eff_end_ms, clamped_ms) 타임라인을 계산한다."""
+    """세그먼트별 단조 비겹침 (delay_ms, eff_end_ms, clamped_ms) 타임라인을 계산합니다."""
     ordered = [seg for _, seg in sorted(enumerate(segments), key=lambda pair: (pair[1].start_sec, pair[0]))]
     result: dict[int, tuple[int, int, int]] = {}
     prev_end_ms: int | None = None
@@ -269,11 +271,11 @@ def compute_segment_alignment_plan(
     max_headroom_sec: float | None = None,
     video_end_sec: float | None = None,
 ) -> tuple[float, float]:
-    """비대칭 헤드룸 기반 (applied_speed, target_aligned_duration_sec) 정렬 계획을 산출한다.
+    """비대칭 헤드룸 기반 (applied_speed, target_aligned_duration_sec) 정렬 계획을 산출합니다.
 
     - 슬롯보다 짧으면 1.0x 원속도를 유지한 채 무음 패딩(stretch_short_audio=False 기본).
     - 슬롯보다 길지만 다음 세그먼트 전 여유 공백(headroom) 안에 들어가면 1.0x 원속도 유지.
-    - 여유 공백까지 넘길 때만 max_speed_clamp(기본 1.10x) 이내에서 완만하게 가속한다.
+    - 여유 공백까지 넘길 때만 max_speed_clamp(기본 1.10x) 이내에서 완만하게 가속합니다.
     """
     target_dur = max(0.05, float(slot_duration_sec))
     raw_dur = max(0.01, float(raw_duration_sec))
@@ -308,7 +310,7 @@ def compute_segment_alignment_plan(
         return 1.0, round(align_dur, 3)
 
     fit_dur = effective_target_dur if headroom_sec > 0.0 else target_dur
-    # dubsel 이 쉼 보존을 위해 헤드룸을 0 으로 막은 덩어리는 쉼 침범 대신 배속 상한을 소폭 완화(최대 1.35x)해 맞춘다
+    # dubsel 이 쉼 보존을 위해 헤드룸을 0 으로 막은 덩어리는 쉼 침범 대신 배속 상한을 소폭 완화(최대 1.35x)해 맞춥니다
     speed_cap = max(options.max_speed_clamp, 1.35) if max_headroom_sec == 0.0 else options.max_speed_clamp
     speed = min(max(raw_dur / fit_dur, 1.0), speed_cap)
     return round(speed, 4), round(fit_dur, 3)
@@ -323,7 +325,7 @@ def align_segment_audio_file(
     options: RemixOptions,
     video_end_sec: float | None = None,
 ) -> AlignedClip:
-    """개별 TTS WAV 에 라우드니스 정규화(-18 dBFS), 비대칭 속도 정렬, 페이드·패딩을 적용해 48kHz 스테레오 WAV 로 저장한다."""
+    """개별 TTS WAV 에 라우드니스 정규화(-18 dBFS), 비대칭 속도 정렬, 페이드·패딩을 적용해 48kHz 스테레오 WAV 로 저장합니다."""
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     pcm_probe_wav = out_wav.with_name(f".probe_{out_wav.stem}.{os.getpid()}.wav")
     is_pcm16_48k = False
@@ -419,7 +421,7 @@ def prepare_bgm_bed(
     video_info: dict[str, Any] | None = None,
     bgm_path: Path | None = None,
 ) -> tuple[Path, float, str]:
-    """배경음 트랙을 목표 타임라인 길이의 48kHz 스테레오 PCM16 WAV 로 준비한다."""
+    """배경음 트랙을 목표 타임라인 길이의 48kHz 스테레오 PCM16 WAV 로 준비합니다."""
     bgm_info = probe_media_info(bgm_path) if bgm_path is not None and bgm_path.is_file() else None
     if bgm_info is not None and not bgm_info["has_audio"]:
         bgm_info = None
@@ -481,9 +483,9 @@ def mix_timeline_audio(
     dub_vocals_wav: Path,
     out_actual_durations: dict[int, tuple[float, bool]] | None = None,
 ) -> tuple[Path, Path]:
-    """정렬된 세그먼트들을 40개 배치로 타임라인에 배치하고 BGM(+ 사이드체인 더킹)과 믹싱한다.
+    """정렬된 세그먼트들을 40개 배치로 타임라인에 배치하고 BGM(+ 사이드체인 더킹)과 믹싱합니다.
 
-    반환: (final_mix_wav, dub_vocals_wav). dub_vocals_wav 는 립싱크용 순수 더빙 보컬 스템이다.
+    반환: (final_mix_wav, dub_vocals_wav). dub_vocals_wav 는 립싱크용 순수 더빙 보컬 스템입니다.
     """
     valid_segs = [s for s in ordered_segments if s.segment_id in aligned_clips]
     if not valid_segs:
@@ -548,7 +550,7 @@ def mix_timeline_audio(
                     else bed_left
                 )
                 # dubsel(max_headroom_sec==0.0)은 align 단계에서 최대 1.35x 로 슬롯에 맞추되,
-                # 그래도 살짝 남는 꼬리는 다음 대사와 겹치지 않는 범위(avail_slot) 내에서 음절 중간 절단을 피한다.
+                # 그래도 살짝 남는 꼬리는 다음 대사와 겹치지 않는 범위(avail_slot) 내에서 음절 중간 절단을 피합니다.
 
                 if avail_slot <= 0.02:
                     print(f"[Stage 5 경고] Seg #{seg.segment_id} 유효 슬롯이 너무 짧아 건너뜁니다({avail_slot:.3f}s)", flush=True)
@@ -601,7 +603,7 @@ def mix_timeline_audio(
             )
             if code != 0 or not out_stem.is_file():
                 raise RuntimeError(f"FFmpeg 보컬 타임라인 배치 믹싱 실패: {err[-300:].strip()}")
-            # 이전 배치 중간 스템은 즉시 삭제해 긴 영상에서도 디스크 사용량을 일정하게 유지한다
+            # 이전 배치 중간 스템은 즉시 삭제해 긴 영상에서도 디스크 사용량을 일정하게 유지합니다
             prev_stem = current_stem
             current_stem = out_stem
             if prev_stem != speech_bed and prev_stem != out_stem:
@@ -671,7 +673,7 @@ def mux_video_with_audio(
     options: RemixOptions,
     video_info: dict[str, Any] | None = None,
 ) -> tuple[Path, bool]:
-    """더빙 마스터 오디오와 무음 영상을 리먹싱한다(H.264 yuv420p 는 무손실 copy 우선, 실패 시 libx264 자동 폴백)."""
+    """더빙 마스터 오디오와 무음 영상을 리먹싱합니다(H.264 yuv420p 는 무손실 copy 우선, 실패 시 libx264 자동 폴백)."""
     info = video_info or probe_media_info(video_path)
     if not info["has_video"]:
         raise ValueError(f"비디오 스트림이 없는 파일입니다: {video_path}")
@@ -757,7 +759,7 @@ def stage5_postprocess_and_mux(
         if not raw_path.is_file():
             raise FileNotFoundError(f"세그먼트 #{sid} TTS 파일이 없습니다: {raw_path}")
         dubsel_meta = seg.get("dubsel")
-        # dubsel 이 원본 쉼(pause_after_ms)을 보존하려고 나눈 덩어리는 헤드룸 차용을 막아 쉼을 침범하지 않게 한다
+        # dubsel 이 원본 쉼(pause_after_ms)을 보존하려고 나눈 덩어리는 헤드룸 차용을 막아 쉼을 침범하지 않게 합니다
         max_headroom = (
             0.0
             if isinstance(dubsel_meta, dict)

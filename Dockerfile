@@ -1,14 +1,14 @@
 # syntax=docker/dockerfile:1
 # 한국어 더빙 서버(server/) 실행 환경 이미지.
-# conda 환경 네 개를 미리 만들어 둔다(torch·transformers 판이 서로 달라 한 환경에 못 넣음).
-#   dub         파이썬 3.11, torch 2.11 cu128: 받기·번역·섞기, 서버와 에이전트
+# conda 환경 네 개를 미리 만들어 둡니다(torch·transformers 판이 서로 달라 한 환경에 못 넣음).
+#   dub         파이썬 3.11, torch 2.11 cu128: 받기·번역·섞기, 서버
 #   front       파이썬 3.11, torch 2.8 cu128: 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo + 낱말 정렬)
 #   moss        파이썬 3.12, torch 2.9.1 cu128, transformers 5.0: 목소리 합성(MOSS-TTS 4B)
 #   viddub      파이썬 3.11, torch 2.7.1 cu128, transformers 4.56.2: 입모양 합성(VidDub)
 # 대상(target) full: GPU 로 더빙 전체(compose 의 dub 서비스)
 # 레이어 순서: 오래 걸리고 잘 안 바뀌는 것(시스템 패키지, conda 환경) 먼저, 자주 바뀌는 것은 뒤에.
-#   deno·VidDub 코드는 따로 단계(tools, viddub-src)에서 받아 두고 conda 환경 뒤에 복사한다.
-#   그래서 이 판들을 올려도 conda 환경은 다시 만들지 않고, 코드만 고치면 마지막 COPY 만 다시 한다.
+#   deno·VidDub 코드는 따로 단계(tools, viddub-src)에서 받아 두고 conda 환경 뒤에 복사합니다.
+#   그래서 이 판들을 올려도 conda 환경은 다시 만들지 않고, 코드만 고치면 마지막 COPY 만 다시 합니다.
 
 ARG MINIFORGE_TAG=26.9.4-2
 
@@ -33,7 +33,7 @@ WORKDIR /app
 
 # ---------------------------------------------------------------- 받아 오는 도구(판을 자주 올림)
 FROM base AS tools
-# yt-dlp 가 유튜브의 JS 확인을 풀 때 쓰는 런타임. 받은 파일은 판마다 고정한 해시로 확인한다
+# yt-dlp 가 유튜브의 JS 확인을 풀 때 쓰는 런타임. 받은 파일은 판마다 고정한 해시로 확인합니다
 ARG DENO_VERSION=v2.9.8
 ARG DENO_SHA256=e890975bc2549807bbcc0b584ffafda72cc7c93349dd99c80483dd784f6c4609
 RUN curl -fsSL -o /tmp/deno.zip \
@@ -45,7 +45,7 @@ RUN curl -fsSL -o /tmp/deno.zip \
 FROM base AS viddub-src
 ARG VIDDUB_COMMIT=175ec80a7b02292c0d374f2c9cdc4374cc1efea8
 COPY pipeline/lipsync/viddub/ko-sync-dub.patch /tmp/ko-sync-dub.patch
-# 가중치는 볼륨 /opt/VidDub/weights 에 받는다.
+# 가중치는 볼륨 /opt/VidDub/weights 에 받습니다.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends patch \
  && rm -rf /var/lib/apt/lists/* \
@@ -59,7 +59,7 @@ RUN apt-get update \
 # ---------------------------------------------------------------- GPU 더빙 전체
 FROM base AS full
 
-# opencv·mediapipe 는 libGL 이 있어야 뜬다. build-essential 은 C/C++ 확장을 컴파일하는 층(front)에서만 설치·제거한다.
+# opencv·mediapipe 는 libGL 이 있어야 뜹니다. build-essential 은 C/C++ 확장을 컴파일하는 층(front)에서만 설치·제거합니다.
 RUN apt-get update \
  && apt-get install -y --no-install-recommends libgl1 libglib2.0-0 \
  && rm -rf /var/lib/apt/lists/*
@@ -96,12 +96,11 @@ RUN --mount=type=cache,target=/root/.cache/pip \
  && rm -rf /build
 
 # 기본 파이썬은 dub 환경. viddub·front·moss 환경은 docker/viddub-python·front-python·moss-python 이
-# 자기 CUDA 라이브러리 경로(LD_LIBRARY_PATH)를 맞춰 끼운 뒤 실행한다(전역 LD_LIBRARY_PATH 는 두지 않아
-# 대화형 conda activate 시 다른 CUDA 판과 충돌하지 않는다).
-# 모델 캐시(HF·torch·RoFormer·WhisperX nltk punkt_tab·models)는 비-root 도 접근 가능한 /data/cache 볼륨에 둔다.
-# 보낸 쪽 검사를 푸는 DUBAPP_LOOPBACK_PUBLISHED 는 여기 넣지 않는다(compose.yaml 에만, compose 없이 켜면 닫힌 채로 뜸).
+# 자기 CUDA 라이브러리 경로(LD_LIBRARY_PATH)를 맞춰 끼운 뒤 실행합니다(전역 LD_LIBRARY_PATH 는 두지 않아
+# 대화형 conda activate 시 다른 CUDA 판과 충돌하지 않습니다).
+# 모델 캐시(HF·torch·RoFormer·WhisperX nltk punkt_tab·models)는 비-root 도 접근 가능한 /data/cache 볼륨에 둡니다.
+# 보낸 쪽 검사를 푸는 DUBAPP_LOOPBACK_PUBLISHED 는 여기 넣지 않습니다(compose.yaml 에만, compose 없이 켜면 닫힌 채로 뜸).
 ENV PATH=/opt/conda/envs/dub/bin:$PATH \
-    DUBAPP_CONTAINER=1 \
     DUBAPP_JOBS_DIR=/data/jobs \
     DUBAPP_MODELS_DIR=/data/cache/models \
     DUBAPP_VIDDUB_DIR=/opt/VidDub \
@@ -118,7 +117,7 @@ ENV PATH=/opt/conda/envs/dub/bin:$PATH \
     NLTK_DATA=/data/cache/nltk_data
 
 # 비-root 실행 사용자(dubapp, UID/GID 1000) 생성 및 대화형 셸(docker compose exec dub bash) 기본 conda 환경 활성화
-# Ubuntu 24.04 기반 이미지에는 기본 ubuntu(1000:1000) 계정이 있어 기존 1000 계정을 정리한 뒤 생성한다.
+# Ubuntu 24.04 기반 이미지에는 기본 ubuntu(1000:1000) 계정이 있어 기존 1000 계정을 정리한 뒤 생성합니다.
 RUN if old_user=$(getent passwd 1000 | cut -d: -f1) && [ -n "$old_user" ] && [ "$old_user" != "dubapp" ]; then \
       userdel -r "$old_user" 2>/dev/null || true; \
       if id -u "$old_user" >/dev/null 2>&1; then userdel "$old_user"; fi; \
@@ -137,12 +136,12 @@ RUN if old_user=$(getent passwd 1000 | cut -d: -f1) && [ -n "$old_user" ] && [ "
 COPY --from=tools /usr/local/bin/deno /usr/local/bin/deno
 COPY --from=viddub-src /opt/VidDub /opt/VidDub
 
-# 6) 코드(가장 자주 바뀜). 필요한 폴더만 넣는다(.dockerignore 가 그 안의 비밀·작업 폴더를 한 번 더 뺀다)
+# 6) 코드(가장 자주 바뀜). 필요한 폴더만 넣습니다(.dockerignore 가 그 안의 비밀·작업 폴더를 한 번 더 뺍니다)
 COPY server /app/server
 COPY pipeline /app/pipeline
 COPY extension /app/extension
 COPY docker /app/docker
-# 윈도에서 받은 저장소(줄 끝 CRLF)로 빌드해도 셸 스크립트가 돌게 줄 끝을 고친다
+# 윈도에서 받은 저장소(줄 끝 CRLF)로 빌드해도 셸 스크립트가 돌게 줄 끝을 고칩니다
 RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/viddub-python /app/docker/moss-python /app/docker/front-python \
  && install -m 755 /app/docker/viddub-python /usr/local/bin/viddub-python \
  && install -m 755 /app/docker/moss-python /usr/local/bin/moss-python \

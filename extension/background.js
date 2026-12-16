@@ -1,8 +1,8 @@
-// 유튜브 페이지(공개 사이트)에서 바로 더빙 서버를 부르면 CORS·로컬 네트워크 접근 제한에 걸린다.
-// 확장 서비스 워커가 대신 불러 준다(host_permissions 로 허용된 주소만).
-// 서버는 이 PC(127.0.0.1)이거나, Tailscale 로 이어진 데스크톱(설정 화면 또는 server.json)이다.
-// 그리고 사이드 패널(더빙 창)을 열고, 탭마다 지금 보고 있는 영상·더빙 작업을 기억해 패널에 알려 준다.
-// 더빙이 끝나면 서버의 결과 재생 화면(/play/…)을 새 탭으로 연다. 자막 켬/끔은 열린 결과 탭에도 바로 반영한다.
+// 유튜브 페이지(공개 사이트)에서 바로 더빙 서버를 부르면 CORS·로컬 네트워크 접근 제한에 걸립니다.
+// 확장 서비스 워커가 대신 불러 줍니다(host_permissions 로 허용된 주소만).
+// 서버는 이 PC(127.0.0.1)이거나, Tailscale 로 이어진 데스크톱(설정 화면 또는 server.json)입니다.
+// 그리고 사이드 패널(더빙 창)을 열고, 탭마다 지금 보고 있는 영상·더빙 작업을 기억해 패널에 알려 줍니다.
+// 더빙이 끝나면 서버의 결과 재생 화면(/play/…)을 새 탭으로 엽니다. 자막 켬/끔은 열린 결과 탭에도 바로 반영합니다.
 importScripts('settings.js');
 
 // 툴바의 확장 아이콘을 눌러도 사이드 패널이 열리게
@@ -14,7 +14,7 @@ const VID_RE = /^[A-Za-z0-9_-]{11}$/;
 const OID_RE = /^[a-f0-9]{32}$/;
 const OPENED_MAX = 100;
 const OVERLAY_TTL_MS = 60 * 1000;
-// content.js 는 조회(GET)만 필요하므로 쓰기(POST) 엔드포인트는 서비스 워커 브리지에서 열지 않는다
+// content.js 는 조회(GET)만 필요하므로 쓰기(POST) 엔드포인트는 서비스 워커 브리지에서 열지 않습니다
 const API_PATH_RE = /^\/api\/(?:jobs\/[A-Za-z0-9_-]{11}_\d{1,7}-(?:\d{1,7}|end)|videos\/[A-Za-z0-9_-]{11})$/;
 
 const isYouTubeTab = (sender) => (
@@ -76,7 +76,7 @@ async function rawApi(msg) {
   }
 }
 
-// 영상 탭의 요청은 여기를 거치므로, 응답에 보이는 작업 상태로 '끝날 때까지 지켜볼 작업'을 고친다
+// 영상 탭의 요청은 여기를 거치므로, 응답에 보이는 작업 상태로 '끝날 때까지 지켜볼 작업'을 고칩니다
 async function callApi(msg, nearTab) {
   const resp = await rawApi(msg);
   if (resp.ok) serial(() => trackState(resp.data, nearTab, resp.server));
@@ -108,7 +108,7 @@ async function playUrlOk(url) {
   return true;
 }
 
-// url 은 playUrlOk 를 지난 주소. 자막을 켜 두었으면 자막을 켠 화면으로 연다(서버가 &sub=1 을 보고 자막을 기본으로 켬)
+// url 은 playUrlOk 를 지난 주소. 자막을 켜 두었으면 자막을 켠 화면으로 엽니다(서버가 &sub=1 을 보고 자막을 기본으로 켬)
 async function openPlayTab(url, nearTab) {
   const u = new URL(url);
   if ((await ksdSettings()).subs) u.searchParams.set('sub', '1');
@@ -133,8 +133,8 @@ async function openPlayTab(url, nearTab) {
   }
 }
 
-// 끝난 더빙을 새 탭으로. 대화창·영상 탭·지켜보기가 모두 '끝남'을 알릴 수 있으므로 한 결과(작업·입모양·만든 시각)에 한 번만 연다.
-// 탭을 실제로 연 뒤에야 '열었음'을 남긴다. 돌려주는 값: 'opened' | 'skipped'(끔·이미 엶·주소 거절) | 'failed'(탭을 못 엶)
+// 끝난 더빙을 새 탭으로. 대화창·영상 탭·지켜보기가 모두 '끝남'을 알릴 수 있으므로 한 결과(작업·입모양·만든 시각)에 한 번만 엽니다.
+// 탭을 실제로 연 뒤에야 '열었음'을 남깁니다. 돌려주는 값: 'opened' | 'skipped'(끔·이미 엶·주소 거절) | 'failed'(탭을 못 엶)
 async function openDone(st, nearTab) {
   const { autoOpen } = await ksdSettings();
   if (!autoOpen || !(await playUrlOk(st.play_url))) return 'skipped';
@@ -143,7 +143,7 @@ async function openDone(st, nearTab) {
   if ((await chrome.storage.session.get(key))[key]) return 'skipped';
   if (!(await openPlayTab(st.play_url, nearTab))) return 'failed';
   await chrome.storage.session.set({ [key]: Date.now() });
-  // 세션 저장소에 opened:* 키가 무한 누적되지 않게 오래된 항목을 정리한다
+  // 세션 저장소에 opened:* 키가 무한 누적되지 않게 오래된 항목을 정리합니다
   const all = await chrome.storage.session.get(null);
   const opened = Object.entries(all).filter(([k]) => k.startsWith('opened:'));
   if (opened.length > OPENED_MAX) {
@@ -153,7 +153,7 @@ async function openDone(st, nearTab) {
   return 'opened';
 }
 
-// 지켜보기 목록에서 빼기. 탭을 못 열었으면 남겨 두어 다음 확인 때 다시 연다
+// 지켜보기 목록에서 빼기. 탭을 못 열었으면 남겨 두어 다음 확인 때 다시 엽니다
 async function unwatch(key) {
   const { watch = {} } = await chrome.storage.session.get('watch');
   if (!watch[key]) return;
@@ -162,8 +162,8 @@ async function unwatch(key) {
 }
 
 // ------------------------------------------------------------ 끝날 때까지 지켜보기
-// 영상 탭이나 대화창이 그 작업을 보고 있을 때는 그쪽이 바로 알린다. 그런데 기다리는 동안 다른 영상으로 넘어가거나
-// 대화창을 닫으면 아무도 확인하지 않으므로, 진행 중으로 보인 작업은 여기서 30초마다 직접 확인한다.
+// 영상 탭이나 대화창이 그 작업을 보고 있을 때는 그쪽이 바로 알립니다. 그런데 기다리는 동안 다른 영상으로 넘어가거나
+// 대화창을 닫으면 아무도 확인하지 않으므로, 진행 중으로 보인 작업은 여기서 30초마다 직접 확인합니다.
 const WATCH_ALARM = 'ksd-watch';
 const WATCH_MAX_MS = 12 * 3600 * 1000;
 const watchKey = (jobId, lipsync) => `${jobId}:${lipsync ? 1 : 0}`;
@@ -173,7 +173,7 @@ function sanitizeJob(raw, tabId) {
   if (!raw || typeof raw !== 'object' || !validJobId(raw.id)) return null;
   const start = Number(raw.start);
   const end = raw.end == null || raw.end === '' ? null : Number(raw.end);
-  // vid 는 항상 검증된 raw.id 접두에서 파생해 불일치 스푸핑을 막는다
+  // vid 는 항상 검증된 raw.id 접두에서 파생해 불일치 스푸핑을 막습니다
   const vid = String(raw.id).replace(/_\d+-(?:\d+|end)$/, '');
   return {
     id: raw.id,
@@ -192,20 +192,20 @@ async function addWatch(jobId, lipsync, reset = false) {
   const { watch = {} } = await chrome.storage.session.get('watch');
   const key = watchKey(jobId, lipsync);
   if (reset || !watch[key]) {
-    // 신규 등록 또는 명시적 재시작(reset=true) 시 새 128비트 토큰을 발급해 이전 checkWatched 응답과 충돌(ABA)을 막는다
+    // 신규 등록 또는 명시적 재시작(reset=true) 시 새 128비트 토큰을 발급해 이전 checkWatched 응답과 충돌(ABA)을 막습니다
     watch[key] = { job_id: jobId, lipsync: !!lipsync, since: Date.now(), gen: makeOverlayToken() };
     await chrome.storage.session.set({ watch });
   }
   if (!(await chrome.alarms.get(WATCH_ALARM))) await chrome.alarms.create(WATCH_ALARM, { periodInMinutes: 0.5 });
 }
 
-// 지켜보던 작업이 진행 중이 아니게 됨: 완료면 새 탭, 아니면(대본 대기·멈춤·취소) 지켜보기만 끝낸다
+// 지켜보던 작업이 진행 중이 아니게 됨: 완료면 새 탭, 아니면(멈춤·취소) 지켜보기만 끝냅니다
 async function settleWatch(st, nearTab, expectedGen = null) {
   const { watch = {} } = await chrome.storage.session.get('watch');
   const key = watchKey(st.job_id, st.lipsync);
   if (!watch[key]) return;
   if (expectedGen != null && String(watch[key].gen || '') !== String(expectedGen)) return;
-  if (st.state === 'done' && !st.play_url) return;  // 결과 주소가 없는 요약 응답(시작 전 대화 목록): 판단을 미룬다
+  if (st.state === 'done' && !st.play_url) return;  // 결과 주소가 없는 응답: 판단을 미룹니다
   if (st.state === 'done' && (await openDone(st, nearTab)) === 'failed') return;
   await unwatch(key);
 }
@@ -220,7 +220,7 @@ async function trackState(d, nearTab, respServer) {
 }
 
 async function checkWatched() {
-  // 네트워크 호출(최대 15초)은 serial() 바깥에서 병렬 수행해 다른 저장소 갱신을 막지 않는다
+  // 네트워크 호출(최대 15초)은 serial() 바깥에서 병렬 수행해 다른 저장소 갱신을 막지 않습니다
   const snapServer = (await ksdSettings()).server;
   const { watch = {} } = await chrome.storage.session.get('watch');
   const entries = Object.values(watch).map((w) => ({ ...w }));
@@ -252,7 +252,7 @@ async function checkWatched() {
 }
 
 // 오버레이(player.html)용 1회용 토큰 발급: YouTube 페이지 스크립트가 player.html 쿼리를 위조하거나
-// iframe 안에서 직접 127.0.0.1 을 fetch(LNA 제한)하지 않도록 서비스 워커가 결과·자막을 한 번에 준비한다.
+// iframe 안에서 직접 127.0.0.1 을 fetch(LNA 제한)하지 않도록 서비스 워커가 결과·자막을 한 번에 준비합니다.
 async function prepareOverlay(jobId, lipsync, tabId) {
   const ls = !!lipsync;
   const r = await rawApi({ path: `/api/jobs/${jobId}?lipsync=${ls ? 1 : 0}` });
@@ -318,7 +318,7 @@ async function claimOverlay(oid, tabId) {
   return { ok: true, ...entry };
 }
 
-let checkQueued = false;  // 이미 차례에 있으면 또 넣지 않는다(서버가 늦을 때 30초마다 쌓이지 않게)
+let checkQueued = false;  // 이미 차례에 있으면 또 넣지 않습니다(서버가 늦을 때 30초마다 쌓이지 않게)
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name !== WATCH_ALARM || checkQueued) return;
   checkQueued = true;
@@ -372,7 +372,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return true;
   }
 
-  if (msg.type === 'ksd-watch' && validJobId(msg.job_id)) {  // 사이드 패널이 진행 중인 작업을 봤음(패널은 서버를 직접 부른다)
+  if (msg.type === 'ksd-watch' && validJobId(msg.job_id)) {  // 사이드 패널이 진행 중인 작업을 봤음(패널은 서버를 직접 부릅니다)
     serial(() => addWatch(msg.job_id, msg.lipsync, !!msg.reset)).then(() => sendResponse({ ok: true }));
     return true;
   }
@@ -400,7 +400,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'ksd-pagehide' && isYouTubeTab(sender)) {
-    // 유튜브 페이지를 벗어나거나 탭을 닫을 때: tab_<id> 는 지우되 닫힌 탭에서도 대본·결과 탭이 이어지도록 last 는 tabId 만 끊는다
+    // 유튜브 페이지를 벗어나거나 탭을 닫을 때: tab_<id> 는 지우되 닫힌 탭에서도 대본·결과 탭이 이어지도록 last 는 tabId 만 끊습니다
     serial(async () => {
       await chrome.storage.session.remove(`tab_${tabId}`);
       const { last } = await chrome.storage.session.get('last');
@@ -410,7 +410,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'ksd-current' && isYouTubeTab(sender)) {
-    // 유튜브 탭이 지금 보여 주는 더빙 작업(없으면 null). 사이드 패널이 이걸 보고 대본을 띄운다.
+    // 유튜브 탭이 지금 보여 주는 더빙 작업(없으면 null). 사이드 패널이 이걸 보고 대본을 띄웁니다.
     serial(async () => {
       // 이미 닫히거나 비유튜브로 이동한 탭의 뒤늦은 메시지가 좀비 tab_<id> 항목을 만들지 않게 확인
       // (host_permissions 의 https://www.youtube.com/* 덕분에 유튜브 탭만 tab.url 이 노출되고 타 사이트는 undefined)
@@ -422,7 +422,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
         if (!job) return;
         await chrome.storage.session.set({ [key]: job, last: job });
       } else {
-        // 영상 탭인데 지금 영상에는 더빙 작업이 없음. 이 탭의 옛 작업을 '마지막 작업'으로도 남기지 않는다.
+        // 영상 탭인데 지금 영상에는 더빙 작업이 없음. 이 탭의 옛 작업을 '마지막 작업'으로도 남기지 않습니다.
         const vid = typeof msg.vid === 'string' && VID_RE.test(msg.vid) ? msg.vid : null;
         await chrome.storage.session.set({ [key]: { none: true, tabId, vid, title: String(msg.title || '').slice(0, 200) } });
         const all = await chrome.storage.session.get(['last', key]);
@@ -433,7 +433,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === 'ksd-open-panel' && isYouTubeTab(sender)) {
-    // 사용자가 버튼을 누른 흐름 안에서만 열 수 있다
+    // 사용자가 버튼을 누른 흐름 안에서만 열 수 있습니다
     chrome.sidePanel.open({ tabId })
       .then(() => sendResponse({ ok: true }))
       .catch((e) => sendResponse({ ok: false, error: String(e) }));
@@ -445,14 +445,14 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
 chrome.tabs.onRemoved.addListener((tabId) => {
   serial(async () => {
     await chrome.storage.session.remove(`tab_${tabId}`);
-    // 닫힌 탭의 작업은 대화·반영만 되고 영상 이동은 안 되므로 탭 연결만 끊어 둔다
+    // 닫힌 탭의 작업은 대화·반영만 되고 영상 이동은 안 되므로 탭 연결만 끊어 둡니다
     const { last } = await chrome.storage.session.get('last');
     if (last?.tabId === tabId) await chrome.storage.session.set({ last: { ...last, tabId: null } });
   });
 });
 
 chrome.tabs.onUpdated?.addListener((tabId, changeInfo, tab) => {
-  // 유튜브 탭은 host_permissions 로 tab.url 이 보이고 타 사이트 이동 완료(complete) 시 undefined 가 되므로 함께 감지한다
+  // 유튜브 탭은 host_permissions 로 tab.url 이 보이고 타 사이트 이동 완료(complete) 시 undefined 가 되므로 함께 감지합니다
   if ((changeInfo.url || changeInfo.status === 'loading' || changeInfo.status === 'complete')
       && !tab?.url?.startsWith('https://www.youtube.com/')) {
     serial(async () => {
@@ -463,11 +463,11 @@ chrome.tabs.onUpdated?.addListener((tabId, changeInfo, tab) => {
   }
 });
 
-// 자막 켬/끔: 이미 열린 결과 탭(서버의 /play/…)의 자막도 바로 바꾼다. 영상 위 재생 화면은 스스로 저장소를 보고 따른다.
+// 자막 켬/끔: 이미 열린 결과 탭(서버의 /play/…)의 자막도 바로 바꿉니다. 영상 위 재생 화면은 스스로 저장소를 보고 따릅니다.
 async function applySubsToPlayTabs(on) {
   const { server } = await ksdSettings();
   for (const t of await chrome.tabs.query({})) {
-    if (!t.url?.startsWith(`${server}/play/`)) continue;  // 서버 주소 권한이 있는 탭만 주소가 보인다
+    if (!t.url?.startsWith(`${server}/play/`)) continue;  // 서버 주소 권한이 있는 탭만 주소가 보입니다
     chrome.scripting.executeScript({
       target: { tabId: t.id },
       func: (show) => {
@@ -482,11 +482,11 @@ chrome.storage.onChanged.addListener((changes, area) => {
   if (area === 'local' && changes.subs) applySubsToPlayTabs(changes.subs.newValue === true).catch(() => {});
 });
 
-// 서버를 바꾸면 이전 서버의 작업 기억(탭별 작업·마지막 작업·지켜보던 작업)은 버린다: 새 서버에는 그 작업이 없다.
-// 열려 있는 영상 탭에는 새 서버 기준으로 다시 붙으라고 알린다(우리 확장이 없는 탭은 응답이 없어 그냥 넘어감).
+// 서버를 바꾸면 이전 서버의 작업 기억(탭별 작업·마지막 작업·지켜보던 작업)은 버립니다: 새 서버에는 그 작업이 없습니다.
+// 열려 있는 영상 탭에는 새 서버 기준으로 다시 붙으라고 알립니다(우리 확장이 없는 탭은 응답이 없어 그냥 넘어감).
 chrome.storage.onChanged.addListener((changes, area) => {
   if (area !== 'local' || !changes.server) return;
-  // 실효 서버(정규화 origin)가 실제로 바뀌었을 때만 세션을 비운다(autoOpen 저장이나 기본값 재저장은 유지)
+  // 실효 서버(정규화 origin)가 실제로 바뀌었을 때만 세션을 비웁니다(autoOpen 저장이나 기본값 재저장은 유지)
   serial(async () => {
     const fallback = (await ksdPackagedServer()) || KSD_LOCAL_SERVER;  // 비워 두면 server.json(데스크톱) → 이 PC
     const prev = ksdNormServer(changes.server.oldValue) || fallback;

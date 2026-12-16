@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# 컨테이너 시작: 모델 가중치가 볼륨에 없으면 먼저 받고(다음부터는 건너뜀) 명령을 실행한다.
+# 컨테이너 시작: 모델 가중치가 볼륨에 없으면 먼저 받고(다음부터는 건너뜀) 명령을 실행합니다.
 #   DUB_FETCH_MODELS=lipsync  립싱크(VidDub) 가중치만(기본, 약 25.5GB)
-#   DUB_FETCH_MODELS=all      분리·받아쓰기·목소리·자막 검색 모델까지 미리(첫 작업이 빨라짐, 약 19GB 더)
+#   DUB_FETCH_MODELS=all      분리·받아쓰기·목소리 모델까지 미리(첫 작업이 빨라짐, 약 19GB 더)
 #   DUB_FETCH_MODELS=none     받지 않음(첫 작업 때 그 자리에서 받음)
 set -uo pipefail
 
-# root 로 기동된 경우 볼륨 소유권을 정리한 뒤 비-root(dubapp)로 권한을 낮춰 이어서 실행한다
+# root 로 기동된 경우 볼륨 소유권을 정리한 뒤 비-root(dubapp)로 권한을 낮춰 이어서 실행합니다
 if [ "$(id -u)" -eq 0 ] && id -u dubapp >/dev/null 2>&1; then
   if ! chown -R dubapp:dubapp /data/jobs /data/cache /opt/VidDub/weights; then
     echo "[오류] 볼륨 소유권 변경에 실패했습니다. 마운트 권한(읽기 전용 여부 등)을 확인하세요." >&2
@@ -15,7 +15,7 @@ if [ "$(id -u)" -eq 0 ] && id -u dubapp >/dev/null 2>&1; then
     --reuid="$(id -u dubapp)" --regid="$(id -g dubapp)" --init-groups -- "$0" "$@"
 fi
 
-# 예전 root 소유 볼륨(하위 디렉터리·SQLite/로그 파일 포함)을 그대로 이어 쓴 경우 명확한 복구 명령을 안내한다
+# 예전 root 소유 볼륨(하위 디렉터리·SQLite/로그 파일 포함)을 그대로 이어 쓴 경우 명확한 복구 명령을 안내합니다
 for dir in /data/jobs /data/cache /opt/VidDub/weights; do
   if [ -d "$dir" ]; then
     bad=$(find "$dir" \( -type d -o -type f \) ! -writable -print -quit 2>/dev/null || true)

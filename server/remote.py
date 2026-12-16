@@ -1,14 +1,16 @@
-"""Tailscale 로 다른 기기(노트북)에서 이 PC 의 더빙 서버를 쓰게 하는 부분.
+"""Tailscale 로 다른 기기(노트북)에서 이 PC 의 더빙 서버를 쓰게 하는 부분입니다.
 
-이 PC 에 Tailscale 이 깔려 있으면 server.py 는 모든 주소에서 듣고(그래야 Tailscale 주소로 들어온 요청을 받는다),
-요청마다 여기서 두 가지를 본다.
+
+<누가 서버에 접속할 수 있는가 정리>
+compose.tailscale.yaml 로 켜면 tailscale 사이드카 컨테이너와 네트워크를 같이 쓰고, server.py 는 모든 주소에서 듣습니다.
+요청마다 여기서 두 가지를 봅니다.
 
 1. 보낸 기기: 이 PC 자신(127.0.0.1, 이 PC 의 Tailscale 주소)이거나, 이 PC 와 **같은 Tailscale 계정**으로 로그인한 기기만.
-   같은 집 공유기의 다른 기기(192.168.x.x)나 tailnet 에 공유받아 들어온 남의 기기는 막는다.
+   같은 집 공유기의 다른 기기(192.168.x.x)나 tailnet 에 공유받아 들어온 남의 기기는 막습니다.
 2. Host 머리글: 127.0.0.1·localhost 와 이 PC 의 Tailscale 이름·주소만. 다른 사이트가 자기 도메인을 이 PC 주소로
-   풀리게 해서(DNS 리바인딩) 브라우저로 몰래 부르는 것을 막는다.
+   풀리게 해서(DNS 리바인딩) 브라우저로 몰래 부르는 것을 막습니다.
 
-기기·계정 정보는 `tailscale status --json` 으로 얻고, 모르는 주소나 이름이 오면 다시 읽는다(5초에 한 번까지).
+기기·계정 정보는 tailscaled LocalAPI 유닉스 소켓에서 얻고, 모르는 주소나 이름이 오면 다시 읽습니다(5초에 한 번까지).
 """
 
 from __future__ import annotations
@@ -17,28 +19,17 @@ import http.client
 import ipaddress
 import json
 import re
-import shutil
 import socket
 import struct
-import subprocess
 import threading
 import time
-from pathlib import Path
 
 TS_V4 = ipaddress.ip_network("100.64.0.0/10")
 TS_V6 = ipaddress.ip_network("fd7a:115c:a1e0::/48")
-_EXE_CANDIDATES = (r"C:\Program Files\Tailscale\tailscale.exe", r"C:\Program Files (x86)\Tailscale\tailscale.exe")
-
-
-def tailscale_exe() -> str | None:
-    found = shutil.which("tailscale")
-    if found:
-        return found
-    return next((p for p in _EXE_CANDIDATES if Path(p).is_file()), None)
 
 
 def norm_ip(text: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address | None:
-    """'::ffff:100.1.2.3'(듀얼 스택 소켓이 IPv4 를 보여 주는 꼴)은 IPv4 로 바꾼다."""
+    """'::ffff:100.1.2.3'(듀얼 스택 소켓이 IPv4 를 보여 주는 꼴)은 IPv4 로 바꿉니다."""
     try:
         ip = ipaddress.ip_address(text.split("%")[0])
     except ValueError:
@@ -65,8 +56,8 @@ def split_host(host: str) -> tuple[str, int | None]:
 def tailnet_ip_host(host: str, port: int) -> bool:
     """Host 가 Tailscale 대역의 '숫자 주소:포트' 인지(일반 도커판에서 tailscale serve --tcp 로 부를 때).
 
-    컨테이너 안에서는 이 PC 의 Tailscale 주소를 알 수 없어 대역만 본다. DNS 리바인딩은 도메인 이름으로 오므로
-    숫자 주소만 받으면 막힌다.
+    컨테이너 안에서는 이 PC 의 Tailscale 주소를 알 수 없어 대역만 봅니다. DNS 리바인딩은 도메인 이름으로 오므로
+    숫자 주소만 받으면 막힙니다.
     """
     name, p = split_host(host)
     ip = norm_ip(name)
@@ -96,7 +87,7 @@ class _UnixHTTPConnection(http.client.HTTPConnection):
 
 
 def read_localapi_status(socket_path: str, timeout: float = 10.0) -> dict:
-    """tailscaled LocalAPI 유닉스 소켓(/localapi/v0/status)에서 `tailscale status --json` 과 같은 JSON 을 읽는다."""
+    """tailscaled LocalAPI 유닉스 소켓(/localapi/v0/status)에서 `tailscale status --json` 과 같은 JSON 을 읽습니다."""
     conn = _UnixHTTPConnection(socket_path, timeout=timeout)
     try:
         conn.request("GET", "/localapi/v0/status", headers={"Host": "local-tailscaled.sock"})
@@ -125,12 +116,12 @@ def parse_route_table(text: str) -> list:
             continue
         if mask == 0 or gateway != 0 or (flags & 1) == 0:
             continue  # 기본 경로·게이트웨이 경유 정적 경로·비활성 경로는 제외하고 직접 연결된 망만 허용
-        # 이 표의 16진수는 리눅스 호스트 바이트 순서(x86 은 작은 끝)라 그 순서로 풀어야 192.168.0.0 꼴이 된다
+        # 이 표의 16진수는 리눅스 호스트 바이트 순서(x86 은 작은 끝)라 그 순서로 풀어야 192.168.0.0 꼴이 됩니다
         addr = ipaddress.IPv4Address(struct.pack("<I", dest))
         netmask = ipaddress.IPv4Address(struct.pack("<I", mask))
         net = ipaddress.ip_network(f"{addr}/{netmask}", strict=False)
         if net.subnet_of(TS_V4):
-            continue  # Tailscale 대역은 반드시 Tailnet 계정 검사를 거치게 한다
+            continue  # Tailscale 대역은 반드시 Tailnet 계정 검사를 거치게 합니다
         nets.append(net)
     return nets
 
@@ -146,10 +137,10 @@ def own_networks() -> list:
 def docker_client_ok(addr: str, loopback_published: bool, nets: list) -> tuple[bool, str]:
     """도커 컨테이너 안에서 보낸 쪽 검사.
 
-    compose.yaml 은 포트를 호스트의 127.0.0.1 에만 열고 그 표시로 DUBAPP_LOOPBACK_PUBLISHED=1 을 준다.
-    호스트에서 온 요청은 도커 게이트웨이 주소로 보이는데, 이 컨테이너가 붙은 도커 망 대역 안이다. 표시가 없으면(docker run -p 8765:8765 처럼 compose 없이 켬)
-    컨테이너 안(127.0.0.1)에서 온 것만 받는다. 리눅스 도커에서 바깥 기기가 보낸 요청은 원래 주소가
-    남아 있으므로 표시가 있어도 도커 망 밖 주소는 막힌다.
+    compose.yaml 은 포트를 호스트의 127.0.0.1 에만 열고 그 표시로 DUBAPP_LOOPBACK_PUBLISHED=1 을 줍니다.
+    호스트에서 온 요청은 도커 게이트웨이 주소로 보이는데, 이 컨테이너가 붙은 도커 망 대역 안입니다. 표시가 없으면(docker run -p 8765:8765 처럼 compose 없이 켬)
+    컨테이너 안(127.0.0.1)에서 온 것만 받습니다. 리눅스 도커에서 바깥 기기가 보낸 요청은 원래 주소가
+    남아 있으므로 표시가 있어도 도커 망 밖 주소는 막힙니다.
     """
     ip = norm_ip(addr)
     if ip is None:
@@ -206,9 +197,8 @@ class Tailnet:
     def __init__(self, port: int, socket_path: str = "") -> None:
         self.port = port
         self.socket_path = (socket_path or "").strip()
-        self.exe = None if self.socket_path else tailscale_exe()
         self._lock = threading.Lock()          # 아래 값들
-        self._refresh_lock = threading.Lock()  # tailscale 을 한 번에 하나만 부르게
+        self._refresh_lock = threading.Lock()  # LocalAPI 를 한 번에 하나만 부르게
         self.running = False
         self.login = ""                        # 이 PC 의 Tailscale 계정
         self.self_ips: set[str] = set()
@@ -219,17 +209,10 @@ class Tailnet:
         self.error = ""
         self._warned: set[str] = set()
         self.on_change = None                  # 연결됨/끊김이 바뀌면 부름(서버 창에 안내를 다시 찍음)
-        self._fails = 0                        # tailscale status 가 잇따라 실패한 횟수
+        self._fails = 0                        # 상태 읽기가 잇따라 실패한 횟수
 
     def available(self) -> bool:
-        return bool(self.socket_path or self.exe)
-
-    def _fetch_status(self) -> dict:
-        if self.socket_path:
-            return read_localapi_status(self.socket_path, timeout=10.0)
-        assert self.exe is not None
-        p = subprocess.run([self.exe, "status", "--json"], capture_output=True, timeout=10)
-        return json.loads(p.stdout.decode("utf-8", errors="replace") or "{}")
+        return bool(self.socket_path)
 
     # ------------------------------------------------ 상태 읽기
     def refresh(self, min_gap: float = 5.0) -> None:
@@ -241,7 +224,7 @@ class Tailnet:
             self.checked = time.time()
             names, self_ips, peers, dns, login = set(), set(), {}, "", ""
             try:
-                st = self._fetch_status()
+                st = read_localapi_status(self.socket_path, timeout=10.0)
                 me = st.get("Self") or {}
                 users = st.get("User") or {}
                 uid = me.get("UserID")
@@ -250,7 +233,7 @@ class Tailnet:
                 if st.get("BackendState") != "Running":
                     error = f"Tailscale 상태: {st.get('BackendState') or '알 수 없음'}"
                 elif me.get("Tags"):
-                    # 태그된 기기는 UserID 가 사람 계정이 아니라 '태그 기기' 하나라서, 같은 계정 검사가 엉뚱해진다
+                    # 태그된 기기는 UserID 가 사람 계정이 아니라 '태그 기기' 하나라서, 같은 계정 검사가 엉뚱해집니다
                     error = "이 기기가 태그된 Tailscale 기기라 원격을 열지 않습니다(사람 계정으로 로그인한 기기여야 함)."
                 else:
                     error = ""
@@ -265,15 +248,15 @@ class Tailnet:
                         for ip in peer.get("TailscaleIPs") or []:
                             if norm_ip(ip):
                                 peers[str(norm_ip(ip))] = info
-            except Exception as e:  # noqa: BLE001  Tailscale 이 꺼져 있거나 응답이 이상하면 원격을 닫는다(옛 목록도 버림)
+            except Exception as e:  # noqa: BLE001  Tailscale 이 꺼져 있거나 응답이 이상하면 원격을 닫습니다(옛 목록도 버림)
                 self._fails += 1
                 if self._fails < 2 and self.running:
-                    return  # 이미 연결된 상태에서 한 번 늦은 것(GPU 작업으로 바쁠 때 등)만 넘기고 옛 목록을 잠깐 더 쓴다
-                error = f"tailscale status 실패: {type(e).__name__}: {e}"
+                    return  # 이미 연결된 상태에서 한 번 늦은 것(GPU 작업으로 바쁠 때 등)만 넘기고 옛 목록을 잠깐 더 씁니다
+                error = f"Tailscale 상태 읽기 실패: {type(e).__name__}: {e}"
             else:
                 self._fails = 0
             running = not error and bool(self_ips)
-            if not running:  # 로그인 전·꺼짐·실패: 원격 이름·주소는 하나도 받지 않는다
+            if not running:  # 로그인 전·꺼짐·실패: 원격 이름·주소는 하나도 받지 않습니다
                 names, self_ips, peers = set(), set(), {}
                 error = error or "Tailscale 주소가 없습니다."
             with self._lock:
@@ -342,7 +325,7 @@ class Tailnet:
         if port != self.port or not name:
             return False
         ip = norm_ip(name)
-        name = str(ip) if ip else name  # IPv6 는 줄여 쓴 꼴이 여러 가지라 맞춰 둔다
+        name = str(ip) if ip else name  # IPv6 는 줄여 쓴 꼴이 여러 가지라 맞춰 둡니다
         for again in (False, True):
             if again:
                 self.refresh()

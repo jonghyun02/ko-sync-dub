@@ -1,11 +1,15 @@
-"""컨테이너 첫 실행 때 모델 가중치 받기. 이미 있으면 건너뛰고, 받은 것은 볼륨에 남는다.
+"""컨테이너를 처음 켤 때 모델 가중치를 받습니다. 이미 있으면 건너뛰고, 받은 것은 볼륨에 남습니다.
 
+
+<실행 방법 정리>
     python docker/fetch_models.py --what lipsync   립싱크: VidDub (AIPeanutman/VidDub, Wan2.1-VACE-1.3B, whisper-small)
     python docker/fetch_models.py --what all       위 + 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo, 정렬 wav2vec2)·
-                                                   목소리(MOSS-TTS 4B)·자막 검색(e5)
+                                                   목소리(MOSS-TTS 4B)
 
+
+<모델을 두는 곳 정리>
 앞단(분리·받아쓰기) 모델은 그 환경의 파이썬(DUBAPP_FRONT_PY)으로 받아서,
-실제로 쓰는 라이브러리와 같은 방식·같은 캐시에 둔다.
+실제로 쓰는 라이브러리와 같은 방식·같은 캐시에 둡니다.
 """
 
 from __future__ import annotations
@@ -40,7 +44,7 @@ def _opt_rev(env_name: str) -> str | None:
 
 
 def _snapshot_cached(repo_id: str, *, revision: str | None = None, allow_patterns: list[str] | None = None) -> None:
-    """로컬 캐시에 있으면 네트워크에 묻지 않고 통과한다(오프라인 기동 지원)."""
+    """로컬 캐시에 있으면 네트워크에 묻지 않고 통과합니다(오프라인 기동 지원)."""
     from huggingface_hub import snapshot_download
 
     kw: dict = {"repo_id": repo_id}
@@ -63,7 +67,7 @@ def _download_local_repo(
     rev_env: str,
     label: str,
 ) -> None:
-    """HF 저장소를 local_dir 로 받고 필수 파일 크기와 리비전 표시를 확인한다."""
+    """HF 저장소를 local_dir 로 받고 필수 파일 크기와 리비전 표시를 확인합니다."""
     from huggingface_hub import snapshot_download
 
     rev = _opt_rev(rev_env)
@@ -173,12 +177,6 @@ def fetch_moss() -> None:
             _snapshot_cached(repo, revision=rev)
 
 
-def fetch_embedder() -> None:
-    """자막 의미 검색 임베딩 모델(multilingual-e5-small)."""
-    log("자막 검색(multilingual-e5-small) 확인/받는 중")
-    _snapshot_cached("intfloat/multilingual-e5-small", revision=_opt_rev("DUBAPP_EMBED_REVISION"))
-
-
 def fetch_front_asr() -> None:
     """받아쓰기(WhisperX large-v3-turbo · VAD · wav2vec2 낱말 정렬 · nltk punkt_tab). 오프라인 캐시 우선."""
     log("받아쓰기(WhisperX large-v3-turbo · VAD · wav2vec2 · nltk) 확인/받는 중")
@@ -215,7 +213,7 @@ def fetch_front_asr() -> None:
 
 
 def fetch_front_separator() -> None:
-    """분리 모델(Mel-Band RoFormer). 이미 받아 두었으면 네트워크 없이 통과한다."""
+    """분리 모델(Mel-Band RoFormer). 이미 받아 두었으면 네트워크 없이 통과합니다."""
     log("분리(Mel-Band RoFormer) 확인/받는 중")
     code = (
         f"import sys; from pathlib import Path; sys.path.insert(0, {str(REPO_ROOT)!r})\n"
@@ -243,12 +241,12 @@ def main() -> int:
     else:
         log(f"VidDub 가 없는 이미지라 립싱크 모델은 건너뜁니다({VIDDUB_DIR}).")
     if args.what == "all":
-        steps += [fetch_moss, fetch_embedder, fetch_front_asr, fetch_front_separator]
+        steps += [fetch_moss, fetch_front_asr, fetch_front_separator]
     ok = True
     for step in steps:
         try:
             step()
-        except Exception as e:  # 하나가 실패해도 나머지는 받는다
+        except Exception as e:  # 하나가 실패해도 나머지는 받습니다
             ok = False
             log(f"실패: {step.__name__}: {type(e).__name__}: {e}")
     return 0 if ok else 1

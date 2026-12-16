@@ -62,7 +62,7 @@ $('save').addEventListener('click', async () => {
   const server = text ? ksdNormServer(text) : null;
   if (text && !server) return show('주소를 알아볼 수 없어요. 예: desktop, 100.101.102.103, http://desktop:8765', false);
   const target = server || (await fallbackServer());
-  // 기본 주소(이 PC·server.json)라도 사용자가 크롬 확장 설정에서 권한을 껐을 수 있으므로 항상 확인·요청한다
+  // 기본 주소(이 PC·server.json)라도 사용자가 크롬 확장 설정에서 권한을 껐을 수 있으므로 항상 확인·요청합니다
   if (!(await ensurePermission(target))) {
     return show(`${target} 를 부를 권한을 받지 못했어요. 크롬이 물을 때 '허용'을 눌러 주세요.`, false);
   }

@@ -12,7 +12,7 @@
 
 | conda 환경 | 파이썬 | torch | 쓰는 곳 | 정의 파일 |
 |---|---|---|---|---|
-| `dub`(기본) | 3.11 | 2.11.0 cu128 | 서버·에이전트, 받기·번역·섞기 | `docker/conda/dub.yml` |
+| `dub`(기본) | 3.11 | 2.11.0 cu128 | 서버, 받기·번역·섞기 | `docker/conda/dub.yml` |
 | `front` | 3.11 | 2.8.0 cu128 | 분리(Mel-Band RoFormer)·받아쓰기(WhisperX) | `docker/conda/front.yml` |
 | `moss` | 3.12 | 2.9.1 cu128 | 목소리 합성(MOSS-TTS 4B) | `docker/conda/moss.yml` |
 | `viddub` | 3.11 | 2.7.1 cu128 | 입모양 합성(VidDub, 장면 분할·측면 보호) | `docker/conda/viddub.yml` |
@@ -25,12 +25,12 @@
 - **리눅스**: Docker Engine 과 NVIDIA Container Toolkit.
 - 그래픽카드 메모리 16GB 이상 권장(MOSS-TTS 4B 가중치 약 7.8GiB, 입모양 VidDub 16~20GB+, 단계별로 따로 씀).
 - 디스크: 이미지와 모델 캐시를 합쳐 약 60~80GB(`lipsync` 기본 약 60GB, `DUB_FETCH_MODELS=all` 포함 약 80GB).
-- Claude API 키(번역·대화 에이전트가 씀, [Claude Console](https://console.anthropic.com)).
+- Claude API 키(번역이 씀, [Claude Console](https://console.anthropic.com)).
 
 ## 처음 한 번
 
 1. 저장소를 받는다(`compose.yaml` 이 필요하다).
-2. 저장소 루트에 `.env` 파일을 만들고 `ANTHROPIC_API_KEY=키` 를 적는다. `.env` 는 git 과 이미지에 들어가지 않는다.
+2. `.env.example` 을 `.env` 로 복사하고 `ANTHROPIC_API_KEY=` 뒤에 키를 적는다. 노트북 접속 설정을 함께 읽게 하는 `COMPOSE_FILE` 줄도 여기에 들어 있다. `.env` 는 git 과 이미지에 들어가지 않는다.
 3. 이미지를 받는다: `docker compose pull`. 레지스트리에 아직 없거나 직접 만들려면 `docker compose build`(약 30~60분).
 4. 켠다: `docker compose up -d`. 첫 실행은 입모양(VidDub) 가중치(약 25.5GB)를 받은 뒤 서버가 뜬다. `docker compose logs -f dub` 에 `더빙 서버 준비` 가 나오고 `docker compose ps` 의 상태가 `healthy` 면 준비된 것이다.
 5. 크롬 확장은 예전과 같다. `chrome://extensions` 에서 개발자 모드를 켜고 `extension` 폴더를 올린다. 서버 주소는 기본값(127.0.0.1:8765) 그대로 둔다.
@@ -63,7 +63,7 @@ conda activate viddub                        # 입모양 쪽 환경(GPU 실행 �
 
 | 볼륨 | 컨테이너 안 경로 | 내용 |
 |---|---|---|
-| `jobs` | `/data/jobs` | 작업 폴더(결과 영상, 대본, 대화, 시작 전 대화의 장기 기억) |
+| `jobs` | `/data/jobs` | 작업 폴더(결과 영상, 대본, 알림 기록) |
 | `cache` | `/data/cache` | Hugging Face·torch·RoFormer·NLTK 모델 캐시(MOSS-TTS, WhisperX, RoFormer) |
 | `viddub` | `/opt/VidDub/weights` | VidDub 가중치(AIPeanutman/VidDub, Wan2.1-VACE-1.3B, whisper-small) |
 
@@ -83,20 +83,20 @@ docker compose run --rm -u root --entrypoint sh dub -c 'chown -R 1000:1000 /data
   `tailscale/tailscale` 사이드카 컨테이너와 네트워크를 공유하고 LocalAPI 유닉스 소켓(`/var/run/tailscale/tailscaled.sock`)으로 **같은 Tailscale 계정(태그 없는 개인 계정)·MagicDNS Host 검증**을 컨테이너 안에서도 그대로 수행한다.
   ```powershell
   # 1) 실행 (이 PC 의 127.0.0.1:8765 와 Tailscale 망 둘 다 지원, 공유기 LAN 은 차단)
-  docker compose -f compose.yaml -f compose.tailscale.yaml up -d
+  docker compose up -d
 
   # 2) 처음 한 번 로그인 (.env 에 태그 없는 TS_AUTHKEY 를 넣지 않은 경우)
-  docker compose -f compose.yaml -f compose.tailscale.yaml exec tailscale tailscale up --accept-dns=false
+  docker compose exec tailscale tailscale up --accept-dns=false
 
   # 3) 노트북 접속 주소 확인 ('[Tailscale] 계정 ...' 아래 MagicDNS 주소와 /extension.zip 안내 출력)
-  docker compose -f compose.yaml -f compose.tailscale.yaml logs -f dub
+  docker compose logs -f dub
   ```
   노트북 크롬에서는 로그에 뜬 `http://<DUB_TS_HOSTNAME>.<tailnet>.ts.net:8765/extension.zip` 을 받아 압축을 풀어 올리면 별도 설정 없이 바로 연결된다.
-- *(대안, 계정 검사 없음)* 사이드카 없이 기본 `compose.yaml` 만 쓸 때는 이 PC 에서 `tailscale serve --bg --tcp 8765 tcp://127.0.0.1:8765` 를 실행하고 확장 ⚙ 에 이 PC 의 Tailscale 숫자 주소(`100.x.x.x`)를 넣는다. 이 방식은 같은 계정 여부를 검사하지 못하므로 Tailscale 망에서 이 PC 에 닿는 기기가 모두 쓸 수 있다. 끄기: `tailscale serve --tcp=8765 off`.
+- *(대안, 계정 검사 없음)* 사이드카 없이 기본 `compose.yaml` 만 쓸 때는(`docker compose -f compose.yaml up -d` 로 켬) 이 PC 에서 `tailscale serve --bg --tcp 8765 tcp://127.0.0.1:8765` 를 실행하고 확장 ⚙ 에 이 PC 의 Tailscale 숫자 주소(`100.x.x.x`)를 넣는다. 이 방식은 같은 계정 여부를 검사하지 못하므로 Tailscale 망에서 이 PC 에 닿는 기기가 모두 쓸 수 있다. 끄기: `tailscale serve --tcp=8765 off`.
 
 ## 막힐 때
 
-- **포트가 이미 쓰임**: 이 PC 에서 다른 프로그램(도커 없이 켠 더빙 서버 등)이 8765 를 쓰고 있으면 겹친다. 하나를 끄거나 `.env` 의 `DUB_PORT` 를 바꾸고 크롬 확장 설정(`chrome://extensions` → 이 확장의 **세부정보** → **확장 프로그램 옵션**)의 서버 주소도 같이 바꾼다.
+- **포트가 이미 쓰임**: 이 PC 에서 다른 프로그램이 8765 를 쓰고 있으면 겹친다. 하나를 끄거나 `.env` 의 `DUB_PORT` 를 바꾸고 크롬 확장 설정(`chrome://extensions` → 이 확장의 **세부정보** → **확장 프로그램 옵션**)의 서버 주소도 같이 바꾼다.
 - **API 키 오류**: 대화창에 'API 키가 없습니다'나 'Claude API 키가 맞지 않습니다'가 나오면 `.env` 의 `ANTHROPIC_API_KEY` 를 확인하고 `docker compose up -d` 로 다시 켠다(`.env` 는 켤 때 읽는다).
 - **유튜브 받기 403**: yt-dlp 가 낡은 것이다. `docker/conda/dub-requirements.txt` 의 `yt-dlp` 판을 올리고 다시 만든다.
 - **403 "docker compose 로 켜 주세요"**: compose 없이 `docker run` 으로 켠 것이다. 위 "접근 범위" 참고.
