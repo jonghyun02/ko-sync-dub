@@ -60,7 +60,7 @@ from config import (  # noqa: E402
     progress_name, result_name)
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import kill_tree, live_owner, new_group_kwargs  # noqa: E402
-from remote import DockerGate, Tailnet, in_tailnet_or_local  # noqa: E402
+from remote import DockerGate, Tailnet, in_tailnet_or_local, tailnet_ip_host  # noqa: E402
 import chat_log  # noqa: E402
 import face_prep  # noqa: E402
 import intake_agent  # noqa: E402
@@ -719,7 +719,7 @@ class Handler(BaseHTTPRequestHandler):
             return False
         host = self.headers.get("Host", "")
         # DNS 리바인딩(남의 도메인이 이 PC 주소로 풀리게 하는 수법) 막기
-        if not TAILNET.host_ok(host, LOCAL_HOSTS):
+        if not (TAILNET.host_ok(host, LOCAL_HOSTS) or (CONTAINER and tailnet_ip_host(host, PUBLIC_PORT))):
             self._send_json(403, {"error": "허용하지 않는 Host"})
             return False
         REQ.base = f"http://{host.lower()}"

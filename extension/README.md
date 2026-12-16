@@ -34,7 +34,7 @@
 
 ## 노트북에서 쓰기(Tailscale)
 
-도커판 서버는 이 PC 의 127.0.0.1 에서만 받으므로 노트북 원격은 쓸 수 없습니다. 확장의 원격 설정(⚙ 서버 주소, `/extension.zip` 의 `server.json`)은 도커 없이 직접 켠 서버용으로 남아 있습니다.
+도커판 서버는 서버 PC 에서 `tailscale serve --bg --tcp 8765 tcp://127.0.0.1:8765` 를 한 번 실행한 뒤, 확장 ⚙ 서버 주소에 그 PC 의 Tailscale 숫자 주소(`100.x.x.x`)를 넣으면 노트북에서 쓸 수 있습니다(주의는 [docker/README.md](../docker/README.md)).
 
 ## 로컬 서버와 주고받는 것
 

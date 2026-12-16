@@ -73,7 +73,7 @@ conda activate latentsync             # 입모양 쪽 환경
 
 - `compose.yaml` 의 포트는 `"127.0.0.1:8765:8765"` 처럼 **호스트의 127.0.0.1 에만** 연다. 이 서버에는 로그인이 없어서, 앞의 `127.0.0.1:` 을 지우면 같은 망의 누구나 작업을 넣고 결과를 볼 수 있다.
 - 서버는 compose 가 주는 `DUBAPP_LOOPBACK_PUBLISHED=1` 이 있을 때만 컨테이너 밖 요청을 받는다. 그래서 `docker run -p 8765:8765 ...` 처럼 compose 없이 켜면 요청이 403 으로 막힌다. 꼭 compose 로 켠다.
-- 도커판은 이 PC 에서만 쓴다. 다른 기기(노트북)에서 부르는 Tailscale 원격은 컨테이너에서 꺼져 있다.
+- 다른 기기(노트북)에서 쓰려면 이 PC 에서 `tailscale serve --bg --tcp 8765 tcp://127.0.0.1:8765` 를 한 번 실행하고, 확장 ⚙ 에 이 PC 의 Tailscale 숫자 주소(`100.x.x.x`)를 넣는다(이름은 안 됨). 컨테이너는 누가 보냈는지 알 수 없어 같은 계정인지 검사하지 못하므로, Tailscale 망에서 이 PC 에 닿는 기기는 모두 쓸 수 있다. 끄기: `tailscale serve --tcp=8765 off`.
 
 ## 막힐 때
 

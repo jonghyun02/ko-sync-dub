@@ -60,6 +60,17 @@ def split_host(host: str) -> tuple[str, int | None]:
     return name, int(port) if re.fullmatch(r"[0-9]{1,5}", port) else -1
 
 
+def tailnet_ip_host(host: str, port: int) -> bool:
+    """Host 가 Tailscale 대역의 '숫자 주소:포트' 인지(도커판을 다른 기기에서 부를 때).
+
+    컨테이너 안에서는 이 PC 의 Tailscale 주소를 알 수 없어 대역만 본다. DNS 리바인딩은 도메인 이름으로 오므로
+    숫자 주소만 받으면 막힌다.
+    """
+    name, p = split_host(host)
+    ip = norm_ip(name)
+    return p == port and ip is not None and (ip in TS_V4 or ip in TS_V6)
+
+
 def in_tailnet_or_local(addr: str) -> bool:
     """이 PC 자신이거나 Tailscale 대역 주소인지(계정 검사 전, 연결을 받자마자 거르는 가벼운 검사)."""
     ip = norm_ip(addr)
