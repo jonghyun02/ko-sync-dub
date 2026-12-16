@@ -117,7 +117,7 @@ python pipeline/lipsync/viddub_job.py --job server/jobs/JOB_ID --rendered base.m
 ```
 
 `--protect-profile`은 고개를 돌릴 때 입술 주변의 생성 영상을 유지하면서 턱 바깥을 원본으로 복원한다.
-턱선이 두 겹으로 보이는 장면에는 실험용 `--protect-chin`을 선택할 수 있다. 원본의 턱 움직임이 남으므로 발음과 맞는지 확인한다.
+턱이 겹쳐 보이면 같은 시점의 기존 VidDub 렌더부터 확인한다. 실험용 `--protect-chin`은 음성 동기 손실이 커 실제 더빙에 권하지 않는다.
 기존 턱 보호 방식은 `--protect-jaw`로 선택한다. 얼굴 추적이 끊기면 원본 프레임을 사용한다.
 [실행 방법과 마스크 구현 문서](pipeline/lipsync/VIDDUB.md)에서 입력과 결과 파일을 확인할 수 있다.
 얼굴을 가리는 물체가 있거나 입 모양이 크게 어긋나는 장면은 결과를 직접 확인한다.

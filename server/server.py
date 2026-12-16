@@ -61,7 +61,7 @@ from config import (  # noqa: E402
     latentsync_missing, progress_name, result_name)
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import kill_tree, live_owner, new_group_kwargs  # noqa: E402
-from remote import DockerGate, Tailnet, in_tailnet_or_local  # noqa: E402
+from remote import DockerGate, Tailnet, in_tailnet_or_local, tailnet_ip_host  # noqa: E402
 import chat_log  # noqa: E402
 import face_prep  # noqa: E402
 import intake_agent  # noqa: E402
@@ -520,7 +520,6 @@ class JobRunner:
         if until:
             cmd += ["--until", until]
         env = dict(os.environ, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
-        env.pop("CLAUDECODE", None)
         log_path = job_dir / "log.txt"
         print(f"[작업 시작] {job_id} 립싱크={lipsync} from={from_stage}", flush=True)
         with open(log_path, "a", encoding="utf-8") as log:

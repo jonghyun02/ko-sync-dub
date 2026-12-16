@@ -6,6 +6,10 @@
 
 ## 기존 25fps VidDub 렌더가 있을 때
 
+먼저 기존 렌더를 검토하고, 턱 아래에 가로선이 보이거나 손끝까지 덮인 구간에서 V2와 비교한다. TED 측면 18구간의 평균 Sync-C는 기존 7.468, V1 5.554, V2 6.679였다. 원본과 생성한 턱선의 높이가 다르면 V2에서 턱이 겹칠 수 있다. [측면 비교 화면](../../../lipsync-bench/profile/side/index.html) · [측정 결과](../../../lipsync-bench/profile/side/README.md)
+
+마이크나 손가락이 입을 직접 가리면 V2의 입술 보호 범위 안으로 들어올 수 있다. 한국어 음성을 넣은 TalkVid 273번의 [2.52초](../../../lipsync-bench/profile/occlusion/compare_63.jpg)에서는 기존 렌더와 V2가 모두 마이크를 덮었다. 가려진 입 앞의 물체가 보존되는지는 [가림 실험](../../../lipsync-bench/profile/occlusion/index.html)처럼 직접 대조한다. V2는 물체를 분리하지 않는다.
+
 ```powershell
 .venv/Scripts/python.exe pipeline/lipsync/viddub_job.py --job server/jobs/JOB_ID --rendered base.mp4 --protect-profile --out-dir work/profile-run
 ```
@@ -25,11 +29,13 @@
 | 기존 VidDub | `--rendered base.mp4` | 기존 영상을 그대로 사용해 최종 음성을 붙인다. |
 | V1 | `--rendered base.mp4 --protect-jaw` | 원본의 얼굴 윤곽을 따라 턱 외부의 변화를 줄인다. |
 | V2 | `--rendered base.mp4 --protect-profile` | 측면에서도 입술 주위는 별도로 생성 영상을 유지한다. |
-| V3 실험 | `--rendered base.mp4 --protect-chin` | 두 턱선이 겹칠 때 원본 턱 안쪽에서 합성을 마친다. |
+| V3 재현 전용 | `--rendered base.mp4 --protect-chin` | 검증에서 동기 손실이 커 채택하지 않았다. |
 
 세 보호 옵션 중 하나만 선택한다. `--keep-jaw`는 장면별 로컬 생성 경로의 옵션이다. 보호 모드와 기존 렌더 재사용 경로에는 함께 쓰지 않는다.
 
-[V3 비교 영상과 측정 결과](../../../lipsync-bench/profile/pathology/index.html)에서는 원본의 턱이 더 많이 남는다. 원본 발음과 TTS에서 턱 움직임이 다른 구간을 꼭 확인한다. 화자 영역 안쪽 경계를 함께 처리하려면 다중 화자 파이프라인에서 [paste_chin](../../../VidDub/viddub/full_context/chin_composite.py)에 `speaker_box`를 전달한다. 단일 화자 명령은 이 영역을 지정하지 않는다.
+**V3는 실제 더빙에 권하지 않는다.** [비교 영상](../../../lipsync-bench/profile/pathology/index.html)에서 V3는 원본 턱선을 남기면서 한국어 발음에 맞춰 생성한 턱의 움직임도 줄였다. 한국어 TTS를 사용한 TED 59구간에서 Sync-C 유지율은 V2 93.73%, V3 81.00%였다. V2에서 겹친 턱선이 보이면 기존 렌더를 먼저 확인한다. TED 338.48~345.48초의 경우 기존 렌더를 사용해 턱선이 한 줄로 보였다. [사례와 점수](../../../lipsync-bench/profile/pathology/README.md)
+
+다중 화자 실험에서는 [paste_chin](../../../VidDub/viddub/full_context/chin_composite.py)에 `speaker_box`를 전달해 화자 영역 안쪽의 경계를 처리했다. 단일 화자 명령은 이 영역을 지정하지 않는다.
 
 ## 실행 결과 확인
 

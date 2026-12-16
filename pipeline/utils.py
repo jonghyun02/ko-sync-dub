@@ -7,6 +7,7 @@ import os
 import site
 import subprocess
 import sys
+import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -17,6 +18,17 @@ if TYPE_CHECKING:
 
 # os.add_dll_directory() 반환 핸들을 프로세스 종료 시까지 유지
 _DLL_DIR_HANDLES: list[Any] = []
+
+
+def replace_atomic(tmp: Path, dest: Path) -> None:
+    """Windows 파일 잠금에 대비해 짧게 재시도하며 임시 파일을 원자적으로 교체한다."""
+    for _ in range(40):
+        try:
+            os.replace(tmp, dest)
+            return
+        except PermissionError:
+            time.sleep(0.05)
+    os.replace(tmp, dest)
 
 
 def moss_source_key(vocals: Path, ref: Path, model: str, codec: str) -> str:

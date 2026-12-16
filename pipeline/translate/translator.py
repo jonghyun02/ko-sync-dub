@@ -56,12 +56,16 @@ def find_source_key(segs):
     raise TranslateError(f"원문 칸을 찾지 못했어요: 전사 결과의 줄마다 {', '.join(SOURCE_KEYS)} 중 하나가 있어야 해요.")
 
 
+def _count_script(segs, key) -> tuple[int, int]:
+    """원문의 (한자 수, 영어 단어 수)를 센다."""
+    text = " ".join(s[key] for s in segs)
+    return len(re.findall(r"[\u4e00-\u9fff\u3400-\u4dbf]", text)), len(re.findall(r"[A-Za-z]+", text))
+
+
 def detect_language(segs, key, say: Say = _print):
     """원문 글자를 직접 보고 언어 판단: 한자 수 vs 영어 단어 수 (한자는 한 글자가 거의 한 단어라서 단어끼리 비교).
     한자가 영어 단어보다 많으면 중국어, 아니면 영어 (영어 영상에 중국어 이름 몇 개, 중국어 영상에 영어 이름 몇 개는 괜찮음)."""
-    text = " ".join(s[key] for s in segs)
-    han = len(re.findall(r"[一-鿿㐀-䶿]", text))
-    latin = len(re.findall(r"[A-Za-z]+", text))
+    han, latin = _count_script(segs, key)
     if han + latin == 0:
         raise TranslateError("원문에 영어도 중국어도 없어서 언어를 판단하지 못했어요.")
     code = "zh" if han > latin else "en"
@@ -84,9 +88,7 @@ def choose_language(segs, key, given=None, say: Say = _print):
     code = LANG_ALIASES.get(str(given).strip().lower().replace("_", "-").split("-")[0])
     if code is None:
         raise TranslateError(f"앞단이 알려 준 언어 '{given}' 은(는) 아직 지원하지 않아요 (en, zh 만). 프롬프트가 없어서 멈춰요.")
-    text = " ".join(s[key] for s in segs)
-    han = len(re.findall(r"[\u4e00-\u9fff\u3400-\u4dbf]", text))
-    latin = len(re.findall(r"[A-Za-z]+", text))
+    han, latin = _count_script(segs, key)
     say(f"  언어: 앞단이 알려 준 값 '{given}' → {code}")
     if han + latin and ("zh" if han > latin else "en") != code:
         say(f"  [경고] 원문 글자(한자 {han}자, 영어 단어 {latin}개)는 다른 언어처럼 보여요. 앞단 값 {code} 를 따라요.")

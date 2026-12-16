@@ -2,6 +2,7 @@
 * { box-sizing: border-box; }
 html, body { height: 100%; margin: 0; }
 body {
+  position: relative;
   display: flex;
   flex-direction: column;
   background: #181818;
@@ -13,7 +14,6 @@ body {
 header { padding: 10px 40px 8px 12px; border-bottom: 1px solid #2c2c2c; }  /* 오른쪽은 ⚙ 자리 */
 
 /* 시연판: 오른쪽 위 서버 설정 */
-body { position: relative; }
 .gear {
   position: absolute;
   top: 8px;

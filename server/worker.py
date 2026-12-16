@@ -403,12 +403,12 @@ TRANSLATE_STEPS = {
 }
 
 
-def stage_translate(job: dict, work: Path, st: dict, prog: Progress, gen: int) -> None:
+def stage_translate(job: dict, work: Path, st: dict, prog: Progress) -> None:
     """번역(pipeline/translate): 번역단이 대본 전체를 한 번에 옮기고, 검사단(CED → CETC → 수정)이 치명적 오류만 고친다.
 
     원문 언어는 앞단(전사)이 쓴 언어(pipeline/config.py 의 ASR_LANGUAGE)를 따른다. 대사는 다음 단계가 읽는 translated_ko 에 넣고, 검사단 기록(cetc·
     translation_before_revision·asr_suspect)은 그 줄에 같이 남긴다. 모델에 보낸 프롬프트·답 전문과 토큰·비용은
-    work/s3_translate/log.json. 번역은 늘 새로 묻는다(gen 은 쓰지 않음)."""
+    work/s3_translate/log.json. 번역은 늘 새로 묻는다."""
     import anthropic
 
     from llm import KEY_HELP, NO_KEY_HELP
@@ -693,7 +693,7 @@ def stage_finish(job_dir: Path, st: dict, lipsync: bool) -> str:
         if lipsync:
             run_ffmpeg(["-i", st["lipsync_video"], "-i", st["final_mix_wav"], "-map", "0:v:0", "-map", "1:a:0",
                         "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2",
-                        "-shortest", "-movflags", "+faststart",
+                        "-af", "apad=pad_dur=0.25", "-shortest", "-movflags", "+faststart",
                         str(part)], error_context="립싱크 영상에 더빙 소리 붙이기")
         else:
             run_ffmpeg(["-i", st["dubbed_mp4"], "-c:v", "copy", "-c:a", "copy", "-movflags", "+faststart",
@@ -771,12 +771,8 @@ def run_job(args, job_dir: Path) -> int:
                 (job_dir / progress_name(other)).unlink(missing_ok=True)
             except PermissionError:
                 print(f"[경고] {result_name(other)} 가 재생 중이라 지우지 못했습니다(옛 결과로 남음).", flush=True)
-        if cut <= STAGE_KEYS.index("translate"):
-            new_gen = max(int(st.get("translate_gen", 0)), int(st.get("gen_max", 0))) + 1
-            st["translate_gen"] = st["gen_max"] = new_gen
         # --from 이 어느 단계든 줄어든 done 목록을 디스크에 바로 남겨 중간 실패·취소 후 재시도 시 건너뛰기를 막는다
         write_json_atomic(state_path, st)
-    gen = int(st.get("translate_gen", 0))
 
     prog = Progress(job_dir, args.lipsync, args.until_stage)
     print(f"작업 {job_dir.name} 시작 | {job['url']} | 구간 {job.get('start')}~{job.get('end')} | "
@@ -786,7 +782,7 @@ def run_job(args, job_dir: Path) -> int:
     import tracing
 
     tracing.set_sink(work / "trace.jsonl")
-    ctx = job_graph.JobCtx(ns=sys.modules[__name__], job=job, job_dir=job_dir, st=st, prog=prog, gen=gen)
+    ctx = job_graph.JobCtx(ns=sys.modules[__name__], job=job, job_dir=job_dir, st=st, prog=prog)
     try:
         keys = [s["key"] for s in prog.stages]
         if args.until_stage in keys:  # 멈출 단계까지만 할 일로 본다(대본까지는 GPU 를 짧게만 씀)

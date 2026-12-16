@@ -2,11 +2,6 @@
 
 from __future__ import annotations
 
-from pathlib import Path
-
-# 파이프라인 폴더(pipeline/)
-BASE_DIR = Path(__file__).resolve().parent
-
 WORKSPACE_SUBDIRS = [
     "input",
     "s0_media",

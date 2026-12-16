@@ -71,7 +71,7 @@ from pipeline.config import (  # noqa: E402
     MOSS_DEFAULT_TOP_K,
     MOSS_DEFAULT_TOP_P,
 )
-from pipeline.utils import estimate_snr_db, moss_source_key  # noqa: E402
+from pipeline.utils import estimate_snr_db, moss_source_key, replace_atomic as _replace  # noqa: E402
 
 ENGINE = "MOSS-TTS-Local-Transformer-v1.5"
 DEV = "cuda" if torch.cuda.is_available() else "cpu"  # 시험은 가짜 모델로 "cpu"
@@ -104,17 +104,6 @@ def log(msg: str) -> None:
 
 def _tmp(path: Path) -> Path:
     return path.with_name(f"{path.name}.{os.getpid()}.tmp")
-
-
-def _replace(tmp: Path, path: Path) -> None:
-    """Windows 에서는 서버가 파일을 읽는 순간 os.replace 가 PermissionError 를 내므로 잠깐씩 다시 시도한다."""
-    for _ in range(40):
-        try:
-            os.replace(tmp, path)
-            return
-        except PermissionError:
-            time.sleep(0.05)
-    os.replace(tmp, path)
 
 
 def write_json_atomic(path: Path, data: Any) -> None:

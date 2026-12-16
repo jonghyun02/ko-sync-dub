@@ -130,9 +130,10 @@ def is_clean_pcm16_wav(raw: bytes) -> bool:
         return False
 
 
-def slice_pcm16_wav(raw: bytes, start_sec: float, end_sec: float) -> bytes:
-    """16비트 PCM WAV 바이트에서 [start_sec, end_sec] 구간을 잘라 새 WAV 바이트로 반환."""
-    with wave.open(io.BytesIO(raw), "rb") as wf:
+def _slice_wav(source: str | Path | bytes, start_sec: float, end_sec: float) -> bytes:
+    """16비트 PCM WAV(파일 경로 또는 바이트)에서 [start_sec, end_sec] 구간을 잘라 새 WAV 바이트로 반환."""
+    source_obj: Any = io.BytesIO(source) if isinstance(source, (bytes, bytearray)) else str(source)
+    with wave.open(source_obj, "rb") as wf:
         sr = wf.getframerate()
         ch = wf.getnchannels()
         sw = wf.getsampwidth()
@@ -150,24 +151,14 @@ def slice_pcm16_wav(raw: bytes, start_sec: float, end_sec: float) -> bytes:
     return out.getvalue()
 
 
+def slice_pcm16_wav(raw: bytes, start_sec: float, end_sec: float) -> bytes:
+    """16비트 PCM WAV 바이트에서 [start_sec, end_sec] 구간을 잘라 새 WAV 바이트로 반환."""
+    return _slice_wav(raw, start_sec, end_sec)
+
+
 def slice_wav_file_to_bytes(wav_path: Path, start_sec: float, end_sec: float) -> bytes:
     """16비트 PCM WAV 파일에서 [start_sec, end_sec] 구간을 잘라 WAV 바이트로 반환."""
-    with wave.open(str(wav_path), "rb") as wf:
-        sr = wf.getframerate()
-        ch = wf.getnchannels()
-        sw = wf.getsampwidth()
-        total = wf.getnframes()
-        s_idx = max(0, min(total, int(round(max(0.0, start_sec) * sr))))
-        e_idx = max(s_idx, min(total, int(round(end_sec * sr))))
-        wf.setpos(s_idx)
-        frames = wf.readframes(e_idx - s_idx)
-    buf = io.BytesIO()
-    with wave.open(buf, "wb") as owf:
-        owf.setnchannels(ch)
-        owf.setsampwidth(sw)
-        owf.setframerate(sr)
-        owf.writeframes(frames)
-    return buf.getvalue()
+    return _slice_wav(wav_path, start_sec, end_sec)
 
 
 def _read_pcm_frame_energies_and_peak(

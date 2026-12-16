@@ -55,7 +55,6 @@ class JobCtx:
     job_dir: Path
     st: dict
     prog: Any
-    gen: int
     resuming: bool = False
     device: str | None = None
     current: str | None = None
@@ -93,10 +92,10 @@ def _call_stage(c: JobCtx, key: str, state: JobState) -> None:
     fn = getattr(c.ns, f"stage_{key}")
     if key == "download":
         fn(c.job, c.work, c.st, c.prog)
-    elif key in ("separate", "asr", "tts"):
+    elif key in DEVICE_STAGES:
         fn(c.work, c.st, _device(c), c.prog)
     elif key == "translate":
-        fn(c.job, c.work, c.st, c.prog, c.gen)
+        fn(c.job, c.work, c.st, c.prog)
     elif key in ("mix", "lipsync"):
         fn(c.work, c.st, c.prog)
     elif key == "finish":

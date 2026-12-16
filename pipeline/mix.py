@@ -16,7 +16,6 @@ import math
 import os
 import shutil
 import subprocess
-import time
 import uuid
 import wave
 from dataclasses import dataclass
@@ -38,6 +37,7 @@ from .config import (
     MIX_TARGET_RMS_DB,
     MIX_VOCAL_VOLUME,
 )
+from .utils import replace_atomic as _replace_file
 
 OUTPUT_SAMPLE_RATE = MIX_OUTPUT_SAMPLE_RATE
 
@@ -60,17 +60,6 @@ def _env_bool(name: str, default: bool) -> bool:
     if raw is None or not raw.strip():
         return default
     return raw.strip().lower() in {"1", "true", "yes", "on"}
-
-
-def _replace_file(tmp: Path, dest: Path) -> None:
-    """Windows 파일 잠금에 대비해 짧게 재시도하며 원자적으로 교체한다."""
-    for _ in range(40):
-        try:
-            os.replace(tmp, dest)
-            return
-        except PermissionError:
-            time.sleep(0.05)
-    os.replace(tmp, dest)
 
 
 @dataclass(frozen=True)
@@ -337,22 +326,12 @@ def align_segment_audio_file(
     """개별 TTS WAV 에 라우드니스 정규화(-18 dBFS), 비대칭 속도 정렬, 페이드·패딩을 적용해 48kHz 스테레오 WAV 로 저장한다."""
     out_wav.parent.mkdir(parents=True, exist_ok=True)
     pcm_probe_wav = out_wav.with_name(f".probe_{out_wav.stem}.{os.getpid()}.wav")
+    is_pcm16_48k = False
     if is_valid_wav_file(src_audio_path):
         with wave.open(str(src_audio_path), "rb") as wf:
             is_pcm16_48k = wf.getframerate() == OUTPUT_SAMPLE_RATE and wf.getsampwidth() == 2
-        if is_pcm16_48k:
-            source_for_analysis = src_audio_path
-        else:
-            cmd = [
-                _require_ffmpeg(), "-nostdin", "-y", "-i", str(src_audio_path),
-                "-vn", "-acodec", "pcm_s16le", "-ar", str(OUTPUT_SAMPLE_RATE), "-ac", "1",
-                str(pcm_probe_wav),
-            ]
-            code, _, err = _run_ffmpeg_cmd(cmd, timeout_sec=120.0)
-            if code != 0 or not is_valid_wav_file(pcm_probe_wav):
-                pcm_probe_wav.unlink(missing_ok=True)
-                raise RuntimeError(f"세그먼트 #{segment.segment_id} 오디오 변환 실패: {err[-200:].strip()}")
-            source_for_analysis = pcm_probe_wav
+    if is_pcm16_48k:
+        source_for_analysis = src_audio_path
     else:
         cmd = [
             _require_ffmpeg(), "-nostdin", "-y", "-i", str(src_audio_path),
@@ -362,7 +341,7 @@ def align_segment_audio_file(
         code, _, err = _run_ffmpeg_cmd(cmd, timeout_sec=120.0)
         if code != 0 or not is_valid_wav_file(pcm_probe_wav):
             pcm_probe_wav.unlink(missing_ok=True)
-            raise RuntimeError(f"세그먼트 #{segment.segment_id} 오디오 디코딩 실패: {err[-200:].strip()}")
+            raise RuntimeError(f"세그먼트 #{segment.segment_id} 오디오 변환/디코딩 실패: {err[-200:].strip()}")
         source_for_analysis = pcm_probe_wav
 
     try:
@@ -648,8 +627,10 @@ def mix_timeline_audio(
             mix_graph = (
                 f"[0:a]volume={options.bgm_volume:.3f}[bed];"
                 f"[1:a]volume={options.vocal_volume:.3f},asplit=2[vox_mix][vox_sc];"
-                f"[bed][vox_sc]sidechaincompress=threshold=0.02:ratio=4:attack=25:release=250:makeup=1[ducked];"
-                f"[ducked][vox_mix]amix=inputs=2:duration=first:dropout_transition=0:normalize=0,"
+                # Keep the sidechain alive through the last partial BGM block.
+                f"[vox_sc]apad=pad_dur=0.5[control];"
+                f"[bed][control]sidechaincompress=threshold=0.02:ratio=4:attack=25:release=250:makeup=1[ducked];"
+                f"[ducked][vox_mix]amix=inputs=2:duration=longest:dropout_transition=0:normalize=0,"
                 f"alimiter=limit=0.95:level=disabled[aout]"
             )
         else:
