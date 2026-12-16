@@ -1,0 +1,183 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "pstts.asr_slot.v1",
+  "title": "1차 번역 전달용 칸 정보 파일 (01 + slot)",
+  "type": "object",
+  "properties": {
+    "schema": {
+      "const": "pstts.asr.v1"
+    },
+    "clip_id": {
+      "type": "string",
+      "minLength": 1
+    },
+    "sample_rate": {
+      "type": "integer",
+      "minimum": 1
+    },
+    "vocals_path": {
+      "type": "string"
+    },
+    "segments": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "properties": {
+          "seg_id": {
+            "type": "string",
+            "pattern": "^s\\d{4,}$"
+          },
+          "speaker_id": {
+            "type": "string",
+            "minLength": 1
+          },
+          "start_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "end_ms": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "text": {
+            "type": "string"
+          },
+          "words": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "properties": {
+                "w": {
+                  "type": "string"
+                },
+                "start_ms": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "end_ms": {
+                  "type": "integer",
+                  "minimum": 0
+                },
+                "aligned": {
+                  "type": "boolean"
+                }
+              },
+              "required": [
+                "w",
+                "start_ms",
+                "end_ms"
+              ]
+            }
+          },
+          "slot": {
+            "type": "object",
+            "description": "이 구간의 칸 정보",
+            "properties": {
+              "speech_ms": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "말하는 시간(ms)"
+              },
+              "pauses": {
+                "type": "array",
+                "description": "쉼 목록. 쉼 앞 영어 단어와 쉼 길이",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "after_word": {
+                      "type": "string",
+                      "description": "쉼 바로 앞 영어 단어"
+                    },
+                    "pause_ms": {
+                      "type": "integer",
+                      "minimum": 0,
+                      "description": "쉼 길이(ms)"
+                    }
+                  },
+                  "required": [
+                    "after_word",
+                    "pause_ms"
+                  ]
+                }
+              },
+              "syl_target": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "한국어 음절 수 목표"
+              },
+              "syl_min": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "한국어 음절 수 하한"
+              },
+              "syl_max": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "한국어 음절 수 상한"
+              },
+              "text_en_pauses": {
+                "type": "string",
+                "description": "쉼 자리에 / 를 넣은 영어 원문"
+              },
+              "note": {
+                "type": "string",
+                "description": "선택. 설명 메모"
+              }
+            },
+            "required": [
+              "speech_ms",
+              "pauses",
+              "syl_target",
+              "syl_min",
+              "syl_max",
+              "text_en_pauses"
+            ]
+          }
+        },
+        "required": [
+          "seg_id",
+          "speaker_id",
+          "start_ms",
+          "end_ms",
+          "text",
+          "words",
+          "slot"
+        ]
+      }
+    },
+    "slot_meta": {
+      "type": "object",
+      "description": "칸 정보 표기",
+      "properties": {
+        "schema": {
+          "type": "string",
+          "description": "칸 형식 이름. slot_v2 는 형식 이름이며 내용은 12-16판"
+        },
+        "syllable_rule": {
+          "type": "string"
+        },
+        "speech_ms_rule": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "schema",
+        "syllable_rule",
+        "speech_ms_rule"
+      ]
+    },
+    "meta": {
+      "type": "object",
+      "description": "선택. 01 에 붙은 부가 정보"
+    }
+  },
+  "required": [
+    "schema",
+    "clip_id",
+    "sample_rate",
+    "vocals_path",
+    "segments",
+    "slot_meta"
+  ]
+}

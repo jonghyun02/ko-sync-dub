@@ -1,13 +1,14 @@
 # 파일 계약 표
 
 - 스키마: JSON Schema draft 2020-12. `schema` 필드는 `const: "pstts.<이름>.v1"`. 추가 필드 허용(`additionalProperties` 미지정). 모든 `*_ms` 는 정수 ≥ 0.
-- 같은 폴더의 `*.v1.schema.json` 10개가 이 저장소(H)에서 새로 정의한 계약이다. `01·02·03·04·05` 는 dubsel 이 이미 가진 스키마(`dubsel/io/schemas.py`)를 쓴다(수정 금지).
+- 같은 폴더의 `*.v1.schema.json` 11개가 이 저장소(H)에서 새로 정의한 계약이다. `01·02·03·04·05` 는 dubsel 이 이미 가진 스키마(`dubsel/io/schemas.py`)를 쓴다(수정 금지).
 - 생산자·소비자 표기: 본인 = 입력단(F) + H 실행 + 검사, A = 1차 번역, B = TTS·렌더·리믹스·출력.
 
 | 파일 | 스키마 | 생산자 | 소비자 |
 |---|---|---|---|
 | `media_info.json` | `pstts.media_info.v1` (이 폴더) | 본인(F-S0) | 본인(K01), B |
 | `01_asr.json` | `pstts.asr.v1` (dubsel) | 본인(F-S9) | 본인(K01, D1), A(참고) |
+| `01_asr_slot.json` | `pstts.asr.v1` + `slot`·`slot_meta` (`01_asr_slot.v1.schema.json`, 이 폴더) | 본인(Ha_v1, 입력 신호; integration/make_slot.py) | A(1차 번역) |
 | `audio/vocals_16k.wav` | — (wav) | 본인(F-S9) | 본인(D1) |
 | `audio/bgm_48k.wav` | — (wav) | 본인(F-S2) | B |
 | `audio/vocals_48k.wav` (= enhanced_48k.wav 복사) | — (wav) | 본인(PACK_B) | B(음량 기준) |
