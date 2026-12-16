@@ -284,7 +284,10 @@ function renderJob() {
   else if (startingHere) text = '이어서 만드는 중…';
   else if (!v) text = '불러오는 중…';
   else if (active) ({ text, pct } = progressOf(v));
-  else if (done) text = '더빙을 다 만들었어요.';
+  else if (done) {
+    const warns = Array.isArray(st.warnings) ? st.warnings : [];
+    [text, cls] = warns.length ? [`더빙을 다 만들었어요. 주의: ${warns.join(' / ')}`, 'warn'] : ['더빙을 다 만들었어요.', ''];
+  }
   else if (st.state === 'canceled') [text, cls] = [st.error || '취소했습니다.', 'warn'];
   else if (st.state === 'new') [text, cls] = ['저장된 작업 기록이 없어요. 다시 시작할 수 있어요.', 'warn'];
   else [text, cls] = [st.error || '만들다 멈췄어요.', 'err'];

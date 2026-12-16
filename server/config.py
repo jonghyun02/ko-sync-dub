@@ -69,6 +69,8 @@ for _p in (APP_DIR, REPO_DIR):
     if str(_p) not in sys.path:
         sys.path.insert(1, str(_p))
 JOBS_DIR = _repo_path(_env_str("DUBAPP_JOBS_DIR", str(APP_DIR / "jobs")))
+# 헬스체크(/api/health)가 '아픔'(503)으로 보는 작업 폴더 남은 공간(MB). 더빙 한 번에 원본·분리·합성 소리로 수 GB 를 씁니다
+HEALTH_MIN_FREE_MB = _env_int("DUBAPP_HEALTH_MIN_FREE_MB", 2048, min_val=0)
 WORKER_SCRIPT = APP_DIR / "worker.py"
 
 HOST = "127.0.0.1"
@@ -125,6 +127,10 @@ def front_missing() -> list[str]:
 DUBSEL_PY = _repo_path_preserve_symlink(_env_str(("DUBAPP_DUBSEL_PY", "DUBSEL_PY"), "/usr/local/bin/dubsel-python"))
 DUBSEL_SERVICE_DIR = PIPELINE_DIR / "dubsel" / "dubsel_service"
 DUBSEL_SCRIPT = DUBSEL_SERVICE_DIR / "integration" / "run_dubsel.py"
+# dubsel 한 번에 줄 시간(초). 넘기면 끄고, 실패와 똑같이 원래 번역으로 목소리를 만듭니다(Gemini 응답이 멈춰도 대기열이 막히지 않게)
+DUBSEL_TIMEOUT_SEC = _env_int("DUBAPP_DUBSEL_TIMEOUT", 1800, min_val=60)
+# 1 이면 dubsel 이 실패할 때 원래 번역으로 넘어가지 않고 작업을 멈춥니다(기본 0: 경고만 남기고 계속)
+DUBSEL_REQUIRED = _env_str("DUBAPP_DUBSEL_REQUIRED", "0") in ("1", "true", "yes")
 
 
 def dubsel_missing() -> list[str]:

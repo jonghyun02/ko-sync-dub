@@ -17,7 +17,7 @@ GPU 가 하나라고 가정하고 작업은 한 번에 하나씩 차례로 돌�
 
 <이 서버에 보낼 수 있는 요청 정리>
 API (POST 는 머리글 X-Dubapp: 1 이 있어야 받습니다. 다른 사이트가 몰래 부르는 것을 막기 위해서입니다)
-  GET  /api/health               서버 상태(LLM, 지금 도는 작업, 대기 중인 작업)
+  GET  /api/health               서버 상태(LLM, 지금 도는 작업, 대기 중인 작업). 실행 루프가 죽었거나 작업 폴더 공간이 모자라면 503
   POST /api/jobs                 {url, start, end, lipsync, force, from} 작업 넣기. force=처음부터 다시, from=그 단계부터 다시
   GET  /api/jobs/<id>?lipsync=1  작업 진행 상태
   POST /api/jobs/<id>/cancel     {lipsync} 작업 취소
@@ -57,7 +57,7 @@ APP_DIR = Path(__file__).resolve().parent
 sys.path.insert(0, str(APP_DIR))
 
 from config import (  # noqa: E402
-    BIND, HOST, JOB_ID_RE, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, SUBS_FILE,
+    BIND, HEALTH_MIN_FREE_MB, HOST, JOB_ID_RE, JOBS_DIR, LOOPBACK_PUBLISHED, PORT, PUBLIC_PORT, STAGE_KEYS, SUBS_FILE,
     VIDEO_ID_RE, WORKER_SCRIPT, YTDLP_CMD, job_vid, progress_name, result_name, video_url, viddub_missing)
 from jsonio import read_json, write_json_atomic  # noqa: E402
 from winproc import kill_tree, live_owner, new_group_kwargs, process_start_time  # noqa: E402
@@ -241,6 +241,8 @@ class JobRunner:
         job = read_json(JOBS_DIR / job_id / "job.json") or {}
         st = read_json(JOBS_DIR / job_id / "state.json") or {}
         d["title"] = st.get("title", "")
+        warns = st.get("warnings")
+        d["warnings"] = [str(v) for v in warns.values() if v] if isinstance(warns, dict) else []
         d["start"] = job.get("start", 0)
         d["end"] = job.get("end")
         if d.get("state") == "done":
@@ -424,6 +426,21 @@ class JobRunner:
         d.update(job_id=job_id, lipsync=lipsync, in_use=self.variant_in_use(job_id, lipsync),
                  job=self.status(job_id, lipsync))
         return d
+
+    def health_problems(self) -> list[str]:
+        """작업을 받아도 돌리지 못하는 상태면 그 까닭들(없으면 빈 목록). 헬스체크가 503 으로 알립니다."""
+        problems = []
+        if not self._loop_thread.is_alive() and not self._stop.is_set():
+            problems.append("작업 실행 루프가 멈췄습니다(서버를 다시 켜 주세요).")
+        try:
+            free_mb = shutil.disk_usage(JOBS_DIR).free // (1024 * 1024)
+            if free_mb < HEALTH_MIN_FREE_MB:
+                problems.append(f"작업 폴더({JOBS_DIR}) 남은 공간이 {free_mb}MB 입니다(최소 {HEALTH_MIN_FREE_MB}MB).")
+        except OSError as e:
+            problems.append(f"작업 폴더({JOBS_DIR})를 확인하지 못했습니다: {e}")
+        if JOBS_DIR.is_dir() and not os.access(JOBS_DIR, os.W_OK | os.X_OK):
+            problems.append(f"작업 폴더({JOBS_DIR})에 쓸 수 없습니다.")
+        return problems
 
     def snapshot(self) -> dict:
         with self.lock:
@@ -706,8 +723,11 @@ class Handler(BaseHTTPRequestHandler):
         q = parse_qs(u.query)
         assert RUNNER is not None
         if parts == ["api", "health"]:
-            return self._send_json(200, {"ok": True, "name": socket.gethostname(),
-                                         "llm": llm.describe(), **RUNNER.snapshot()})
+            problems = RUNNER.health_problems()
+            body = {"ok": not problems, "name": socket.gethostname(), "llm": llm.describe(), **RUNNER.snapshot()}
+            if problems:  # 컨테이너 healthcheck(curl -f)가 실패로 보게 503. 확장 옵션 화면은 error 를 그대로 보여 줌
+                body.update(error=" ".join(problems), problems=problems)
+            return self._send_json(503 if problems else 200, body)
         if not parts:
             return self._send_html(index_page(MEDIA_TOKEN), head)
         if len(parts) == 3 and parts[:2] == ["api", "jobs"] and JOB_ID_RE.match(parts[2]):

@@ -4,7 +4,7 @@
 <실행 방법 정리>
     python docker/fetch_models.py --what lipsync   립싱크: VidDub 2스텝, Wan2.1-VACE 1.3B, whisper-small
     python docker/fetch_models.py --what all       위 + 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo, 정렬 wav2vec2)·
-                                                   목소리(MOSS-TTS 4B)
+                                                   목소리(MOSS-TTS 4B)·dubsel 의미 검사(CometKiwi, HF_TOKEN·약관 동의 필요)
 
 
 <모델을 두는 곳 정리>
@@ -46,6 +46,8 @@ VIDDUB_MODELS = (
      {"model.safetensors": 966_995_080, "config.json": 1_967}, ["*.json", "merges.txt"]),
 )
 FRONT_PY = _env_or("DUBAPP_FRONT_PY", "/usr/local/bin/front-python")
+DUBSEL_PY = _env_or("DUBAPP_DUBSEL_PY", _env_or("DUBSEL_PY", "/usr/local/bin/dubsel-python"))
+DUBSEL_SERVICE_CFG = REPO_ROOT / "pipeline" / "dubsel" / "dubsel_service" / "integration" / "config" / "service.yaml"
 SEPARATOR_MODELS = _env_or("DUBAPP_SEPARATOR_MODELS", "/data/cache/audio-separator")
 _STRIP_SECRETS = ("ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENAI_API_KEY", "LANGSMITH_API_KEY")
 
@@ -205,6 +207,38 @@ def fetch_front_separator() -> None:
     subprocess.run([FRONT_PY, "-c", code], check=True, env=_sub_env(CUDA_VISIBLE_DEVICES=""))
 
 
+def fetch_dubsel_qe() -> None:
+    """dubsel 의 의미 검사 모델(CometKiwi, 설정 service.yaml 의 c4.model)과 그 인코더의 토크나이저·설정.
+    dubsel 환경의 파이썬으로 comet 이 찾는 Hugging Face 캐시에 받습니다. 약관 동의가 필요한 모델이라 HF_TOKEN 이 있어야 하고,
+    못 받아도 작업은 dubsel 을 건너뛰고 원래 번역으로 진행합니다."""
+    log("dubsel 의미 검사(CometKiwi) 확인/받는 중")
+    code = (
+        "import os, re, sys, yaml\n"
+        "from pathlib import Path\n"
+        "from huggingface_hub import snapshot_download\n"
+        f"name = yaml.safe_load(open({str(DUBSEL_SERVICE_CFG)!r}, encoding='utf-8'))['c4']['model']\n"
+        "def get(repo, pats=None):\n"
+        "    try:\n"
+        "        return snapshot_download(repo, allow_patterns=pats, local_files_only=True)\n"
+        "    except Exception:\n"
+        "        return snapshot_download(repo, allow_patterns=pats)\n"
+        "try:\n"
+        "    root = Path(snapshot_download(name, local_files_only=True))\n"
+        "except Exception:\n"
+        "    if not os.environ.get('HF_TOKEN'):\n"
+        "        print(f'[모델] CometKiwi({name}) 건너뜀: HF_TOKEN 이 없습니다(약관 동의한 계정의 토큰을 .env 에). "
+        "없으면 dubsel 은 건너뛰고 원래 번역으로 더빙합니다.', flush=True)\n"
+        "        sys.exit(0)\n"
+        "    root = Path(snapshot_download(name))\n"
+        "hp = root / 'hparams.yaml'\n"
+        "m = re.search(r'^pretrained_model:\\s*(\\S+)', hp.read_text(encoding='utf-8'), re.M) if hp.is_file() else None\n"
+        "if m:\n"
+        "    get(m.group(1), ['*.json', '*.model', 'tokenizer*'])\n"
+        "print(f'[모델] CometKiwi 있음: {name}' + (f' (인코더 {m.group(1)})' if m else ''), flush=True)\n"
+    )
+    subprocess.run([DUBSEL_PY, "-c", code], check=True, env=_sub_env(CUDA_VISIBLE_DEVICES=""))
+
+
 def main() -> int:
     def _on_term(_signum, _frame) -> None:
         raise SystemExit(143)
@@ -222,7 +256,7 @@ def main() -> int:
     args = ap.parse_args()
     steps = [fetch_viddub]
     if args.what == "all":
-        steps += [fetch_moss, fetch_front_asr, fetch_front_separator]
+        steps += [fetch_moss, fetch_front_asr, fetch_front_separator, fetch_dubsel_qe]
     ok = True
     try:
         for step in steps:

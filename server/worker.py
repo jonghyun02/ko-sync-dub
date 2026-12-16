@@ -19,6 +19,7 @@ import json
 import os
 import re
 import shutil
+import signal
 import subprocess
 import sys
 import threading
@@ -182,12 +183,63 @@ class Progress:
 
 # ---------------------------------------------------------------- 도우미
 
-def run_streaming(cmd: list[str], on_line=None, cwd: str | None = None, env: dict | None = None) -> int:
-    """하위 프로세스 출력을 로그로 흘리면서 줄마다 on_line 을 부릅니다."""
+TIMEOUT_RC = 124  # run_streaming 이 시간 초과로 끈 경우의 종료 코드(timeout(1) 과 같은 값)
+
+
+def _descendant_pids(root: int) -> list[int]:
+    """root 아래 모든 자손 프로세스 번호(/proc 의 부모 번호로 찾음). /proc 이 없으면 빈 목록."""
+    children: dict[int, list[int]] = {}
+    for d in Path("/proc").glob("[0-9]*"):
+        try:
+            stat = (d / "stat").read_bytes()
+            ppid = int(stat[stat.rfind(b")") + 2:].split()[1])
+        except (OSError, ValueError, IndexError):
+            continue
+        children.setdefault(ppid, []).append(int(d.name))
+    out, todo = [], [root]
+    while todo:
+        for c in children.get(todo.pop(), []):
+            out.append(c)
+            todo.append(c)
+    return out
+
+
+def _kill_proc_tree(proc: subprocess.Popen) -> None:
+    """proc 과 그 자손을 끕니다(dubsel 처럼 손자 프로세스를 띄우는 도구용). 실행기 자신의 프로세스 그룹은 건드리지 않습니다."""
+    kids = _descendant_pids(proc.pid)
+    try:
+        proc.kill()
+    except OSError:
+        pass
+    sig = getattr(signal, "SIGKILL", None)
+    for pid in kids if sig is not None else []:
+        try:
+            os.kill(pid, sig)
+        except OSError:
+            pass
+
+
+def run_streaming(cmd: list[str], on_line=None, cwd: str | None = None, env: dict | None = None,
+                  timeout: float | None = None) -> int:
+    """하위 프로세스 출력을 로그로 흘리면서 줄마다 on_line 을 부릅니다.
+    timeout(초)을 넘기면 프로세스와 그 자손을 끄고 TIMEOUT_RC 를 돌려줍니다."""
     proc = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
                             encoding="utf-8", errors="replace", cwd=cwd, env=env, bufsize=1)
     assert proc.stdout is not None
     finished = False
+    timed_out = threading.Event()
+    timer = None
+    if timeout:
+        def _expire() -> None:
+            if proc.poll() is not None:  # 마감과 거의 같은 때 스스로 끝났으면 그 결과를 씁니다
+                return
+            timed_out.set()
+            print(f"[시간 초과] {int(timeout)}초가 지나 하위 프로세스를 끕니다.", flush=True)
+            _kill_proc_tree(proc)
+
+        timer = threading.Timer(timeout, _expire)
+        timer.daemon = True
+        timer.start()
     try:
         for line in proc.stdout:
             print(line.rstrip(), flush=True)
@@ -198,6 +250,8 @@ def run_streaming(cmd: list[str], on_line=None, cwd: str | None = None, env: dic
                     pass
         finished = True
     finally:
+        if timer is not None:
+            timer.cancel()
         proc.stdout.close()
         if not finished and proc.poll() is None:
             proc.terminate()
@@ -209,7 +263,8 @@ def run_streaming(cmd: list[str], on_line=None, cwd: str | None = None, env: dic
                     proc.wait(timeout=5)
                 except subprocess.TimeoutExpired:
                     pass
-    return proc.wait()
+    rc = proc.wait()
+    return TIMEOUT_RC if timed_out.is_set() and rc != 0 else rc
 
 
 def ffprobe_json(path: Path) -> dict:
@@ -536,8 +591,44 @@ def stage_dubsel(work: Path, st: dict, prog: Progress) -> None:
 
     pipeline/dubsel_bridge.py 의 prepare(대본·받아쓰기 → work/s3b_dubsel/ 의 01·refs·04) → dubsel 환경에서
     run_dubsel.py(→ 05_script_final.json) → apply(05 덩어리 → manifest_translate.json) 순서입니다. 목소리는 1단계의
-    RoFormer 목소리를 씁니다. 원래 줄 단위 대본은 manifest_translate_seg.json 에 남습니다."""
-    from config import DUBSEL_PY, DUBSEL_SCRIPT, DUBSEL_SERVICE_DIR, dubsel_missing
+    htdemucs 목소리를 씁니다. 원래 줄 단위 대본은 manifest_translate_seg.json 에 남습니다.
+
+    dubsel 은 길이를 다듬는 단계라, 실패하면(환경·키 없음, Gemini·CometKiwi 오류, 시간 초과) 작업을 멈추지 않고
+    원래 줄 단위 번역으로 목소리를 만들며 경고를 남깁니다(DUBAPP_DUBSEL_REQUIRED=1 이면 예전처럼 멈춤)."""
+    from config import DUBSEL_REQUIRED
+
+    warnings = st.setdefault("warnings", {})
+    warnings.pop("dubsel", None)  # 지난 실행의 경고는 이번 결과로 다시 정합니다
+    st.pop("dubsel_skipped", None)
+    try:
+        st["dubsel_lines"] = _run_dubsel(work, st, prog)
+    except Exception as e:  # noqa: BLE001  (실행 파일 오류 등 무엇이든. 취소(SystemExit)는 Exception 이 아니라 그대로 나감)
+        if DUBSEL_REQUIRED:
+            raise
+        _dubsel_fallback(work, st, prog, str(e) if isinstance(e, StageError) else f"{type(e).__name__}: {e}")
+
+
+def _dubsel_fallback(work: Path, st: dict, prog: Progress, reason: str) -> None:
+    """dubsel 이 실패했을 때: 줄 단위 번역 대본을 manifest_translate.json 에 되돌려 두고 경고를 남깁니다."""
+    from pipeline import dubsel_bridge as bridge
+
+    try:
+        cur = load_manifest(work, "translate")
+        if any("dubsel" in r for r in cur):  # 예전 실행이 이미 덩어리 대본을 넣어 두었으면 원래 줄 대본으로
+            write_json_atomic(work / "manifest_translate.json", {"segments": bridge._source_manifest(work)})
+    except Exception as e:  # noqa: BLE001
+        raise StageError(f"{reason} — 원래 번역으로 되돌리지도 못했습니다: {e}"[:500]) from e
+    msg = f"길이 맞추기(dubsel)를 건너뛰고 원래 번역으로 목소리를 만들었어요: {reason}"[:300]
+    print(f"[경고] {msg}", flush=True)
+    st["dubsel_skipped"] = reason[:500]
+    st.setdefault("warnings", {})["dubsel"] = msg
+    st.pop("dubsel_lines", None)
+    prog.update(1.0, "dubsel 건너뜀 · 원래 번역으로 계속")
+
+
+def _run_dubsel(work: Path, st: dict, prog: Progress) -> int:
+    """prepare → run_dubsel.py → apply. 실패하면 StageError. 돌려주는 값은 TTS 줄 수."""
+    from config import DUBSEL_PY, DUBSEL_SCRIPT, DUBSEL_SERVICE_DIR, DUBSEL_TIMEOUT_SEC, dubsel_missing
     from pipeline import dubsel_bridge as bridge
 
     lack = dubsel_missing()
@@ -565,7 +656,9 @@ def stage_dubsel(work: Path, st: dict, prog: Progress) -> None:
     cmd = [str(DUBSEL_PY), "-X", "utf8", "-u", str(DUBSEL_SCRIPT), "--clip-dir", str(clip),
            "--fixed-time", time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())]
     env["RUNS_DIR"] = str(clip / "runs")
-    rc = run_streaming(cmd, cwd=str(DUBSEL_SERVICE_DIR), env=env)
+    rc = run_streaming(cmd, cwd=str(DUBSEL_SERVICE_DIR), env=env, timeout=DUBSEL_TIMEOUT_SEC)
+    if rc == TIMEOUT_RC:
+        raise StageError(f"dubsel 이 {DUBSEL_TIMEOUT_SEC}초 안에 끝나지 않았습니다(Gemini·CometKiwi 응답 확인).")
     if rc != 0:
         raise StageError(f"dubsel 이 실패했습니다(exit {rc}). {clip} 의 contract_report_*.json·dubsel/*.log 를 확인하세요.")
 
@@ -574,7 +667,7 @@ def stage_dubsel(work: Path, st: dict, prog: Progress) -> None:
         rows = bridge.apply(work)
     except Exception as e:  # noqa: BLE001  (어떤 실패든 사용자에게 보여 줄 문장으로)
         raise StageError(f"dubsel 결과를 대본에 넣지 못했습니다: {e}"[:500]) from e
-    st["dubsel_lines"] = len(rows)
+    return len(rows)
 
 
 def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
