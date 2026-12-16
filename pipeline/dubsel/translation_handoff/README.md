@@ -1,6 +1,6 @@
 > 저장소 안 위치: 팀 계약서는 `pipeline/dubsel/CONTRACT.md`(아래 본문의 `CONTRACT_팀계약서.md` 와 같은 내용). 본문의 `clips/` 예시 폴더는 저장소에 없음 — 필요하면 통합 담당에게 요청.
 > 칸 정보 파일 규격: `pipeline/dubsel/dubsel_service/integration/contracts/01_asr_slot.v1.schema.json`.
-> 칸 정보는 `pipeline/dubsel/dubsel_service/integration/make_slot.py`로 만듦.
+> 칸 정보는 `pipeline/dubsel/dubsel_service/integration/make_slot.py`로 만듦. 팀 서버에서는 `make_slot.py --whisperx work/s2_asr/whisperx.json --vocals work/s1_preprocess/roformer/vocals.wav --out work/s2_asr/01_asr_slot.json` (wav 표본율은 상관없음, 내부에서 16k로 바꿈)
 
 # 1차 번역 담당 전달 폴더 — 먼저 읽어 주세요
 
