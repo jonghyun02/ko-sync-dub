@@ -33,8 +33,6 @@ def view(job_dir: Path) -> dict:
                            "script": None, "ready": ready}
     if script is None:
         return out
-    from pipeline.translate import count_ko_syllables
-
     start = float(job.get("start") or 0)
     lines = []
     for s in script:
@@ -42,7 +40,6 @@ def view(job_dir: Path) -> dict:
         lines.append({
             "n": s["segment_id"], "t": round(start + float(s.get("start_sec") or 0), 2),
             "end": round(start + float(s.get("end_sec") or 0), 2), "en": s.get("source_en", ""), "ko": ko,
-            "syllables": count_ko_syllables(ko), "target": s.get("target_ko_syllables"),
         })
     out["script"] = lines
     return out
