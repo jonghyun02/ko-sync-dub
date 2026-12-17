@@ -479,11 +479,42 @@ def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
     if not manifest or not ref.is_file():
         raise StageError("받아쓰기 결과(s2_asr/asr.json)나 참고 목소리가 없습니다. 로그를 확인하세요.")
     st["asr_engine"] = res.get("engine")
+    if os.environ.get("DUB_TWO_SPEAKER", "").strip() == "1":  # 실험 기능(기본 꺼짐): 꺼져 있으면 이 경로를 타지 않음
+        manifest = two_speaker(work, st, manifest, device)
     save_manifest(work, "asr", manifest)
     st["ref_wav"] = str(ref)
     st["segments"] = len(manifest)
     prog.update(0.9, "칸 정보(말한 시간·쉼 자리·음절 수) 만드는 중")
     make_slot(work, st)
+
+
+def two_speaker(work: Path, st: dict, manifest: list, device: str) -> list:
+    """(실험, DUB_TWO_SPEAKER=1 일 때만) 줄마다 speaker_id 를 SPEAKER_00/01 로 붙입니다(pipeline/two_speaker.py, 앞단 환경).
+    DUB_SPEAKER_MAP=<json> 이 있으면 화자 나누기 대신 그 표를 씁니다. 실패하면 경고만 남기고 원래 줄(SPEAKER_00)로 계속합니다."""
+    from config import PIPELINE_DIR
+
+    tmp = work / "s2_asr" / "two_speaker_manifest.json"
+    st.setdefault("warnings", {}).pop("two_speaker", None)
+    try:
+        for p in (tmp, tmp.with_name(tmp.name + ".bak")):
+            p.unlink(missing_ok=True)
+        write_json_atomic(tmp, {"segments": manifest})
+        spk_map = os.environ.get("DUB_SPEAKER_MAP", "").strip()
+        args = ["--manifest", str(tmp.resolve())]
+        if spk_map:
+            args += ["--map", str(Path(spk_map).resolve())]
+        else:
+            args += ["--vocals", str(Path(st["vocals_wav"]).resolve()), "--num-speakers", "2"]
+        run_front(PIPELINE_DIR / "two_speaker.py", args, device, "2인 화자 붙이기")
+        new = (read_json(tmp) or {}).get("segments")
+        if not isinstance(new, list) or len(new) != len(manifest):
+            raise RuntimeError("결과 줄 수가 받아쓰기 줄 수와 다릅니다.")
+        return new
+    except Exception as e:  # noqa: BLE001  (실험 기능이라 어떤 실패든 작업을 멈추지 않음)
+        msg = f"2인 화자 붙이기 실패 → 한 화자(SPEAKER_00)로 계속합니다: {e}"[:500]
+        print(f"[경고] {msg}", flush=True)
+        st["warnings"]["two_speaker"] = msg
+        return manifest
 
 
 def dubsel_vocals(st: dict) -> str:

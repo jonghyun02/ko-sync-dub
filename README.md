@@ -97,6 +97,12 @@ docker compose down       # 끄기(결과 영상과 받은 모델은 남음)
 [VidDub 라이선스](pipeline/lipsync/viddub/LICENSE)에 따라 개인·연구 용도로 사용한다.
 제3자에게 원격으로 추론 기능을 제공하려면 별도의 서면 허가가 필요하다.
 
+### 2인 화자(실험, 기본 꺼짐)
+
+- 켜는 법: `.env` 에 `DUB_TWO_SPEAKER=1`(받아쓰기 뒤 [pyannote community-1](https://huggingface.co/pyannote/speaker-diarization-community-1)로 줄마다 SPEAKER_00/01, `HF_TOKEN` 필요). 수동 표는 `DUB_SPEAKER_MAP=<json>`(`pipeline/two_speaker.py --make-template` 으로 생성).
+- 끝난 작업: `pipeline/two_speaker.py --manifest <작업>/work/manifest_translate.json --vocals <분리 목소리>` 뒤 `worker.py --job-dir <작업> --from tts`(번역 다시 안 함).
+- 한계: 한 줄 안 화자 전환은 나누지 않음, 화자 나누기가 틀리면 그 줄 목소리가 바뀜, 입모양은 1인 전용이라 끄고 씀.
+
 ## 구현 상태
 
 - 환경은 torch 판이 달라 다섯으로 나뉜다: 서버·번역·섞기(dub), 분리·전사(front, torch 2.8, `docker/conda/front-requirements.txt`), 덩어리 나누기(dubsel, Python 3.10, `docker/conda/dubsel-requirements.txt`), 목소리(moss, `docker/conda/moss-requirements.txt`), 립싱크(viddub, torch 2.7). 실행기는 단계마다 그 환경의 파이썬을 따로 띄운다.
