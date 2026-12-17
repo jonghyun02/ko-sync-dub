@@ -82,8 +82,8 @@ docker compose logs -f dub
 
 처음 실행할 때는 모델을 모두 받기까지 1시간 가까이 걸릴 수 있습니다. 그동안 `docker compose ps`에는 `starting`으로 표시됩니다.
 
-7. 크롬에서 `chrome://extensions`를 열고 오른쪽 위의 **개발자 모드**를 켜세요. **압축해제된 확장 프로그램을 로드합니다**를 누르고 저장소의 `extension` 폴더를 선택해 주세요.
-8. 유튜브 영상 오른쪽 아래의 **한국어 더빙** 버튼을 눌러 사이드 패널을 여세요. 구간과 입모양 동기화 여부를 선택한 뒤 가운데 마이크 버튼을 눌러 주세요.
+- 크롬에서 `chrome://extensions`를 열고 오른쪽 위의 **개발자 모드**를 켜세요. **압축해제된 확장 프로그램을 로드합니다**를 누르고 저장소의 `extension` 폴더를 선택해 주세요.
+- 유튜브 영상 오른쪽 아래의 **한국어 더빙** 버튼을 눌러 사이드 패널을 여세요. 구간과 입모양 동기화 여부를 선택한 뒤 가운데 마이크 버튼을 눌러 주세요.
 
 ### 다음에 실행할 때
 
@@ -100,21 +100,6 @@ docker compose down       # 서버를 종료합니다. 결과 영상과 내려�
 그 밖의 문제 해결 방법과 명령어는 [Docker 문서](docker/README.md)를 참고해 주세요.
 
 사용법과 서버 구조는 [서버 문서](server/README.md)에서, 크롬 확장 프로그램에 관한 내용은 [확장 프로그램 문서](extension/README.md)에서 확인하실 수 있습니다.
-
-### 립싱크(VidDub)
-
-입모양 동기화를 켜면 서버가 [VidDub](https://github.com/LAW1223/VidDub) 2스텝 모델로 입모양을 합성합니다. Docker 이미지를 빌드할 때 지정된 커밋을 받아
-`pipeline/lipsync/viddub/ko-sync-dub.patch`를 적용합니다. 한 사람이 말하는 영상을 기준으로 하며 여러 화자의 대사를 구분하지 않습니다.
-[VidDub 라이선스](pipeline/lipsync/viddub/LICENSE)에 따라 개인·연구 용도로 사용해 주세요.
-제3자에게 원격으로 추론 기능을 제공하려면 별도의 서면 허가가 필요합니다.
-
-## 구현 상태
-
-- 단계마다 필요한 torch 버전이 달라 conda 환경을 다섯 개로 나눴습니다. 서버·번역·믹싱(dub), 분리·전사(front, torch 2.8, `docker/conda/front-requirements.txt`), 덩어리 나누기(dubsel, Python 3.10, `docker/conda/dubsel-requirements.txt`), 음성 합성(moss, `docker/conda/moss-requirements.txt`), 립싱크(viddub, torch 2.7)로 구성됩니다. 작업 실행기는 각 단계에 맞는 환경에서 Python을 별도로 실행합니다.
-- 전사에는 WhisperX large-v3-turbo와 낱말 단위 정렬을 사용합니다. 대본이 표시되기까지의 대기 시간을 줄이기 위해 large-v3에서 turbo로 변경했습니다. turbo는 디코더만 32층에서 4층으로 줄였으며 인코더와 정렬 방식은 동일합니다. 변경 전 영상 20개의 공식 자막을 기준으로 측정한 낱말 오류율은 WhisperX large-v3가 5.19%, 유튜브 자동 자막이 7.88%, 기존 faster-whisper turbo가 7.80%였습니다. WhisperX와 turbo를 조합한 결과는 아직 측정하지 않았습니다. 측정 당시와 동일하게 전사에는 분리 전 원본 음성을 사용하며, 참고 음성은 분리한 목소리에서 추출합니다. 낱말 단위 정렬을 생략하면 문장별 시각 정보가 없어 전체 문장의 절반 이상에서 목표 음절 수가 25% 넘게 달라집니다.
-- 음성 분리에는 Mel-Band RoFormer(Kim 보컬 모델, audio-separator)를 사용합니다. 전사 정확도를 높이는 데는 음성 분리가 필요하지 않았지만, 배경음 믹싱과 MOSS의 참고 음성 추출에 필요합니다. dubsel의 설정값은 htdemucs로 분리한 목소리를 기준으로 하므로 dubsel에 입력할 목소리만 htdemucs로 한 번 더 추출합니다.
-- dubsel(`pipeline/dubsel/`)은 팀원이 만든 모듈을 그대로 사용합니다. `pipeline/dubsel_bridge.py`를 통해 파일로만 데이터를 주고받습니다. 서버에서 사용하지 않는 입력단과 통합 실행기는 제외했습니다.
-- dubsel은 발화 길이를 조정하는 단계입니다. 이 단계가 실패하거나 제한 시간(`DUBAPP_DUBSEL_TIMEOUT`, 기본 1,800초)을 넘기면 경고를 남기고 원래 번역문으로 더빙을 계속합니다. 이때 작업을 중단하려면 `.env`에 `DUBAPP_DUBSEL_REQUIRED=1`을 설정해 주세요.
 
 ## 한계
 
