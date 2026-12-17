@@ -5,7 +5,7 @@
 #   front       파이썬 3.11, torch 2.8 cu128: 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo + 낱말 정렬)
 #   dubsel      파이썬 3.10, torch 2.9 cu128, numpy 1.26: 발화 덩어리 나누기(dubsel, Gemini·CometKiwi)
 #   moss        파이썬 3.12, torch 2.9.1 cu128, transformers 5.0: 목소리 합성(MOSS-TTS 4B)
-#   viddub      파이썬 3.11, torch 2.7.1 cu126: 입모양 합성(VidDub 2스텝)
+#   viddub      파이썬 3.11, torch 2.7.1 cu128: 입모양 합성(VidDub 2스텝)
 #   diar        파이썬 3.12, torch 2.9.1 cu128, NeMo Speech 고정 커밋: 화자 분리(Nemotron 3 Diarization)
 # 대상(target) full: GPU 로 더빙 전체(compose 의 dub 서비스)
 # 레이어 순서: 오래 걸리고 잘 안 바뀌는 것(시스템 패키지, conda 환경) 먼저, 자주 바뀌는 것은 뒤에.

@@ -1,6 +1,6 @@
 #!/bin/sh
 # viddub conda 환경의 파이썬(서버가 DUBAPP_VIDDUB_PY 로 부름: VidDub 의 scripts/infer_shots.py).
-# 이 환경(torch 2.7.1 cu126)의 nvidia 라이브러리 경로를 앞에 붙이고 다른 conda 환경 경로만 제거합니다.
+# 이 환경(torch 2.7.1 cu128)의 nvidia 라이브러리 경로를 앞에 붙이고 다른 conda 환경 경로만 제거합니다.
 ENV_DIR=/opt/conda/envs/viddub
 LIBS=""
 for d in "$ENV_DIR"/lib/python*/site-packages/nvidia/*/lib; do
