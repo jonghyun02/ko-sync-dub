@@ -16,7 +16,7 @@
 | `front` | 3.11 | 2.8.0 cu128 | 분리(Mel-Band RoFormer)·받아쓰기(WhisperX) | `docker/conda/front.yml` |
 | `dubsel` | 3.10 | 2.9.0 cu128 | 발화 덩어리 나누기(dubsel: Gemini·CometKiwi, numpy 2 미만) | `docker/conda/dubsel.yml` |
 | `moss` | 3.12 | 2.9.1 cu128 | 목소리 합성(MOSS-TTS 4B) | `docker/conda/moss.yml` |
-| `viddub` | 3.11 | 2.7.1 cu126 | 입모양 합성(VidDub 2스텝) | `docker/conda/viddub.yml` |
+| `viddub` | 3.11 | 2.7.1 cu128 | 입모양 합성(VidDub 2스텝) | `docker/conda/viddub.yml` |
 
 주요 패키지 판은 개발 PC 에서 실제로 돌린 가상환경 기준으로 고정했다(`*-requirements.txt`). `viddub` 은 VidDub 의 requirements.txt 를 리눅스 기준으로 푼 전체 버전을, `dub` 은 `yt-dlp[default]` extras 를 제외한 전체 버전을, `front`·`moss` 는 핵심 패키지 버전을, `dubsel` 은 `dubsel_service/requirements/` 목록을 깔아 나온 판을 지정한다.
 
