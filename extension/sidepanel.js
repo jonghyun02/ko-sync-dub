@@ -338,13 +338,12 @@ function renderScript(v) {
   if (key === P.scriptKey) return;  // 그대로면 다시 그리지 않음(스크롤 유지)
   P.scriptKey = key;
   $('script').replaceChildren(...v.script.map((line) => {
-    const far = line.target && (line.syllables < line.target * 0.5 || line.syllables > line.target * 1.5);
     const seek = () => { if (!noTab) toTab({ type: 'ksd-seek', t: line.t }); };
     const props = {
       class: noTab ? 'no-tab' : '',
       title: noTab
-        ? `${line.syllables}음절 (알맞은 길이 ${line.target ?? '?'}음절) · 원래 영상 탭이 닫혀 있어요`
-        : `${line.syllables}음절 (알맞은 길이 ${line.target ?? '?'}음절) · 누르면 영상이 이 위치로 갑니다`,
+        ? '원래 영상 탭이 닫혀 있어요'
+        : '누르면 영상이 이 위치로 갑니다',
     };
     if (!noTab) {
       props.tabindex = '0';
@@ -360,7 +359,7 @@ function renderScript(v) {
     return h('li', props,
       h('span', { class: 'n', text: String(line.n) }),
       h('div', { class: 'en' }, h('span', { class: 't', text: fmt(line.t) }), line.en),
-      h('div', { class: 'ko' }, line.ko, h('span', { class: `syl${far ? ' far' : ''}`, text: `${line.syllables}/${line.target ?? '?'}` })));
+      h('div', { class: 'ko' }, line.ko));
   }));
 }
 

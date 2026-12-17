@@ -44,5 +44,5 @@ MIX_MAX_SPEED_CLAMP = 1.10
 MIX_MIN_INTER_SEGMENT_PAUSE_SEC = 0.20
 MIX_MAX_HEADROOM_BORROW_SEC = 1.20
 
-# 한국어 발화 음절 세기(pipeline/translate 의 count_ko_syllables): 영어 약어를 읽는 음절 수
+# 번역에서 허용하는 영어 약어와 읽는 음절 수(pipeline/translate/translator.py)
 ACRONYM_SYL = {"AI": 2, "LLM": 3, "GPU": 3, "CPU": 3, "VRAM": 3, "API": 3}

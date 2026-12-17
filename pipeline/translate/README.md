@@ -22,7 +22,7 @@
 
 ```
 pipeline/translate/
-├── __init__.py                  # 대본 보기의 음절 수 세기 (count_ko_syllables)
+├── __init__.py                  # 패키지 표시
 ├── translator.py                # 번역단 + 검사단 (run, Claude, TranslateError)
 └── prompts/
     ├── english/                 # 원문이 영어일 때
