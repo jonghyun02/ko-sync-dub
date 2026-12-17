@@ -1,5 +1,5 @@
 diff --git a/README.md b/README.md
-index 016c600..efdb864 100644
+index 016c600..54a20e8 100644
 --- a/README.md
 +++ b/README.md
 @@ -206,7 +206,17 @@ folds while wrapping the chin arc so more of the source cheeks and skin texture
@@ -21,7 +21,7 @@ index 016c600..efdb864 100644
  a brief transition blur, `--lead-in-seconds` and `--lead-out-seconds` (e.g.
  `0.5`) prepend/append silence with held edge frames during inference and trim
  them back out so the final video keeps the original length and audio sync.
-@@ -214,6 +224,41 @@ them back out so the final video keeps the original length and audio sync.
+@@ -214,6 +224,42 @@ them back out so the final video keeps the original length and audio sync.
  The released full-context model fixes inference to two denoising steps.
  Incompatible architecture overrides are rejected.
  
@@ -40,9 +40,10 @@ index 016c600..efdb864 100644
 +Shots shorter than 81 frames are edge-padded with silent audio and trimmed to their
 +exact duration.
 +
-+The edit mask is rebuilt for every 81-frame window, as in training, instead of being
-+shared by all frames. One close-up or one badly tracked cut therefore cannot open the
-+mask onto clothes elsewhere in the video. The reference is the widest-open frame of the
++Each 81-frame window takes its edit mask from its own neighbourhood in the shot (128
++frames on either side), not from all frames. One close-up or one badly tracked cut
++therefore cannot open the mask onto clothes elsewhere in the video, while the mouth keeps
++room to move. The reference is the widest-open frame of the
 +shot, or the widest-open frame with a similar head turn when that one faces the other way.
 +
 +The result is cut out along the path outside both the original and the generated jaw
@@ -408,10 +409,10 @@ index 0000000..5ba3ec8
 +        self.assertFalse(part[:3*640].any() or part[-4*640:].any())
 diff --git a/tests/test_shot_windows.py b/tests/test_shot_windows.py
 new file mode 100644
-index 0000000..73d3fda
+index 0000000..2250fba
 --- /dev/null
 +++ b/tests/test_shot_windows.py
-@@ -0,0 +1,138 @@
+@@ -0,0 +1,145 @@
 +import unittest
 +from unittest.mock import patch
 +
@@ -481,13 +482,20 @@ index 0000000..73d3fda
 +            self.assertEqual(calls, list(range(len(calls))))
 +
 +    def test_one_closeup_does_not_widen_other_windows(self):
-+        n = 81+64*3
++        n = 81+64*6
 +        size = np.where(np.arange(n) < 60, 190., 80.)
 +        lm = np.stack([head(s, (240, 170)) for s in size])
 +        _, report = run(Source(n), lm, lambda clip, audio, **kw: clip['frames'].copy())
 +        track = w.Tracking(lm, 360, 480)
 +        shared = float((track.mask(0, n)[0] > 127).mean())
-+        self.assertLess(max(report['mask_area'][1:]), .75*shared)
++        # Windows start every 64 frames. From the fourth on, the close-up is out of reach.
++        self.assertLess(max(report['mask_area'][3:]), .75*shared)
++
++    def test_eight_second_shot_shares_one_mask(self):
++        n = 209
++        lm = np.stack([head(120, (240+40*np.sin(i/30), 170)) for i in range(n)])
++        _, report = run(Source(n), lm, lambda clip, audio, **kw: clip['frames'].copy())
++        self.assertEqual(len(set(report['mask_area'])), 1)
 +
 +    def test_lost_face_returns_source(self):
 +        source, n = Source(209), 209
@@ -1168,14 +1176,16 @@ index 0000000..41a3470
 +    return out
 diff --git a/viddub/full_context/shot_windows.py b/viddub/full_context/shot_windows.py
 new file mode 100644
-index 0000000..91b9c94
+index 0000000..dd67a5d
 --- /dev/null
 +++ b/viddub/full_context/shot_windows.py
-@@ -0,0 +1,177 @@
+@@ -0,0 +1,180 @@
 +"""Render one shot with a mask and reference chosen for each 81-frame window.
 +
-+Training cuts a mask from every 81-frame clip. Long-video inference shared one mask over
-+all frames, so a single close-up or a smoothed cut opened it onto clothes and background.
++Long-video inference shared one mask over all frames, so a single close-up or a smoothed
++cut opened it onto clothes and background. Here a window's mask covers its neighbourhood of
++the same shot only. A mask cut from the 81 frames alone also removed the damage, but left
++the mouth less room to move and lowered lip-sync confidence.
 +Tracking, cropping, sampling and color correction are upstream's own functions.
 +"""
 +import cv2
@@ -1184,6 +1194,7 @@ index 0000000..91b9c94
 +from . import inference as v
 +
 +MIN_RUN = 5
++MASK_MARGIN = 128           # frames on either side of a window that share its mask
 +
 +
 +def drop_short_runs(lm, minimum=MIN_RUN):
@@ -1314,7 +1325,7 @@ index 0000000..91b9c94
 +        crops = np.stack([track.crop(f, a+k) for k, f in enumerate(frames)])
 +        generated, weight, detail = crops.copy(), np.zeros((v.SIZE, v.SIZE), np.float32), ', skipped (no face)'
 +        if valid[a:b].any():
-+            mask, alpha = track.mask(a, b)
++            mask, alpha = track.mask(max(0, a - MASK_MARGIN), min(len(index), b + MASK_MARGIN))
 +            hard = mask > 127
 +            ref = pick_reference(opening, turn, a, b)
 +            info['mask_area'].append(round(float(hard.mean()), 4))
