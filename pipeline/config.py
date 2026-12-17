@@ -41,8 +41,9 @@ MIX_BGM_VOLUME = 0.85
 MIX_VOCAL_VOLUME = 1.15
 MIX_TARGET_RMS_DB = -18.0
 MIX_MAX_SPEED_CLAMP = 1.10
+MIX_OVERFLOW_SPEED_CLAMP = 1.35  # 그대로 두면 끝부분이 잘릴 때만 쓰는 배속 상한
 MIX_MIN_INTER_SEGMENT_PAUSE_SEC = 0.20
 MIX_MAX_HEADROOM_BORROW_SEC = 1.20
 
-# 한국어 발화 음절 세기(pipeline/translate 의 count_ko_syllables): 영어 약어를 읽는 음절 수
+# 번역에서 허용하는 영어 약어와 읽는 음절 수(pipeline/translate/translator.py)
 ACRONYM_SYL = {"AI": 2, "LLM": 3, "GPU": 3, "CPU": 3, "VRAM": 3, "API": 3}
