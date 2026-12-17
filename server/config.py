@@ -117,6 +117,73 @@ SLOT_SCRIPT = PIPELINE_DIR / "dubsel" / "dubsel_service" / "integration" / "make
 SEPARATOR_MODEL_DIR = _repo_path(_env_str("DUBAPP_SEPARATOR_MODELS", str(REPO_DIR / "models" / "audio-separator")))
 
 
+# 화자 분리(main-nemon 판): NVIDIA Nemotron 3 Diarization 을 conda 환경 diar(Python 3.12 + NeMo Speech 고정 커밋)의
+# 파이썬으로 띄웁니다(pipeline/diarize.py). 받아쓰기 단계 안에서 받아쓰기 전에 돌고, 결과는 받아쓰기가 줄마다 화자를 붙이는 데 씁니다.
+# DUBAPP_DIARIZE=0 이면 예전처럼 한 사람(SPEAKER_00)으로 봅니다. DUBAPP_DIAR_AUDIO 는 화자 분리에 넣을 소리
+# (roformer: 분리한 목소리, 기본 / raw: 분리 전 원본).
+DIARIZE = _env_str("DUBAPP_DIARIZE", "1").lower() in ("1", "true", "yes", "on")
+DIAR_PY = _repo_path_preserve_symlink(_env_str("DUBAPP_DIAR_PY", "/usr/local/bin/diar-python"))
+DIAR_SCRIPT = PIPELINE_DIR / "diarize.py"
+DIAR_AUDIO = _env_str("DUBAPP_DIAR_AUDIO", "roformer").lower()
+if DIAR_AUDIO not in ("roformer", "raw"):
+    DIAR_AUDIO = "roformer"
+DIAR_MAX_SPEAKERS = _env_int("DUBAPP_DIAR_MAX_SPEAKERS", 2, min_val=1)
+
+
+def diar_model() -> str:
+    """화자 분리 모델: DUBAPP_DIAR_MODEL(HF 이름이나 .nemo 경로) > 받아 둔 고정 판 .nemo(모델 폴더/diar) > HF 이름."""
+    from pipeline.config import DIAR_MODEL, DIAR_NEMO_FILE, DIAR_REVISION
+
+    env = _env_str("DUBAPP_DIAR_MODEL", "")
+    if env:
+        return env
+    local = MODELS_DIR / "diar" / DIAR_REVISION[:12] / DIAR_NEMO_FILE
+    return str(local) if local.is_file() else DIAR_MODEL  # HF 이름이면 diarize.py 가 고정 판을 받아 씁니다
+
+
+def diar_missing() -> list[str]:
+    """화자 분리에 필요한데 없는 것(DIARIZE 가 켜져 있을 때만 검사)."""
+    if not DIARIZE:
+        return []
+    need = {"화자 분리 환경 파이썬": DIAR_PY, "화자 분리 도구": DIAR_SCRIPT}
+    return [f"{name}: {path}" for name, path in need.items() if not Path(path).exists()]
+
+
+def diar_signature() -> dict:
+    """작업 결과가 어떤 화자 설정으로 만들어졌는지. 바뀌면 받아쓰기부터 다시 돌립니다(server/worker.py)."""
+    from pipeline.config import DIAR_ASSIGN_VERSION, DIAR_MODEL, DIAR_NEMO_COMMIT, DIAR_REVISION
+
+    if not DIARIZE:
+        return {"enabled": False}
+    model = _env_str("DUBAPP_DIAR_MODEL", "")
+    if model and Path(model).is_file():  # 직접 준 .nemo 는 파일 크기·수정 시각까지 넣어 바뀌면 알아챕니다
+        stt = Path(model).stat()
+        model = f"{model}|{stt.st_size}|{int(stt.st_mtime)}"
+    return {"enabled": True, "model": model or f"{DIAR_MODEL}@{DIAR_REVISION[:12]}", "nemo": DIAR_NEMO_COMMIT[:12],
+            "audio": DIAR_AUDIO,
+            "max_speakers": DIAR_MAX_SPEAKERS, "assign_version": DIAR_ASSIGN_VERSION}
+
+
+def diar_restart_from(st: dict) -> str:
+    """화자 설정이 바뀐 작업을 다시 시작할 단계. 받아쓰기부터가 기본이지만, 분리 결과(dubsel 용 목소리 포함)가 없으면
+    분리부터, 받은 영상도 없으면 받기부터."""
+    done = st.get("done") or []
+
+    def _ok(key: str) -> bool:
+        return bool(st.get(key)) and Path(str(st[key])).is_file()
+
+    if "separate" in done and all(_ok(k) for k in ("vocals_wav", "bgm_wav", "dubsel_vocals_wav", "raw_44k_wav")):
+        return "asr"
+    return "separate" if "download" in done and _ok("input_video") else "download"
+
+
+def diar_stale(st: dict) -> bool:
+    """이 작업 상태가 지금 화자 설정으로 만든 받아쓰기 결과가 아니면 True(상태 파일이 없거나 깨진 경우 포함)."""
+    if "asr" not in (st.get("done") or []):
+        return True
+    return (st.get("diarization") or {"enabled": False}) != diar_signature()
+
+
 def front_missing() -> list[str]:
     """분리·받아쓰기에 필요한데 없는 것(없으면 그 단계에서 멈춤)."""
     need = {"앞단 환경 파이썬": FRONT_PY, "분리 도구": SEPARATE_SCRIPT, "받아쓰기 도구": ASR_SCRIPT,

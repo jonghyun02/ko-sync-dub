@@ -356,6 +356,14 @@ class JobRunner:
         job_id = job_id_for(vid, start, end)
         job_dir = JOBS_DIR / job_id
         res_path = job_dir / result_name(lipsync)
+        if not force and (res_path.is_file() or (job_dir / result_name(not lipsync)).is_file()):
+            # 결과 영상이 있어도 지금 화자 설정(화자 분리 켬/끔·모델 판·규칙 판)으로 만든 것이 아니거나 상태 파일이
+            # 없거나 깨졌으면 그대로 돌려주지 않고 다시 만듭니다
+            from config import diar_restart_from, diar_stale
+
+            old_st = read_json(job_dir / "state.json") or {}
+            if diar_stale(old_st):
+                force, from_stage = True, diar_restart_from(old_st)
 
         # force 재실행 시 파일이 재생 중이면 락 밖에서 0.1초씩 쉬되, 실제 unlink 와 큐 등록은 반드시 락 안에서 원자적으로 수행합니다
         for attempt in range(11):

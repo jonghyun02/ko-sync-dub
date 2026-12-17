@@ -28,6 +28,21 @@ ASR_MODEL = "large-v3-turbo"   # faster-whisper 가 mobiuslabsgmbh/faster-whispe
 ASR_LANGUAGE = "en"
 ASR_BATCH = 16
 
+# 화자 분리(diar 환경, pipeline/diarize.py): NVIDIA Nemotron 3 Diarization. 모델은 최대 8명을 내지만 이 판은 영어 영상·
+# 최대 2명을 대상으로 하므로 낱말과 맞춘 뒤 pipeline/speakers.py 가 많아야 DIAR_MAX_SPEAKERS 명만 남깁니다
+DIAR_MODEL = "nvidia/Nemotron-3-Diarization"
+# 받는 판을 고정합니다(2026-11-10 판). docker/fetch_models.py 가 이 판의 .nemo 를 DIAR_NEMO_FILE 이름으로 받아 둡니다
+DIAR_REVISION = "52a432672732425e4c19765b9fec9b5810e6f4ba"
+DIAR_NEMO_FILE = "Nemotron-3-Diarization.nemo"
+# diar 환경에 설치하는 NeMo Speech 커밋(docker/conda/diar-requirements.txt 와 같게 유지)
+DIAR_NEMO_COMMIT = "1c6881fb35a8ee773dc7864460873b3ae83aa5be"
+DIAR_MAX_SPEAKERS = 2
+# 모델 카드의 오프라인 설정(80ms 프레임 단위, 입력 버퍼 (340+40) x 80ms = 30.4초). 파일 길이 제한 없음
+DIAR_OFFLINE = {"spkcache_len": 264, "fifo_len": 40, "chunk_len": 340, "chunk_right_context": 40,
+                "spkcache_update_period": 300}
+# 화자를 붙이는 규칙의 판. 규칙을 바꾸면 올려서, 예전 규칙으로 만든 작업은 받아쓰기부터 다시 돌게 합니다
+DIAR_ASSIGN_VERSION = 1
+
 # MOSS-TTS v1.5 기본 샘플링·음색 통일 설정 (moss-tts-service A/B 검증값)
 MOSS_DEFAULT_TEMPERATURE = 1.4
 MOSS_DEFAULT_TOP_P = 0.8
@@ -41,8 +56,9 @@ MIX_BGM_VOLUME = 0.85
 MIX_VOCAL_VOLUME = 1.15
 MIX_TARGET_RMS_DB = -18.0
 MIX_MAX_SPEED_CLAMP = 1.10
+MIX_OVERFLOW_SPEED_CLAMP = 1.35  # 그대로 두면 끝부분이 잘릴 때만 쓰는 배속 상한
 MIX_MIN_INTER_SEGMENT_PAUSE_SEC = 0.20
 MIX_MAX_HEADROOM_BORROW_SEC = 1.20
 
-# 한국어 발화 음절 세기(pipeline/translate 의 count_ko_syllables): 영어 약어를 읽는 음절 수
+# 번역에서 허용하는 영어 약어와 읽는 음절 수(pipeline/translate/translator.py)
 ACRONYM_SYL = {"AI": 2, "LLM": 3, "GPU": 3, "CPU": 3, "VRAM": 3, "API": 3}

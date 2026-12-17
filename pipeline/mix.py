@@ -4,7 +4,7 @@
 <소리를 맞추고 섞는 방식 정리>
 moss-tts-service 의 타임라인 리믹싱 엔진(remixer.py)을 ko-sync-dub 파이프라인에 맞춰 통합했습니다:
   - 단조 비겹침 타임라인(compute_effective_timeline)으로 문장 겹침 방지 및 경계 30ms 페이드 아웃
-  - 짧은 발화는 1.0x 원속도 유지 + 무음 패딩, 초과분은 뒤 공백 헤드룸을 우선 빌리고 부족할 때만 max_speed_clamp(1.10x) 이내 정렬
+  - 짧은 발화는 1.0x 원속도 유지 + 무음 패딩, 초과분은 뒤 공백 헤드룸을 우선 빌리고 부족할 때만 max_speed_clamp(1.10x) 이내 정렬(끝이 잘릴 때만 1.35x 까지)
   - 세그먼트별 활성 발화 구간 -18.0 dBFS 라우드니스 정규화 + 피크 리미터(alimiter=0.95)
   - 40문장 배치 FFmpeg filter_complex 48kHz 스테레오 믹싱 + sidechaincompress BGM 더킹
   - 립싱크용 순수 더빙 보컬 스템(work/s5_post_mix/dub_vocals.wav) 동시 출력
@@ -36,6 +36,7 @@ from .config import (
     MIX_BGM_VOLUME,
     MIX_MAX_HEADROOM_BORROW_SEC,
     MIX_MAX_SPEED_CLAMP,
+    MIX_OVERFLOW_SPEED_CLAMP,
     MIX_MIN_INTER_SEGMENT_PAUSE_SEC,
     MIX_OUTPUT_SAMPLE_RATE,
     MIX_TARGET_RMS_DB,
@@ -290,6 +291,7 @@ def compute_segment_alignment_plan(
     - 슬롯보다 짧으면 1.0x 원속도를 유지한 채 무음 패딩(stretch_short_audio=False 기본).
     - 슬롯보다 길지만 다음 세그먼트 전 여유 공백(headroom) 안에 들어가면 1.0x 원속도 유지.
     - 여유 공백까지 넘길 때만 max_speed_clamp(기본 1.10x) 이내에서 완만하게 가속합니다.
+    - 그래도 다음 대사(또는 영상 끝)에 걸려 끝부분이 잘릴 때만 잘리지 않을 만큼 최대 1.35x 까지 더 올립니다.
     """
     target_dur = max(0.05, float(slot_duration_sec))
     raw_dur = max(0.01, float(raw_duration_sec))
@@ -298,13 +300,16 @@ def compute_segment_alignment_plan(
 
     borrow_cap = options.max_headroom_borrow_sec if max_headroom_sec is None else max(0.0, float(max_headroom_sec))
     end_limit = video_end_sec if (video_end_sec is not None and video_end_sec > 0.0) else options.total_duration_sec
+    hard_limit_dur: float | None = None  # 이 길이를 넘으면 믹싱에서 끝부분이 잘립니다
     if next_start_sec is not None:
         gap_sec = max(0.0, float(next_start_sec) - float(seg_end_sec))
+        hard_limit_dur = target_dur + gap_sec
         headroom_sec = min(
             max(0.0, gap_sec - options.min_inter_segment_pause_sec),
             borrow_cap,
         )
     elif end_limit is not None and end_limit > 0.0:
+        hard_limit_dur = target_dur + max(0.0, float(end_limit) - float(seg_end_sec))
         headroom_sec = min(max(0.0, float(end_limit) - float(seg_end_sec)), borrow_cap)
     else:
         headroom_sec = borrow_cap
@@ -325,8 +330,11 @@ def compute_segment_alignment_plan(
 
     fit_dur = effective_target_dur if headroom_sec > 0.0 else target_dur
     # dubsel 이 쉼 보존을 위해 헤드룸을 0 으로 막은 덩어리는 쉼 침범 대신 배속 상한을 소폭 완화(최대 1.35x)해 맞춥니다
-    speed_cap = max(options.max_speed_clamp, 1.35) if max_headroom_sec == 0.0 else options.max_speed_clamp
+    overflow_cap = max(options.max_speed_clamp, MIX_OVERFLOW_SPEED_CLAMP)
+    speed_cap = overflow_cap if max_headroom_sec == 0.0 else options.max_speed_clamp
     speed = min(max(raw_dur / fit_dur, 1.0), speed_cap)
+    if hard_limit_dur is not None and raw_dur / speed > hard_limit_dur:
+        speed = min(raw_dur / hard_limit_dur, overflow_cap)
     return round(speed, 4), round(fit_dur, 3)
 
 

@@ -1,11 +1,12 @@
 # syntax=docker/dockerfile:1
 # 한국어 더빙 서버(server/) 실행 환경 이미지.
-# conda 환경 다섯 개를 미리 만들어 둡니다(torch·transformers 판이 서로 달라 한 환경에 못 넣음).
+# conda 환경 여섯 개를 미리 만들어 둡니다(torch·transformers 판이 서로 달라 한 환경에 못 넣음).
 #   dub         파이썬 3.11, torch 2.11 cu128: 받기·번역·섞기, 서버
 #   front       파이썬 3.11, torch 2.8 cu128: 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo + 낱말 정렬)
 #   dubsel      파이썬 3.10, torch 2.9 cu128, numpy 1.26: 발화 덩어리 나누기(dubsel, Gemini·CometKiwi)
 #   moss        파이썬 3.12, torch 2.9.1 cu128, transformers 5.0: 목소리 합성(MOSS-TTS 4B)
 #   viddub      파이썬 3.11, torch 2.7.1 cu126: 입모양 합성(VidDub 2스텝)
+#   diar        파이썬 3.12, torch 2.9.1 cu128, NeMo Speech 고정 커밋: 화자 분리(Nemotron 3 Diarization)
 # 대상(target) full: GPU 로 더빙 전체(compose 의 dub 서비스)
 # 레이어 순서: 오래 걸리고 잘 안 바뀌는 것(시스템 패키지, conda 환경) 먼저, 자주 바뀌는 것은 뒤에.
 #   deno·VidDub 코드는 따로 단계(tools, viddub-src)에서 받아 두고 conda 환경 뒤에 복사합니다.
@@ -88,6 +89,17 @@ RUN --mount=type=cache,target=/root/.cache/pip \
  && apt-get purge -y --auto-remove build-essential \
  && rm -rf /var/lib/apt/lists/*
 
+# 3-0) diar 환경(화자 분리 — NeMo 를 git 커밋으로 설치. 의존성 중 C 확장을 빌드할 때를 위해 같은 층에서 build-essential 설치·제거)
+COPY docker/conda/diar.yml docker/conda/diar-requirements.txt /build/docker/conda/
+RUN --mount=type=cache,target=/root/.cache/pip \
+    --mount=type=cache,target=/opt/conda/pkgs,sharing=locked \
+    apt-get update \
+ && apt-get install -y --no-install-recommends build-essential git libsndfile1 \
+ && conda env create -f /build/docker/conda/diar.yml \
+ && conda clean -y --index-cache --tempfiles \
+ && apt-get purge -y --auto-remove build-essential \
+ && rm -rf /var/lib/apt/lists/*
+
 # 3-1) dubsel 환경(발화 덩어리 나누기 — Python 3.10·numpy 2 미만. g2pk 의 python-mecab-ko 를 빌드할 때를 위해 같은 층에서
 #      build-essential 설치·제거)
 COPY docker/conda/dubsel.yml docker/conda/dubsel-requirements.txt /build/docker/conda/
@@ -108,7 +120,7 @@ RUN --mount=type=cache,target=/root/.cache/pip \
  && conda clean -y --index-cache --tempfiles \
  && rm -rf /build
 
-# 기본 파이썬은 dub 환경. viddub·front·moss 환경은 docker/viddub-python·front-python·moss-python 이
+# 기본 파이썬은 dub 환경. viddub·front·moss·diar 환경은 docker/viddub-python·front-python·moss-python·diar-python 이
 # 자기 CUDA 라이브러리 경로(LD_LIBRARY_PATH)를 맞춰 끼운 뒤 실행합니다(전역 LD_LIBRARY_PATH 는 두지 않아
 # 대화형 conda activate 시 다른 CUDA 판과 충돌하지 않습니다).
 # 모델 캐시(HF·torch·RoFormer·WhisperX nltk punkt_tab·models)는 비-root 도 접근 가능한 /data/cache 볼륨에 둡니다.
@@ -122,6 +134,7 @@ ENV PATH=/opt/conda/envs/dub/bin:$PATH \
     DUBAPP_MOSS_PY=/usr/local/bin/moss-python \
     DUBAPP_FRONT_PY=/usr/local/bin/front-python \
     DUBAPP_DUBSEL_PY=/usr/local/bin/dubsel-python \
+    DUBAPP_DIAR_PY=/usr/local/bin/diar-python \
     XDG_CACHE_HOME=/data/cache \
     HF_HOME=/data/cache/huggingface \
     TORCH_HOME=/data/cache/torch \
@@ -155,8 +168,9 @@ COPY pipeline /app/pipeline
 COPY docker /app/docker
 # 윈도에서 받은 저장소(줄 끝 CRLF)로 빌드해도 셸 스크립트가 돌게 줄 끝을 고칩니다
 RUN sed -i 's/\r$//' /app/docker/entrypoint.sh /app/docker/viddub-python /app/docker/moss-python /app/docker/front-python \
-    /app/docker/dubsel-python \
+    /app/docker/dubsel-python /app/docker/diar-python \
  && install -m 755 /app/docker/viddub-python /usr/local/bin/viddub-python \
+ && install -m 755 /app/docker/diar-python /usr/local/bin/diar-python \
  && install -m 755 /app/docker/moss-python /usr/local/bin/moss-python \
  && install -m 755 /app/docker/front-python /usr/local/bin/front-python \
  && install -m 755 /app/docker/dubsel-python /usr/local/bin/dubsel-python \

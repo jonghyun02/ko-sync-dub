@@ -1,0 +1,12 @@
+# 'diar' conda 환경: 화자 분리(NVIDIA Nemotron 3 Diarization, pipeline/diarize.py). NeMo 가 Python 3.12 이상을 요구하고
+# torch·transformers 판이 다른 환경과 달라 따로 둡니다. 판은 diar-requirements.txt.
+#   conda env create -f docker/conda/diar.yml
+name: diar
+channels:
+  - conda-forge
+dependencies:
+  - python=3.12
+  - pip
+  - cython
+  - pip:
+      - -r diar-requirements.txt

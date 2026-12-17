@@ -1,0 +1,11 @@
+# 화자 분리(NVIDIA Nemotron 3 Diarization) 전용 환경. Python 3.12.
+# PyPI 의 nemo-toolkit(3.0.0 까지)은 이 체크포인트의 RoPE attention·10ms 출력을 지원하지 않아 불러오지 못합니다
+# (NVIDIA labs-Voice-Agent 문서 'NeMo Version for Nemotron-3-Diarization'). 그래서 NeMo Speech 저장소의 커밋을 고정합니다.
+# 커밋은 NVIDIA labs-Voice-Agent 의 uv.lock 이 이 모델용으로 잠가 둔 것(3.1.0+1c6881fb3, 2026-12-03).
+# torch 는 NeMo 요구(>=2.7.0) 안에서 moss 환경과 같은 판으로 맞춥니다.
+--extra-index-url https://download.pytorch.org/whl/cu128
+torch==2.9.1+cu128
+torchaudio==2.9.1+cu128
+packaging
+nemo-toolkit[asr] @ git+https://github.com/NVIDIA-NeMo/Speech.git@1c6881fb35a8ee773dc7864460873b3ae83aa5be
+soundfile>=0.12

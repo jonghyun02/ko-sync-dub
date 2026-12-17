@@ -410,6 +410,25 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
     if len(detail) != len(asr.get("segments") or []):
         log(f"주의: 낱말 정렬 문장 {len(detail)}개 ≠ 대본 줄 {len(asr.get('segments') or [])}개 → 낱말 시각 없이 넘김")
         detail = []
+    # 화자 분리 판의 whisperx.json 은 줄마다 segment_id 를 적습니다. 있으면 번호로 짝짓고 글이 같은지까지 확인합니다
+    detail_by_id: dict[int, dict] | None = None
+    has_id = [d.get("segment_id") is not None for d in detail]
+    if detail and any(has_id):
+        # 번호·글을 asr.json 과 실제로 dubsel 에 넘길 대본(rows) 양쪽에 맞춰 봅니다. 일부만 번호가 있으면 위치로 짝짓지 않습니다
+        ids = [int(d["segment_id"]) for d in detail if d.get("segment_id") is not None]
+        detail_by_id = {int(d["segment_id"]): d for d in detail if d.get("segment_id") is not None}
+        asr_text = {int(a["segment_id"]): str(a.get("source_en") or "").strip() for a in asr.get("segments") or []}
+        bad = [k for k, d in detail_by_id.items() if asr_text.get(k) != str(d.get("text") or "").strip()]
+        bad += [int(r["segment_id"]) for r in rows
+                if str((detail_by_id.get(int(r["segment_id"])) or {}).get("text") or "").strip()
+                != str(r.get("source_en") or "").strip()
+                or ((detail_by_id.get(int(r["segment_id"])) or {}).get("speaker") is not None
+                    and str(detail_by_id[int(r["segment_id"])]["speaker"]) != str(r.get("speaker_id") or SPEAKER))]
+        row_ids = [int(r["segment_id"]) for r in rows]
+        if (not all(has_id) or len(ids) != len(set(ids)) or bad or set(detail_by_id) != set(asr_text)
+                or len(row_ids) != len(set(row_ids)) or set(row_ids) != set(asr_text)):
+            log(f"주의: whisperx.json·asr.json·번역 대본의 줄이 맞지 않습니다(예: {sorted(set(bad))[:5]}) → 낱말 시각 없이 넘김")
+            detail, detail_by_id = [], None
     vocals = (vocals or _vocals(work)).resolve()
     sr, vocals_dur_ms = _audio_info(vocals)
 
@@ -424,7 +443,11 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
         start = max(prev_end, start)
         end = max(start, end)
         prev_end = end
-        d = detail[n - 1] if 0 < n <= len(detail) else {}
+        if detail_by_id is not None:
+            # dubsel 다시 돌리기 전 대본(번역 단계)은 받아쓰기 줄 번호를 그대로 씁니다
+            d = detail_by_id.get(n, {})
+        else:
+            d = detail[n - 1] if 0 < n <= len(detail) else {}
         segs.append({"seg_id": sid, "speaker_id": r.get("speaker_id") or SPEAKER, "start_ms": start,
                      "end_ms": end, "text": str(r.get("source_en") or ""), "words": _words(d, start, end)})
         ko_raw = r.get("translated_ko") or r.get("translation_ko") or ""
@@ -455,7 +478,25 @@ def prepare(work: Path, vocals: Path | None = None, model: str | None = None) ->
     ref_row = next((r for r in rows if r["segment_id"] == asr.get("ref_segment")), None)
     speakers = list(dict.fromkeys(s["speaker_id"] for s in segs)) or [SPEAKER]
     ref_items = []
+    spk_info = asr.get("speakers") if isinstance(asr.get("speakers"), dict) else {}
     for spk in speakers:
+        info = spk_info.get(spk) or {}
+        if info.get("ref_wav") and Path(info["ref_wav"]).is_file():
+            # 화자 분리 판: 화자마다 그 사람 혼자 말한 구간으로 만든 참고 목소리
+            spk_ref = f"refs/{Path(info['ref_wav']).name}"
+            _stage_file(Path(info["ref_wav"]), clip / spk_ref)
+            wins = [[ms(a), ms(b)] for a, b in info.get("windows") or []]
+            ref_items.append({
+                "speaker_id": spk, "ref_wav": spk_ref,
+                "ref_text": str(info.get("ref_text") or "").strip(),  # 참고 구간 안 낱말만(없으면 빈 글)
+                "ref_ms": int(round(float(info.get("ref_sec") or 0) * 1000)), "clips": wins, "flags": [],
+            })
+            continue
+        if spk_info:
+            # 화자 분리 판인데 이 화자의 참고 목소리가 없음: 다른 화자의 전체 참고 목소리를 이 화자 것으로 적지 않습니다
+            ref_items.append({"speaker_id": spk, "ref_wav": None, "ref_text": "", "ref_ms": 0, "clips": [],
+                              "flags": ["no_speaker_ref"]})
+            continue
         spk_row = ref_row if ref_row and (ref_row.get("speaker_id") or SPEAKER) == spk else next(
             (r for r in rows if (r.get("speaker_id") or SPEAKER) == spk), ref_row)
         s_ms = ms(spk_row["start_sec"]) if spk_row else 0

@@ -605,8 +605,12 @@ def phase_encode(
     prog: Progress,
     *,
     ref_strategy: str = MOSS_DEFAULT_REF_STRATEGY,
+    speaker_windows: dict[str, list[tuple[float, float]]] | None = None,
 ) -> dict[str, Any]:
     """화자 대표 참고 음성(speaker_first 기본) 또는 문장별 참고 음성을 RVQ 코드로 인코딩합니다.
+
+    speaker_windows(--speaker-refs, 화자 분리 판)가 있으면 그 화자의 대표 참고 음성은 받아쓰기 단계가 고른 구간
+    (그 화자 혼자 말한 낱말 구간)을 이어 만듭니다. 여기 없는 화자만 예전처럼 대본 줄 구간에서 뽑습니다.
 
     동일 WAV 바이트는 SHA-256 키로 중복 인코딩하지 않고 재사용합니다.
     """
@@ -621,8 +625,26 @@ def phase_encode(
     ]
     vocals_pcm: Path | None = None
     speaker_refs: dict[str, bytes] = {}
-    if todo or ref_strategy == "speaker_first":
+    if todo or ref_strategy == "speaker_first" or speaker_windows is not None:
         vocals_pcm, speaker_refs = extract_speaker_references_from_vocals(vocals_wav, segs, cache)
+    if speaker_windows is not None:
+        # 화자 분리 판: 대본 줄 구간으로 뽑은 대표 음성은 다른 사람(버린 화자·겹친 말) 소리가 섞일 수 있어 버리고,
+        # 받아쓰기 단계가 고른 '그 사람 혼자 말한 구간'으로만 만듭니다
+        speaker_refs = {}
+    for spk, wins in (speaker_windows or {}).items():
+        raw = _concat_pcm16_windows(vocals_pcm, [(float(a), float(b)) for a, b in wins]) if vocals_pcm else None
+        if raw is None:
+            continue
+        r_rms, _, _, r_dur = analyze_wav_speech_metrics(raw)
+        if r_dur > MAX_REF_AUDIO_DURATION_SEC:
+            ws, we = find_best_subwindow(raw, 0.0, r_dur, MAX_REF_AUDIO_DURATION_SEC)
+            raw = slice_pcm16_wav(raw, ws, we)
+            r_rms, _, _, r_dur = analyze_wav_speech_metrics(raw)
+        if r_dur >= MIN_REF_DURATION_SEC and r_rms >= MIN_REF_SPEECH_RMS:
+            speaker_refs[spk] = raw
+            log(f"화자 {spk} 참고 음성: 받아쓰기 단계 구간 {len(wins)}개, {r_dur:.2f}초")
+        else:
+            log(f"주의: 화자 {spk} 의 지정 구간이 너무 짧거나 조용해({r_dur:.2f}초) 대본 줄 구간으로 대신합니다")
 
     # speaker_first 모드에서 화자 대표 참고 음성이 바뀐 기존 캐시 문장이 있으면 함께 갱신해 음색 일관성을 유지합니다
     if ref_strategy == "speaker_first":
@@ -632,10 +654,15 @@ def phase_encode(
                 continue
             spk = str(s.get("speaker_id") or "SPEAKER_00").strip() or "SPEAKER_00"
             spk_bytes = speaker_refs.get(spk)
+            old_meta = meta.get(ref_name(s, ref_strategy)) or {}
             if spk_bytes is None:
+                # 예전엔 화자 대표 음성으로 만들었는데 이제 그 화자의 대표 음성이 없으면 다시 고릅니다(옛 음성 재사용 방지)
+                if old_meta.get("ref_mode") == "SPEAKER_REF":
+                    todo.append(s)
+                    todo_ids.add(int(s["segment_id"]))
                 continue
             want_sha = hashlib.sha256(spk_bytes).hexdigest()[:16]
-            old_sha = (meta.get(ref_name(s, ref_strategy)) or {}).get("ref_sha")
+            old_sha = old_meta.get("ref_sha")
             if old_sha != want_sha:
                 todo.append(s)
                 todo_ids.add(int(s["segment_id"]))
@@ -701,6 +728,8 @@ def phase_encode(
                         chosen, mode = seg_bytes, "FULL_SEG_REF"
                     else:
                         chosen, mode = get_global_ref(), "GLOBAL_FALLBACK"
+                        if speaker_windows is not None:
+                            log(f"주의: {s['segment_id']}번 줄 화자 {spk} 의 참고 음성이 없어 전체 참고 음성(다른 화자일 수 있음)으로 합성합니다")
 
             codes, sha_key = encode_bytes(chosen)
             rname = ref_name(s, ref_strategy)
@@ -1091,6 +1120,8 @@ def main() -> int:
         default=_env_float(("DUBAPP_TTS_REPETITION_PENALTY", "MOSS_TTS_REPETITION_PENALTY"), MOSS_DEFAULT_REPETITION_PENALTY),
     )
     ap.add_argument("--seed", type=int, default=None, help="고정 기준 시드(미지정 시 화자 ID 기반 결정적 시드)")
+    ap.add_argument("--speaker-refs", type=Path, default=None,
+                    help="화자별 참고 음성 구간(s2_refs/speaker_refs.json: {화자: {windows: [[시작, 끝], ...]}})")
     args = ap.parse_args()
 
     # worker.py CLI 전달이나 잘못된 환경변수(NaN/Inf/오타)가 argparse 기본검사를 우회하지 않도록 정규화
@@ -1125,7 +1156,13 @@ def main() -> int:
     vocals, ref = args.vocals.resolve(), args.ref.resolve()
     source = check_source(cache, vocals, ref, args.model, args.codec)
     processor = load_processor(args.model, args.codec)
-    meta = phase_encode(processor, segs, vocals, ref, cache, prog, ref_strategy=args.ref_strategy)
+    speaker_windows = None
+    if args.speaker_refs is not None and args.speaker_refs.is_file():
+        sr_data = json.loads(args.speaker_refs.read_text(encoding="utf-8"))
+        speaker_windows = {str(k): [tuple(w) for w in (v.get("windows") or [])] for k, v in sr_data.items()
+                           if isinstance(v, dict) and v.get("windows")}
+    meta = phase_encode(processor, segs, vocals, ref, cache, prog, ref_strategy=args.ref_strategy,
+                        speaker_windows=speaker_windows)
     gens = phase_generate(
         processor,
         args.model,
