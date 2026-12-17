@@ -4,7 +4,7 @@
 # python-speech-features stays: inference imports it (data/s01_analyze.py MFCC).
 # opencv: mediapipe needs opencv-contrib-python, so the headless build is left out (both write the same cv2 folder).
 # Keep this file ASCII.
---extra-index-url https://download.pytorch.org/whl/cu126
+--extra-index-url https://download.pytorch.org/whl/cu128
 absl-py==2.5.1
 accelerate==1.10.1
 attrs==26.1.0
@@ -69,9 +69,9 @@ soxr==1.2.0
 sympy==1.14.0
 threadpoolctl==3.8.0
 tokenizers==0.22.2
-torch==2.7.1+cu126
-torchaudio==2.7.1+cu126
-torchvision==0.22.1+cu126
+torch==2.7.1+cu128
+torchaudio==2.7.1+cu128
+torchvision==0.22.1+cu128
 tqdm==4.70.1
 transformers==4.56.2
 typing-extensions==4.16.0
