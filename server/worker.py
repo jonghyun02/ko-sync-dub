@@ -463,18 +463,54 @@ def stage_separate(work: Path, st: dict, device: str, prog: Progress) -> None:
     st["dubsel_vocals_wav"] = str(dub_vocals)
 
 
+def stage_diarize(work: Path, st: dict, device: str, prog: Progress) -> Path:
+    """Nemotron 3 Diarization 으로 누가 언제 말했는지 구합니다(pipeline/diarize.py, diar 환경). 결과 s2_asr/diar.json."""
+    from config import DIAR_AUDIO, DIAR_PY, DIAR_SCRIPT, diar_missing, diar_model
+
+    lack = diar_missing()
+    if lack:
+        raise StageError("화자 분리 환경이 준비되지 않았습니다(docker/conda/diar.yml 로 만들거나, 화자 분리 없이 하려면 "
+                         "DUBAPP_DIARIZE=0). 없음: " + "; ".join(lack))
+    audio = st["vocals_wav"] if DIAR_AUDIO == "roformer" else (st.get("raw_44k_wav") or st["vocals_wav"])
+    out = work / "s2_asr" / "diar.json"
+    out.parent.mkdir(parents=True, exist_ok=True)
+    out.unlink(missing_ok=True)
+    cmd = [str(DIAR_PY), "-X", "utf8", "-u", str(DIAR_SCRIPT), "--audio", str(Path(audio).resolve()),
+           "--out", str(out.resolve()), "--model", diar_model(), "--device", device]
+    env = _non_llm_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
+    if device == "cpu":
+        env["CUDA_VISIBLE_DEVICES"] = ""
+    rc = run_streaming(cmd, env=env)
+    if rc == 4:
+        raise StageError("화자 분리 결과에 말소리 구간이 하나도 없습니다. 이 구간에 말소리가 있는지 확인해 주세요.")
+    if rc != 0 or not out.is_file():
+        raise StageError(f"화자 분리가 실패했습니다(exit {rc}). 로그를 확인하세요.")
+    return out
+
+
 def stage_asr(work: Path, st: dict, device: str, prog: Progress) -> None:
     """WhisperX large-v3-turbo 받아쓰기 + 낱말 정렬로 줄 시각을 잡고 참고 목소리를 고릅니다(pipeline/transcribe.py, 앞단 환경).
-    받아쓰기는 분리 전 원본 소리로(측정한 설정), 참고 목소리는 분리한 목소리에서 자릅니다."""
-    from config import ASR_SCRIPT
+    받아쓰기는 분리 전 원본 소리로(측정한 설정), 참고 목소리는 분리한 목소리에서 자릅니다.
+    화자 분리가 켜져 있으면(DUBAPP_DIARIZE, 기본 켬) 먼저 화자를 나누고, 받아쓰기가 줄마다 화자를 붙입니다."""
+    from config import ASR_SCRIPT, DIAR_MAX_SPEAKERS, DIARIZE, diar_signature
 
     out = work / "s2_asr"
     (out / "asr.json").unlink(missing_ok=True)
+    extra: list[str] = []
+    if DIARIZE:
+        prog.update(0.02, "Nemotron 3 로 화자 나누는 중")
+        diar = stage_diarize(work, st, device, prog)
+        extra = ["--diar", str(diar.resolve()), "--max-speakers", str(DIAR_MAX_SPEAKERS)]
+    else:
+        (out / "diar.json").unlink(missing_ok=True)  # 끈 상태에서 지난 결과를 읽지 않게
     prog.update(0.1, "WhisperX 로 받아쓰고 낱말 시각 맞추는 중")
     run_front(ASR_SCRIPT, ["--audio", str(Path(st.get("raw_44k_wav") or st["vocals_wav"]).resolve()),
-                           "--vocals", str(Path(st["vocals_wav"]).resolve()), "--work", str(work.resolve())],
+                           "--vocals", str(Path(st["vocals_wav"]).resolve()), "--work", str(work.resolve()), *extra],
               device, "받아쓰기", {3: "받아쓴 영어 문장이 없습니다. 이 구간에 말소리가 있는지 확인해 주세요."})
     res = read_json(out / "asr.json") or {}
+    st["diarization"] = diar_signature()
+    st["speakers"] = sorted({str(s.get("speaker_id") or "SPEAKER_00") for s in res.get("segments") or []})
+
     manifest, ref = res.get("segments") or [], Path(res.get("ref_wav") or "")
     if not manifest or not ref.is_file():
         raise StageError("받아쓰기 결과(s2_asr/asr.json)나 참고 목소리가 없습니다. 로그를 확인하세요.")
@@ -707,6 +743,21 @@ def stage_tts(work: Path, st: dict, device: str, prog: Progress) -> None:
         "--top-k", str(TTS_TOP_K),
         "--repetition-penalty", str(TTS_REPETITION_PENALTY),
     ]
+    from config import DIARIZE
+
+    if DIARIZE:
+        spk_refs = work / "s2_refs" / "speaker_refs.json"
+        if not spk_refs.is_file():
+            # 받아쓰기 결과(asr.json)의 화자별 구간으로 다시 만듭니다(지워졌을 때 첫 화자 목소리로 넘어가지 않게)
+            speakers = (read_json(work / "s2_asr" / "asr.json") or {}).get("speakers") or {}
+            if speakers:
+                write_json_atomic(spk_refs, {k: {"ref_wav": v.get("ref_wav"), "windows": v.get("windows") or []}
+                                             for k, v in speakers.items()})
+                print("speaker_refs.json 이 없어 asr.json 의 화자별 구간으로 다시 만들었습니다.", flush=True)
+            elif len(st.get("speakers") or []) > 1:
+                raise StageError("화자별 참고 구간(s2_refs/speaker_refs.json)이 없습니다. 받아쓰기부터 다시 시작해 주세요.")
+        if spk_refs.is_file():
+            cmd += ["--speaker-refs", str(spk_refs.resolve())]
     env = _non_llm_env(PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1", HF_HUB_DISABLE_SYMLINKS_WARNING="1")
     label = {"encode": "참고 목소리 준비", "generate": "대사 생성", "decode": "소리로 바꾸는 중"}
     stop = threading.Event()
@@ -840,7 +891,7 @@ class ShotProgress:
 def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
     """VidDub 2스텝으로 장면마다 입모양을 만듭니다(VidDub 환경에서 scripts/infer_shots.py 를 띄움).
 
-    얼굴이 잡히지 않은 프레임은 원본 그대로 둡니다. 전사가 화자를 나누지 않으므로 한 사람이 말한다고 봅니다(--single-speaker)."""
+    얼굴이 잡히지 않은 프레임은 원본 그대로 둡니다. 화자가 한 명이면 --single-speaker, 둘 이상이면 얼굴이 하나인 프레임만 합성합니다."""
     lack = viddub_missing()
     if lack:
         raise StageError("입모양(VidDub) 준비가 안 됐습니다(가중치를 받거나 입모양을 끄고 만드세요. "
@@ -856,7 +907,11 @@ def stage_lipsync(work: Path, st: dict, prog: Progress) -> None:
     cmd = [str(VIDDUB_PY), "-X", "utf8", "-u", str(VIDDUB_SCRIPT),
            "--model", str(VIDDUB_WEIGHTS / "VidDub"), "--weight-root", str(VIDDUB_WEIGHTS),
            "--video", str(video.resolve()), "--audio", str(vocals.resolve()),
-           "--out", str(ls_out.resolve()), "--single-speaker"]
+           "--out", str(ls_out.resolve())]
+    # 한 사람이면 얼굴이 여럿 잡힌 프레임도 합성(--single-speaker). 화자가 둘 이상이면 얼굴이 하나인 프레임만 합성하고
+    # 여럿인 프레임은 원본으로 둡니다(누가 말하는 얼굴인지 고르는 기능은 아직 없음)
+    if len(st.get("speakers") or ["SPEAKER_00"]) <= 1:
+        cmd.append("--single-speaker")
     env = _non_llm_env(strip_hf=True, PYTHONIOENCODING="utf-8", PYTHONUNBUFFERED="1")
     shots = ShotProgress()
 
@@ -988,8 +1043,34 @@ def run_job(args, job_dir: Path) -> int:
     state_path = job_dir / "state.json"
     st = (read_json(state_path) or {}) if state_path.is_file() else {}
     done: list[str] = st.setdefault("done", [])
+    if not done:
+        # 상태가 없는(처음이거나 상태 파일을 잃은) 작업: 남아 있는 결과 영상은 어떤 설정으로 만든 것인지 알 수 없어 지웁니다
+        for lip in (True, False):
+            try:
+                (job_dir / result_name(lip)).unlink(missing_ok=True)
+            except PermissionError:
+                print(f"[경고] {result_name(lip)} 가 재생 중이라 지우지 못했습니다(옛 결과로 남음).", flush=True)
+    # 화자 설정(켬/끔·모델·규칙 판)이 이 작업을 만든 때와 다르면 받아쓰기부터 다시 합니다
+    from config import diar_restart_from, diar_signature, diar_stale
+
+    if "asr" in done and diar_stale(st):
+        restart = diar_restart_from(st)
+        if not args.from_stage or STAGE_KEYS.index(args.from_stage) > STAGE_KEYS.index(restart):
+            print(f"화자 설정이 바뀌어 '{restart}' 단계부터 다시 합니다: {st.get('diarization')} → {diar_signature()}",
+                  flush=True)
+            args.from_stage = restart
+            try:  # 이 쪽(립싱크 켬/끔) 옛 결과도 지웁니다(다른 쪽은 아래 --from 처리에서 지움)
+                (job_dir / result_name(args.lipsync)).unlink(missing_ok=True)
+            except PermissionError:
+                print(f"[경고] {result_name(args.lipsync)} 가 재생 중이라 지우지 못했습니다(옛 결과로 남음).", flush=True)
     if args.from_stage:
         cut = STAGE_KEYS.index(args.from_stage)
+        if cut < STAGE_KEYS.index("finish"):
+            # 이 쪽 결과도 다시 만들 것이므로 지웁니다(서버를 거치지 않고 --from 으로 직접 돌릴 때도 옛 영상이 남지 않게)
+            try:
+                (job_dir / result_name(args.lipsync)).unlink(missing_ok=True)
+            except PermissionError:
+                print(f"[경고] {result_name(args.lipsync)} 가 재생 중이라 지우지 못했습니다(옛 결과로 남음).", flush=True)
         st["done"] = done = [k for k in done if k in STAGE_KEYS and STAGE_KEYS.index(k) < cut]
         if cut < STAGE_KEYS.index("lipsync"):
             # 공용 단계를 다시 하니 다른 쪽(립싱크 켬/끔) 결과는 옛것이 됩니다

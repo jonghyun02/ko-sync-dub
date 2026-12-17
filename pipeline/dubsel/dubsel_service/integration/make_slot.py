@@ -109,7 +109,7 @@ def whisperx_to_asr(whisperx_path, vocals_path):
             if w.get("start") is None or w.get("end") is None:
                 continue
             words.append({"w": str(w.get("word", "")).strip(), "start_ms": _ms(w["start"]), "end_ms": _ms(w["end"]), "aligned": True})
-        segments.append({"seg_id": f"s{len(segments) + 1:04d}", "speaker_id": "SPK_00", "start_ms": _ms(seg["start"]),
+        segments.append({"seg_id": f"s{len(segments) + 1:04d}", "speaker_id": seg.get("speaker") or "SPK_00", "start_ms": _ms(seg["start"]),
                          "end_ms": _ms(seg["end"]), "text": seg.get("text", ""), "words": words})
     return {"schema": "pstts.asr.v1", "clip_id": "clip", "sample_rate": 16000, "vocals_path": Path(vocals_path).name,
             "segments": segments}

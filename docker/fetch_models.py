@@ -4,7 +4,8 @@
 <실행 방법 정리>
     python docker/fetch_models.py --what lipsync   립싱크: VidDub 2스텝, Wan2.1-VACE 1.3B, whisper-small
     python docker/fetch_models.py --what all       위 + 분리(Mel-Band RoFormer)·받아쓰기(WhisperX large-v3-turbo, 정렬 wav2vec2)·
-                                                   목소리(MOSS-TTS 4B)·dubsel 의미 검사(CometKiwi, HF_TOKEN·약관 동의 필요)
+                                                   목소리(MOSS-TTS 4B)·dubsel 의미 검사(CometKiwi, HF_TOKEN·약관 동의 필요)·
+                                                   화자 분리(Nemotron 3 Diarization .nemo, 고정 판)
 
 
 <모델을 두는 곳 정리>
@@ -239,6 +240,26 @@ def fetch_dubsel_qe() -> None:
     subprocess.run([DUBSEL_PY, "-c", code], check=True, env=_sub_env(CUDA_VISIBLE_DEVICES=""))
 
 
+def fetch_diar() -> None:
+    """화자 분리(Nemotron 3 Diarization) .nemo 를 고정 판으로 모델 폴더/diar 에 받습니다. DUBAPP_DIARIZE=0 이면 건너뜀."""
+    if (os.environ.get("DUBAPP_DIARIZE") or "1").strip().lower() in ("0", "false", "no", "off"):
+        log("화자 분리 꺼짐(DUBAPP_DIARIZE=0) — 모델 받기 건너뜀")
+        return
+    sys.path.insert(0, str(REPO_ROOT))
+    from huggingface_hub import hf_hub_download
+
+    from pipeline.config import DIAR_MODEL, DIAR_NEMO_FILE, DIAR_REVISION
+
+    folder = Path(_env_or("DUBAPP_MODELS_DIR", "/data/cache/models")) / "diar" / DIAR_REVISION[:12]  # 판마다 폴더
+    dest = folder / DIAR_NEMO_FILE
+    if dest.is_file() and dest.stat().st_size > 100_000_000:
+        log(f"화자 분리 모델 있음: {dest}")
+        return
+    log(f"화자 분리 모델({DIAR_MODEL}@{DIAR_REVISION[:12]}) 받는 중 → {dest}")
+    folder.mkdir(parents=True, exist_ok=True)
+    hf_hub_download(DIAR_MODEL, DIAR_NEMO_FILE, revision=DIAR_REVISION, local_dir=str(folder))
+
+
 def main() -> int:
     def _on_term(_signum, _frame) -> None:
         raise SystemExit(143)
@@ -256,7 +277,7 @@ def main() -> int:
     args = ap.parse_args()
     steps = [fetch_viddub]
     if args.what == "all":
-        steps += [fetch_moss, fetch_front_asr, fetch_front_separator, fetch_dubsel_qe]
+        steps += [fetch_moss, fetch_front_asr, fetch_front_separator, fetch_dubsel_qe, fetch_diar]
     ok = True
     try:
         for step in steps:

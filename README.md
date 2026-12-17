@@ -4,6 +4,9 @@
 
 ![구조도](docs/pipeline.png)
 
+> **`main-nemon` 가지: 화자 분리 판.** 받아쓰기 전에 NVIDIA Nemotron 3 Diarization 으로 화자를 나눠(영어 영상, 최대 2명),
+> 줄마다 화자를 붙이고 화자마다 그 사람 목소리로 합성한다. 아래 "화자 분리" 절 참고. `DUBAPP_DIARIZE=0` 이면 main 과 같은 한 사람 동작.
+
 ## 흐름
 
 1. **시작 설정(사이드 패널)**: 사이드 패널(`extension/sidepanel.js`)에서 구간(전체·일부분 시작/끝)과 입모양 여부를 고르고 마이크를 눌러 바로 시작한다(진행 중 취소 가능).
@@ -29,7 +32,7 @@
 | `pipeline/translate/` | 번역단 + 검사단(`translator.py`), 프롬프트(영어·중국어) |
 | `pipeline/dubsel/` | 번역 → TTS 사이 발화 덩어리 분할 모듈과 계약 검사기 |
 | `pipeline/lipsync/` | VidDub 에 더하는 장면별 합성 패치(`viddub/`) |
-| `docker/`, `Dockerfile`, `compose.yaml` | 실행 환경(conda 환경 다섯: dub, front, dubsel, moss, viddub) |
+| `docker/`, `Dockerfile`, `compose.yaml` | 실행 환경(conda 환경 여섯: dub, front, dubsel, moss, viddub, diar) |
 | `docs/` | 구조도(`pipeline.puml`, `pipeline.png`) |
 
 ## 실행
@@ -95,9 +98,47 @@ docker compose down       # 끄기(결과 영상과 받은 모델은 남음)
 [VidDub 라이선스](pipeline/lipsync/viddub/LICENSE)에 따라 개인·연구 용도로 사용한다.
 제3자에게 원격으로 추론 기능을 제공하려면 별도의 서면 허가가 필요하다.
 
+## 화자 분리(main-nemon)
+
+받아쓰기 단계(`asr`) 안에서 받아쓰기 전에 돈다. 단계 이름·순서는 main 과 같다.
+
+1. **화자 나누기**(`pipeline/diarize.py`, conda 환경 `diar`): [Nemotron 3 Diarization](https://huggingface.co/nvidia/Nemotron-3-Diarization)
+   (Sortformer, 최대 8명, 판 `52a43267` 고정)을 모델 카드의 오프라인 설정(입력 버퍼 30.4초)으로 파일 전체에 한 번 돌린다.
+   입력은 RoFormer 로 분리한 목소리(`DUBAPP_DIAR_AUDIO=raw` 면 원본). 결과 `s2_asr/diar.json`(8채널 그대로)과 채널별 확률 `diar_probs.npy`.
+   PyPI 의 NeMo 3.0.0 은 이 모델을 불러오지 못해 NeMo Speech 저장소 커밋 `1c6881fb`(3.1.0 계열)을 고정해 설치한다.
+2. **화자 붙이기**(`pipeline/speakers.py`, `transcribe.py --diar`): 낱말 시각과 맞춰 남길 화자를 고른다. 채널마다 '낱말이 있는 시간 중
+   혼자 말한 시간'이 0.3초 이상인 채널을 많은 순서로 최대 2명(`DUBAPP_DIAR_MAX_SPEAKERS`). 낱말 없는 채널(웃음·잡음)은 빠지고,
+   실제로 한 사람이면 한 명만 남는다. 낱말마다 가장 많이 겹치는 화자를 붙이고, 문장 안에서 화자가 바뀌면 그 낱말에서 줄을 나눈다
+   (문장 끝의 "Yes." 같은 짧은 대답은 따로 줄이 됨). 화자가 나뉘면 줄 목표 음절 하한을 6 에서 2 로 낮춘다.
+   `whisperx.json` 과 `asr.json` 은 같은 줄 목록에서 만들어 `segment_id`·글·화자가 하나씩 짝이다(dubsel 브리지가 번호와 글로 확인).
+3. **화자별 참고 목소리**: 화자마다 그 사람 혼자 말한 낱말 구간만 이어(다른 화자와 겹친 구간 제외, 최대 10초) `s2_refs/ref_SPEAKER_XX.wav`
+   와 구간 목록 `s2_refs/speaker_refs.json` 을 만들고, MOSS-TTS 는 `--speaker-refs` 로 받은 같은 구간을 참고 음성으로 쓴다.
+   짧게 한 번만 말한 사람도 첫 화자 목소리로 바꾸지 않는다.
+4. **립싱크**: 화자가 둘 이상이면 `--single-speaker` 를 빼서 얼굴이 하나 잡힌 프레임만 합성한다. 얼굴이 여럿인 프레임은
+   원본으로 두되, VidDub 이 짧은 결측(1\~2프레임)을 보간하므로 그런 프레임은 합성될 수 있다.
+5. **다시 만들기**: 작업마다 화자 설정(켬/끔·모델 판·NeMo 커밋·입력 소리·최대 화자 수·규칙 판)을 `state.json` 에 적고,
+   다른 설정으로 만든 작업(상태 파일이 없거나 깨진 작업 포함)은 결과 영상이 있어도 받아쓰기부터 다시 돈다.
+6. **시험**: `python -m pytest tests -q`(numpy·soundfile 필요). 화자 배정 규칙, 받아쓰기 경로(WhisperX 는 가짜로 바꿈).
+
+이미지 태그(`compose.yaml` 의 `ghcr.io/ku-soft-team5/ko-sync-dub:1.0`)는 main 판이므로 이 가지를 돌리려면 `docker compose build` 로
+이 PC 에서 이미지를 새로 만든다(diar 환경이 더해짐). 도커 밖(윈도)에서 diar 환경을 따로 만들 때는 torch 를 먼저 설치하고 NeMo 를
+얹어야 하고(uv 가 `+cu128` 판을 함께 풀지 못함), triton 이 없으면 NeMo 의 flex attention 컴파일이 실패하므로 `triton-windows<3.6` 을 더한다.
+
+한계:
+- 두 사람이 동시에 말하는 구간은 받아쓰기가 한 줄로만 받아 적으므로 겹친 쪽 대사는 살리지 못하고, 타임라인은 main 처럼 줄이
+  겹치지 않게 놓는다(번갈아 말하는 대화 기준).
+- 실제 화자가 3명 이상이면 남긴 2명 밖의 사람 대사는 가까운 화자에게 붙는다(그 낱말은 '근거 없음'으로 세고 참고 목소리에는 넣지 않음).
+- 0.3초짜리 대답('Yes.')은 따로 줄이 되지만 합성 길이 하한(약 0.6초) 때문에 다음 줄이 바로 이어지면 끝이 잘릴 수 있다(아직 측정 안 함).
+- 화면에 듣는 사람 얼굴만 나올 때 그 입이 말하는 사람 대사에 맞춰 움직일 수 있다(말하는 얼굴 고르기 없음).
+- TTS 참고 음성 전략을 `segment_first` 로 바꾼 경우 화자 참고 구간이 바뀌어도 옛 캐시를 다시 쓸 수 있다(기본 `speaker_first` 는 다시 만듦).
+
+시험한 것(2026-12-17, RTX 4070 SUPER): 고정한 NeMo(3.1.0+1c6881fb3)·모델 판으로 97.6초 영어 예제(모델 카드의 다인 예제)를 실제로
+나눔(29구간, 모델 불러오기 뒤 약 1초). 같은 결과를 이미지의 front 환경 WhisperX 받아쓰기와 이어 45줄을 만들고 whisperx.json·asr.json 짝,
+화자별 참고 목소리를 확인. 번역·dubsel·TTS·섞기·립싱크까지 이어서 돈 실제 작업과 도커 이미지 빌드는 아직 하지 않음.
+
 ## 구현 상태
 
-- 환경은 torch 판이 달라 다섯으로 나뉜다: 서버·번역·섞기(dub), 분리·전사(front, torch 2.8, `docker/conda/front-requirements.txt`), 덩어리 나누기(dubsel, Python 3.10, `docker/conda/dubsel-requirements.txt`), 목소리(moss, `docker/conda/moss-requirements.txt`), 립싱크(viddub, torch 2.7). 실행기는 단계마다 그 환경의 파이썬을 따로 띄운다.
+- 환경은 torch 판이 달라 여섯으로 나뉜다: 서버·번역·섞기(dub), 분리·전사(front, torch 2.8, `docker/conda/front-requirements.txt`), 덩어리 나누기(dubsel, Python 3.10, `docker/conda/dubsel-requirements.txt`), 목소리(moss, `docker/conda/moss-requirements.txt`), 립싱크(viddub, torch 2.7), 화자 분리(diar, Python 3.12, `docker/conda/diar-requirements.txt`, main-nemon 만). 실행기는 단계마다 그 환경의 파이썬을 따로 띄운다.
 - 전사는 WhisperX large-v3-turbo + 낱말 단위 정렬이다. 대본이 나오기까지 사용자가 기다리므로 속도를 위해 large-v3 에서 turbo 로 바꿨다(turbo 는 디코더만 32층→4층, 인코더·정렬은 같음). 바꾸기 전 측정은 공식 자막 기준 영상 20개 낱말 오류율 WhisperX large-v3 5.19%, 유튜브 자동 자막 7.88%, 옛 faster-whisper turbo 7.80% 이고, WhisperX + turbo 는 아직 재지 않았다. 이 측정은 분리 전 원본 소리로 했기 때문에 전사 입력은 원본 소리이고, 참고 목소리는 분리한 목소리에서 자른다. 낱말 정렬을 빼면 문장 시각이 없어 목표 음절이 문장 절반 이상에서 25% 넘게 틀어진다.
 - 분리는 Mel-Band RoFormer(Kim 보컬 모델, audio-separator)다. 분리를 두는 까닭은 배경음 섞기와 MOSS 참고 음성이다(전사 정확도에는 분리가 필요 없었음). dubsel 은 설정값이 htdemucs 목소리 기준이라 dubsel 이 읽을 목소리만 htdemucs 로 한 번 더 뽑는다.
 - dubsel(`pipeline/dubsel/`)은 팀원이 만든 모듈을 고치지 않고 넣었고, 이 저장소와는 파일로만 주고받는다(`pipeline/dubsel_bridge.py`). 서버가 쓰지 않는 입력단·통합 실행기는 뺐다.
@@ -105,7 +146,7 @@ docker compose down       # 끄기(결과 영상과 받은 모델은 남음)
 
 ## 한계
 
-- 한 사람이 말하는 영상을 기준으로 한다(화자 구분 없음, 여러 화자도 한 목소리로 합성).
+- main 은 한 사람이 말하는 영상을 기준으로 한다(화자 구분 없음). 이 가지(main-nemon)는 영어 영상 최대 2명까지 화자를 나눈다(위 "화자 분리").
 - 합성한 줄이 허용 길이를 넘으면 다음 줄 앞 빈틈을 빌리고 1.10배까지 빠르게 한다. 그래도 끝이 잘릴 줄만 1.35배까지 올리고, 그 뒤에도 넘치는 부분은 잘린다.
 - 번역문에 남은 숫자는 한자어로 읽는다(예: 3시 → 삼시).
 - 영상에 박힌 영어 자막(번인 자막)은 그대로 남는다.
