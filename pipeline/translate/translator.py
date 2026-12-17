@@ -41,6 +41,13 @@ CHECK_MAX_TOKENS = 8000                   # 검사단(CED·CETC·수정) 한 번
 MAX_CHUNK_SEGS = 50                       # 한 번에 번역할 최대 문장 수 (넘으면 구간을 나눔)
 MAX_CHUNK_CHARS = 6000                    # 한 번에 번역할 원문 최대 글자 수 (넘으면 구간을 나눔)
 PREV_CONTEXT_CHARS = 2000                 # 뒤 구간에 넘길 앞 구간 맥락 분석의 최대 글자 수
+JSON_RETRY_MAX = 3                        # JSON 파싱 실패 시 단계당 최대 시도 횟수(최초 1회 + 재시도 2회)
+JSON_RETRY_DELAY = 1.5                    # JSON 파싱 재시도 기본 대기(초, 시도 횟수에 비례)
+_JSON_RETRY_REMINDER = (
+    "\n\n[FORMAT REMINDER] End your response with a strictly valid JSON array inside a "
+    "```json ... ``` code block containing every required key. "
+    "Escape any double quotes inside strings (\\\") and do not leave trailing commas."
+)
 
 Say = Callable[[str], None]          # 진행 메시지를 받을 곳 (기본 print)
 OnStep = Callable[[str], None]       # 모델을 부르기 직전에 단계 이름(translate·ced·cetc·fix)을 받을 곳
@@ -53,6 +60,10 @@ class TranslateError(RuntimeError):
 
 class _TruncatedError(TranslateError):
     """응답이 max_tokens 에 걸려 잘렸을 때. 구간이 두 문장 이상이면 절반으로 나눠 다시 묻습니다."""
+
+
+class _JsonFormatError(TranslateError):
+    """응답에서 유효한 JSON 배열을 찾지 못했거나 필수 칸·줄이 빠졌을 때."""
 
 
 def _print(msg: str) -> None:
@@ -185,6 +196,15 @@ def _is_standalone_empty_array(text: str, idx: int, end: int) -> bool:
     return not before or before.endswith((":", "=>", "→"))
 
 
+def _strip_trailing_commas(s: str) -> str:
+    """JSON 문자열 리터럴 바깥의 후행 쉼표(, } 또는 , ])만 안전하게 제거합니다."""
+    return re.sub(
+        r'("(?:\\.|[^"\\])*")|,\s*([}\]])',
+        lambda m: m.group(1) if m.group(1) is not None else m.group(2),
+        s,
+    )
+
+
 def last_json_array(
     text: str,
     required_keys: tuple[str, ...] | list[str] | None = None,
@@ -205,7 +225,10 @@ def last_json_array(
         try:
             val = json.loads(body)
         except json.JSONDecodeError:
-            continue
+            try:
+                val = json.loads(_strip_trailing_commas(body))
+            except json.JSONDecodeError:
+                continue
         if _matches_json_array(val, required_keys, allow_empty=allow_empty, strict_keys=strict_keys):
             if m.end() >= best_end:
                 best_end, best_val = m.end(), val
@@ -230,6 +253,19 @@ def last_json_array(
                 pos = end
                 continue
         pos = idx + 1
+    # 3. 엄격 파싱이 실패했을 때만 본문의 후행 쉼표 배열(`[ { ... , } , ]`)을 한 번 더 복구 시도
+    if best_val is None:
+        for m in re.finditer(r"\[\s*\{", text):
+            idx = m.start()
+            cleaned = _strip_trailing_commas(text[idx:])
+            try:
+                val, rel_end = dec.raw_decode(cleaned, 0)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(val, list) and _matches_json_array(val, required_keys, allow_empty=allow_empty, strict_keys=strict_keys):
+                end = idx + rel_end
+                if end > best_end:
+                    best_end, best_val = end, val
     return best_val
 
 
@@ -293,8 +329,53 @@ def split_chunks(segs, key: str, max_segs: int = MAX_CHUNK_SEGS, max_chars: int 
     return chunks
 
 
+def _call_json_array(
+    llm,
+    step: str,
+    step_label: str,
+    prompt: str,
+    max_tokens: int,
+    log,
+    on_step: OnStep,
+    say: Say,
+    *,
+    required_keys: tuple[str, ...],
+    allow_empty: bool = True,
+    strict_keys: bool = False,
+    truncated_msg: str,
+    missing_msg: str,
+):
+    """LLM 호출 후 JSON 배열을 추출합니다. max_tokens 잘림은 즉시 _TruncatedError, JSON 파싱 실패는 자동 재시도."""
+    for attempt in range(JSON_RETRY_MAX):
+        req_prompt = prompt if attempt == 0 else (prompt + _JSON_RETRY_REMINDER)
+        on_step(step)
+        r = llm(req_prompt, max_tokens=max_tokens)
+        log["calls"].append({"step": step, "prompt": req_prompt, **r})
+        if r.get("stop_reason") == "max_tokens":
+            raise _TruncatedError(truncated_msg)
+        data = last_json_array(
+            r["text"],
+            required_keys=required_keys,
+            allow_empty=allow_empty,
+            strict_keys=strict_keys,
+        )
+        if data is not None:
+            return data, r
+        tail = _one_line(r["text"][-240:])
+        if attempt + 1 < JSON_RETRY_MAX:
+            say(f"  [{step_label} JSON 재시도 {attempt + 1}/{JSON_RETRY_MAX - 1}] {missing_msg} "
+                f"(stop={r.get('stop_reason')}, len={len(r['text'])}) — 다시 요청해요")
+            if JSON_RETRY_DELAY > 0:
+                time.sleep(JSON_RETRY_DELAY * (attempt + 1))
+        else:
+            say(f"  [{step_label} JSON 최종 실패] {missing_msg} "
+                f"(stop={r.get('stop_reason')}, len={len(r['text'])}, 끝부분={tail!r})")
+    raise _JsonFormatError(missing_msg)
+
+
 # ── ① 번역단 ──────────────────────────────────────────────────────────────
-def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step, prev_context: str = ""):
+def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step, prev_context: str = "",
+              say: Say = _print):
     lines = "\n".join(
         f"[{_norm_sid(s['segment_id'])}] | {_one_line(s.get('speaker_id', 'SPEAKER'))} | {s.get('target_ko_syllables') or '-'} | {_one_line(s[key])}"
         for s in segs
@@ -306,32 +387,47 @@ def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step, pr
                      + prev_context[:PREV_CONTEXT_CHARS] + "\n")
         marker = "\n# Transcript "
         prompt = prompt.replace(marker, ctx_block + marker, 1) if marker in prompt else prompt + ctx_block
-    on_step("translate")
-    r = llm(prompt, max_tokens=TRANSLATE_MAX_TOKENS)
-    log["calls"].append({"step": "translate", "prompt": prompt, **r})
-    if r.get("stop_reason") == "max_tokens":
-        raise _TruncatedError("번역 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    data = last_json_array(r["text"], required_keys=("segment_id", "translation_ko"), allow_empty=False)
-    if not data:
-        raise TranslateError("번역 응답에서 최종 번역(JSON 배열)을 찾지 못했어요")
-    try:
-        by_id: dict[str, str] = {}
-        suspect: dict[str, str] = {}
-        for d in data:
-            sid = _norm_sid(d["segment_id"])
-            val = d["translation_ko"]
-            if not sid or not isinstance(val, str) or not val.strip():
-                raise TranslateError(f"{sid or '?'}번 줄 번역이 비어 있거나 문자열이 아니에요")
-            by_id[sid] = val.strip()
-            if d.get("asr_suspect"):
-                suspect[sid] = d["asr_suspect"]
-    except (KeyError, TypeError, AttributeError) as e:   # 답의 줄에 칸이 빠졌으면 읽을 수 있는 말로 멈춥니다
-        raise TranslateError(f"번역 응답의 JSON 줄에 segment_id·translation_ko 칸이 없어요 ({e!r})") from e
-    # 검사단 호출 전에 빠진 줄을 먼저 확인해 불필요한 API 호출을 막습니다
     wanted = {_norm_sid(s["segment_id"]) for s in segs}
-    for sid in wanted:
-        if sid not in by_id:
-            raise TranslateError(f"{sid}번 줄 번역이 응답에 없어요")
+    for attempt in range(JSON_RETRY_MAX):
+        req_prompt = prompt if attempt == 0 else (prompt + _JSON_RETRY_REMINDER)
+        on_step("translate")
+        r = llm(req_prompt, max_tokens=TRANSLATE_MAX_TOKENS)
+        log["calls"].append({"step": "translate", "prompt": req_prompt, **r})
+        if r.get("stop_reason") == "max_tokens":
+            raise _TruncatedError("번역 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
+        try:
+            data = last_json_array(r["text"], required_keys=("segment_id", "translation_ko"), allow_empty=False)
+            if not data:
+                raise _JsonFormatError("번역 응답에서 최종 번역(JSON 배열)을 찾지 못했어요")
+            try:
+                by_id: dict[str, str] = {}
+                suspect: dict[str, str] = {}
+                for d in data:
+                    sid = _norm_sid(d["segment_id"])
+                    val = d["translation_ko"]
+                    if not sid or not isinstance(val, str) or not val.strip():
+                        raise _JsonFormatError(f"{sid or '?'}번 줄 번역이 비어 있거나 문자열이 아니에요")
+                    by_id[sid] = val.strip()
+                    if d.get("asr_suspect"):
+                        suspect[sid] = d["asr_suspect"]
+            except (KeyError, TypeError, AttributeError) as e:   # 답의 줄에 칸이 빠졌으면 읽을 수 있는 말로 멈춥니다
+                raise _JsonFormatError(f"번역 응답의 JSON 줄에 segment_id·translation_ko 칸이 없어요 ({e!r})") from e
+            # 검사단 호출 전에 빠진 줄을 먼저 확인해 불필요한 API 호출을 막습니다
+            for sid in wanted:
+                if sid not in by_id:
+                    raise _JsonFormatError(f"{sid}번 줄 번역이 응답에 없어요")
+            break
+        except _JsonFormatError as err:
+            tail = _one_line(r["text"][-240:])
+            if attempt + 1 < JSON_RETRY_MAX:
+                say(f"  [번역 JSON 재시도 {attempt + 1}/{JSON_RETRY_MAX - 1}] {err} "
+                    f"(stop={r.get('stop_reason')}, len={len(r['text'])}) — 다시 요청해요")
+                if JSON_RETRY_DELAY > 0:
+                    time.sleep(JSON_RETRY_DELAY * (attempt + 1))
+            else:
+                say(f"  [번역 JSON 최종 실패] {err} "
+                    f"(stop={r.get('stop_reason')}, len={len(r['text'])}, 끝부분={tail!r})")
+                raise
     # 이 구간 밖의 줄 번호가 답에 섞여 오면 버립니다(앞 구간에서 이미 검수·수정한 줄을 덮어쓰지 않게)
     by_id = {k: v for k, v in by_id.items() if k in wanted}
     suspect = {k: v for k, v in suspect.items() if k in wanted}
@@ -343,22 +439,36 @@ def translate(llm, segs, key, prompts: Path, log, on_step: OnStep = _no_step, pr
     return by_id, suspect, context
 
 
-def _translate_adaptive(llm, segs, key, prompts: Path, log, on_step: OnStep, say: Say, prev_context: str = ""):
-    """번역 응답이 max_tokens 에 걸리면 구간을 절반으로 나눠 다시 묻습니다."""
+def _translate_adaptive(llm, segs, key, prompts: Path, log, on_step: OnStep, say: Say,
+                        prev_context: str = "", *, _json_split_left: int = 1):
+    """번역 응답이 max_tokens 에 걸리거나(반복 분할) JSON 파싱이 재시도 뒤에도 실패하면(최대 1회 분할) 구간을 절반으로 나눠 다시 묻습니다."""
     try:
-        return translate(llm, segs, key, prompts, log, on_step, prev_context=prev_context)
+        return translate(llm, segs, key, prompts, log, on_step, prev_context=prev_context, say=say)
     except _TruncatedError:
         if len(segs) <= 1:
             raise
         mid = len(segs) // 2
         say(f"  [자동 분할] {len(segs)}문장 번역 응답이 길어 {mid}문장 + {len(segs) - mid}문장으로 나눠 다시 물어요")
-        b1, s1, c1 = _translate_adaptive(llm, segs[:mid], key, prompts, log, on_step, say, prev_context)
-        b2, s2, c2 = _translate_adaptive(llm, segs[mid:], key, prompts, log, on_step, say, prev_context or c1)
+        b1, s1, c1 = _translate_adaptive(llm, segs[:mid], key, prompts, log, on_step, say, prev_context,
+                                         _json_split_left=_json_split_left)
+        b2, s2, c2 = _translate_adaptive(llm, segs[mid:], key, prompts, log, on_step, say, prev_context or c1,
+                                         _json_split_left=_json_split_left)
+        return {**b1, **b2}, {**s1, **s2}, (c1 or c2)
+    except _JsonFormatError:
+        if _json_split_left <= 0 or len(segs) <= 10:
+            raise
+        mid = len(segs) // 2
+        say(f"  [자동 분할] {len(segs)}문장 번역 JSON 파싱이 재시도 뒤에도 실패해 {mid}문장 + {len(segs) - mid}문장으로 나눠 다시 물어요")
+        b1, s1, c1 = _translate_adaptive(llm, segs[:mid], key, prompts, log, on_step, say, prev_context,
+                                         _json_split_left=_json_split_left - 1)
+        b2, s2, c2 = _translate_adaptive(llm, segs[mid:], key, prompts, log, on_step, say, prev_context or c1,
+                                         _json_split_left=_json_split_left - 1)
         return {**b1, **b2}, {**s1, **s2}, (c1 or c2)
 
 
 # ── ②③④ 검사단 ──────────────────────────────────────────────────────────
-def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: OnStep = _no_step):
+def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: OnStep = _no_step,
+                  say: Say = _print):
     """기록(ced·cetc_all·cetc·rejected_fixes·missing_fixes)은 끝까지 마쳤을 때만 log 에 더합니다.
     도중에 응답이 잘려 절반으로 나눠 다시 물을 때 같은 줄이 두 번 쌓이지 않게 하려는 것입니다."""
     for k in ("ced", "cetc", "cetc_all", "rejected_fixes", "missing_fixes"):
@@ -379,14 +489,12 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
 
     # ② CED: 오류가 있는 줄 고르기
     p = fill(read_prompt(prompts, "step2_find_errors.txt"), context=context, script=script)
-    on_step("ced")
-    r = llm(p, max_tokens=CHECK_MAX_TOKENS)
-    log["calls"].append({"step": "ced", "prompt": p, **r})
-    if r.get("stop_reason") == "max_tokens":
-        raise _TruncatedError("검사(CED) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    err = last_json_array(r["text"], required_keys=("segment_id",), strict_keys=False)
-    if err is None:
-        raise TranslateError("검사(CED) 응답에서 JSON 배열을 찾지 못했어요")
+    err, _ = _call_json_array(
+        llm, "ced", "검사(CED)", p, CHECK_MAX_TOKENS, log, on_step, say,
+        required_keys=("segment_id",), strict_keys=False,
+        truncated_msg="검사(CED) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.",
+        missing_msg="검사(CED) 응답에서 JSON 배열을 찾지 못했어요",
+    )
     err = [
         {**e, "segment_id": _norm_sid(e.get("segment_id"))}
         for e in err
@@ -405,14 +513,12 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
     p = fill(read_prompt(prompts, "step3_confirm_error_type.txt"), context=context, script=script, reported=reported,
              label_descriptions="\n".join(f"- {k}: {v['description']}" for k, v in labels.items()),
              label_list=", ".join(labels))
-    on_step("cetc")
-    r = llm(p, max_tokens=CHECK_MAX_TOKENS)
-    log["calls"].append({"step": "cetc", "prompt": p, **r})
-    if r.get("stop_reason") == "max_tokens":
-        raise _TruncatedError("검사(CETC) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    typed = last_json_array(r["text"], required_keys=("segment_id", "label"), strict_keys=False)
-    if typed is None:
-        raise TranslateError("검사(CETC) 응답에서 JSON 배열을 찾지 못했어요")
+    typed, _ = _call_json_array(
+        llm, "cetc", "검사(CETC)", p, CHECK_MAX_TOKENS, log, on_step, say,
+        required_keys=("segment_id", "label"), strict_keys=False,
+        truncated_msg="검사(CETC) 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.",
+        missing_msg="검사(CETC) 응답에서 JSON 배열을 찾지 못했어요",
+    )
     done["cetc_all"] = typed
     ced_ids = {e["segment_id"] for e in err}
     found = [
@@ -433,14 +539,12 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
         for c in found
     )
     p = fill(read_prompt(prompts, "step4_fix.txt"), context=context, script=script, reported=reported)
-    on_step("fix")
-    r = llm(p, max_tokens=CHECK_MAX_TOKENS)
-    log["calls"].append({"step": "fix", "prompt": p, **r})
-    if r.get("stop_reason") == "max_tokens":
-        raise _TruncatedError("수정 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.")
-    fixed = last_json_array(r["text"], required_keys=("segment_id", "translation_ko"), strict_keys=False)
-    if fixed is None:
-        raise TranslateError("수정 응답에서 JSON 배열을 찾지 못했어요")
+    fixed, _ = _call_json_array(
+        llm, "fix", "수정", p, CHECK_MAX_TOKENS, log, on_step, say,
+        required_keys=("segment_id", "translation_ko"), strict_keys=False,
+        truncated_msg="수정 응답이 너무 길어서 잘렸어요. 구간을 짧게 나눠 다시 해 주세요.",
+        missing_msg="수정 응답에서 JSON 배열을 찾지 못했어요",
+    )
     found_ids = {c["segment_id"] for c in found}
     seen_fixed: set[str] = set()
     rejected: list[dict] = []
@@ -471,7 +575,7 @@ def check_and_fix(llm, segs, by_id, context, key, prompts: Path, log, on_step: O
 def _check_and_fix_adaptive(llm, segs, by_id, context, key, prompts: Path, log, on_step: OnStep, say: Say):
     """검사·수정 응답이 max_tokens 에 걸리면 구간을 절반으로 나눠 다시 검사합니다."""
     try:
-        return check_and_fix(llm, segs, by_id, context, key, prompts, log, on_step)
+        return check_and_fix(llm, segs, by_id, context, key, prompts, log, on_step, say=say)
     except _TruncatedError:
         if len(segs) <= 1:
             raise
