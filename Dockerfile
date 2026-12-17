@@ -90,11 +90,12 @@ RUN --mount=type=cache,target=/root/.cache/pip \
  && rm -rf /var/lib/apt/lists/*
 
 # 3-0) diar 환경(화자 분리 — NeMo 를 git 커밋으로 설치. 의존성 중 C 확장을 빌드할 때를 위해 같은 층에서 build-essential 설치·제거)
+# gcc·libc6-dev 는 남깁니다: NeMo 가 실행 중 torch.compile(triton)로 GPU 코드를 만들 때 C 컴파일러가 필요합니다
 COPY docker/conda/diar.yml docker/conda/diar-requirements.txt /build/docker/conda/
 RUN --mount=type=cache,target=/root/.cache/pip \
     --mount=type=cache,target=/opt/conda/pkgs,sharing=locked \
     apt-get update \
- && apt-get install -y --no-install-recommends build-essential git libsndfile1 \
+ && apt-get install -y --no-install-recommends build-essential git libsndfile1 gcc libc6-dev \
  && conda env create -f /build/docker/conda/diar.yml \
  && conda clean -y --index-cache --tempfiles \
  && apt-get purge -y --auto-remove build-essential \
