@@ -9,7 +9,7 @@ name: ko-sync-dub
 
 services:
   dub:
-    image: ghcr.io/ku-soft-team5/ko-sync-dub:1.0
+    image: kusoftteam4/ko-sync-dub:1.0
     build:
       context: .
       target: full

@@ -32,7 +32,7 @@
 
 1. 저장소를 받는다(`compose.yaml` 이 필요하다).
 2. 저장소 루트에 `.env` 파일을 만들고(`copy .env.example .env`) `ANTHROPIC_API_KEY`, `GEMINI_API_KEY`, `HF_TOKEN` 을 적는다(뒤의 둘은 dubsel 용, 없으면 dubsel 만 건너뛰고 원래 번역으로 더빙). `.env` 는 git 과 이미지에 들어가지 않는다.
-3. 이미지를 받는다: `docker compose pull`. 레지스트리에 아직 없거나 직접 만들려면 `docker compose build`(약 30\~60분).
+3. 이미지를 받는다: `docker compose pull`. Docker Hub 의 공개 이미지 [`kusoftteam4/ko-sync-dub:1.0`](https://hub.docker.com/r/kusoftteam4/ko-sync-dub)(약 66GB)을 로그인 없이 받는다. 직접 만들려면 `docker compose build`(약 30\~60분).
 4. 켠다: `docker compose up -d`. 첫 실행은 모든 모델(입모양 약 25.5GB, 목소리·받아쓰기·분리 약 19GB, dubsel 의미 검사 CometKiwi)을 받은 뒤 서버가 뜬다. `docker compose logs -f dub` 에 `더빙 서버 준비` 가 나오고 `docker compose ps` 의 상태가 `healthy` 면 준비된 것이다.
 5. 크롬 확장은 예전과 같다. `chrome://extensions` 에서 개발자 모드를 켜고 `extension` 폴더를 올린다. 서버 주소는 기본값(127.0.0.1:8765) 그대로 둔다.
 

@@ -56,7 +56,7 @@ docker run --rm --gpus all ubuntu nvidia-smi
 copy .env.example .env
 notepad .env
 
-# 4. 이미지 받기(또는 직접 빌드: docker compose build, 약 30~60분)
+# 4. Docker Hub 에서 이미지 받기(kusoftteam4/ko-sync-dub:1.0, 약 66GB, 로그인 필요 없음. 직접 빌드는 docker compose build, 약 30~60분)
 docker compose pull
 
 # 5. 서버 켜기(첫 실행은 모든 모델 약 45GB 이상을 받은 뒤 뜸)
